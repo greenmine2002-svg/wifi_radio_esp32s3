@@ -283,3 +283,95 @@ static void drawScreensaverFullCoverDimVU(
     canvas.setTextDatum(TL_DATUM);
   }
 }
+
+static void drawScreensaverFullCoverSideVU(
+    float phase, float levelL, float levelR, const char* trackTitle = "") {
+  static float smoothL = 0.0f, smoothR = 0.0f;
+  static float peakL = 0.0f, peakR = 0.0f;
+  static float lastPhase = 0.0f;
+
+  float dt = phase - lastPhase;
+  if (dt < 0.0f || dt > 1.0f) dt = 0.03f;
+  lastPhase = phase;
+
+  const float targetL = constrain(levelL, 0.0f, 1.0f);
+  const float targetR = constrain(levelR, 0.0f, 1.0f);
+  smoothL += (targetL - smoothL) * ((targetL > smoothL) ? 0.55f : 0.22f);
+  smoothR += (targetR - smoothR) * ((targetR > smoothR) ? 0.55f : 0.22f);
+  if (smoothL >= peakL) peakL = smoothL;
+  else peakL = max(smoothL, peakL - dt * 0.42f);
+  if (smoothR >= peakR) peakR = smoothR;
+  else peakR = max(smoothR, peakR - dt * 0.42f);
+  if (targetL <= 0.001f) { smoothL = peakL = 0.0f; }
+  if (targetR <= 0.001f) { smoothR = peakR = 0.0f; }
+
+  constexpr int coverX = 40;
+  constexpr int coverSize = 240;
+  constexpr int segments = 30;
+  constexpr int segH = 6;
+  constexpr int segGap = 1;
+  constexpr int vuW = 32;
+  constexpr int vuGap = 4;
+  constexpr int totalVuH = segments * segH + (segments - 1) * segGap;
+  constexpr int vuY = (240 - totalVuH) / 2;
+
+  canvas.fillScreen(0x0000);
+
+  if (hasValidCoverArt && screensaverCoverSprite.width() > 0) {
+    for (int y = 0; y < coverSize; ++y) {
+      int srcY = y * screensaverCoverSprite.height() / coverSize;
+      for (int x = 0; x < coverSize; ++x) {
+        int srcX = x * screensaverCoverSprite.width() / coverSize;
+        canvas.drawPixel(coverX + x, y, screensaverCoverSprite.readPixel(srcX, srcY));
+      }
+    }
+  } else {
+    for (int y = 0; y < coverSize; ++y) {
+      float v = (float)y / (float)(coverSize - 1);
+      for (int x = 0; x < coverSize; ++x) {
+        float u = (float)x / (float)(coverSize - 1);
+        canvas.drawPixel(coverX + x, y, fallbackFullCoverPixel(u, v, phase, max(smoothL, smoothR)));
+      }
+    }
+  }
+
+  auto drawSideVu = [&](int x, float level, float peak) {
+    canvas.fillRoundRect(x - vuGap, vuY - 4, vuW + vuGap * 2, totalVuH + 8, 3, 0x0821);
+    canvas.drawRoundRect(x - vuGap, vuY - 4, vuW + vuGap * 2, totalVuH + 8, 3, 0x1947);
+    int activeSegs = constrain((int)(level * segments + 0.5f), 0, segments);
+    int peakSeg = constrain((int)(peak * segments), 0, segments - 1);
+    for (int i = 0; i < segments; ++i) {
+      int y = vuY + totalVuH - (i + 1) * segH - i * segGap;
+      float ratio = (float)i / (float)(segments - 1);
+      uint16_t activeCol = ratio < 0.65f
+        ? canvas.color565(24, 115, 58)
+        : (ratio < 0.85f ? canvas.color565(125, 100, 24) : canvas.color565(128, 30, 26));
+      uint16_t dimCol = canvas.color565(14, 16, 20);
+      canvas.fillRect(x, y, vuW, segH, i < activeSegs ? activeCol : dimCol);
+      if (i == peakSeg && peak > 0.04f) {
+        canvas.fillRect(x, y, vuW, 2, canvas.color565(145, 145, 150));
+      }
+    }
+  };
+
+  drawSideVu(4, smoothL, peakL);
+  drawSideVu(284, smoothR, peakR);
+
+  if (trackTitle && trackTitle[0]) {
+    setRussianFont(12);
+    String s(trackTitle);
+    while (s.length() > 3 && canvas.textWidth(s) > coverSize - 16) {
+      int cut = s.length() - 1;
+      while (cut > 0 && (((uint8_t)s[cut] & 0xC0) == 0x80)) --cut;
+      s.remove(cut);
+    }
+    if (s.length() < strlen(trackTitle)) s += "...";
+    canvas.setTextDatum(MC_DATUM);
+    canvas.setTextColor(0x0000);
+    canvas.drawString(s, 160 + 1, 224 + 1);
+    canvas.drawString(s, 160 - 1, 224 + 1);
+    canvas.setTextColor(canvas.color565(235, 238, 242));
+    canvas.drawString(s, 160, 224);
+    canvas.setTextDatum(TL_DATUM);
+  }
+}
