@@ -118,8 +118,6 @@ SCREEN_DIM_RAINY_BALCONY,
 SCREEN_DIM_BOOMBOX_ROOM,
 SCREEN_DIM_PIXEL_CAMPFIRE,
 SCREEN_DIM_COVER_ART,
-SCREEN_DIM_COVER_ART_2,
-SCREEN_DIM_COVER_ART_3,
 SCREEN_DIM_RANDOM,
 SCREEN_DIM_ONLY,
 SCREEN_DIM_OFF
@@ -3358,8 +3356,10 @@ state.tempC = weatherTempC;
 state.weatherValid = weatherValid;
 state.weatherCode = weatherCode;
 for (int i = 0; i < 15; ++i) {
-  state.spectrum[i] = (uint8_t)roundf(constrain(screensaverSpectrumSmooth[i], 0.0f, 1.0f) * 100.0f);
-  state.spectrumPeaks[i] = (uint8_t)roundf(constrain(screensaverSpectrumPeak[i], 0.0f, 1.0f) * 100.0f);
+  float level = powf(constrain(screensaverSpectrumSmooth[i], 0.0f, 1.0f), 0.72f);
+  float peak = powf(constrain(screensaverSpectrumPeak[i], 0.0f, 1.0f), 0.72f);
+  state.spectrum[i] = (uint8_t)roundf(level * 100.0f);
+  state.spectrumPeaks[i] = (uint8_t)roundf(peak * 100.0f);
 }
 state.spectrum[15] = state.spectrum[14];
 state.spectrumPeaks[15] = state.spectrumPeaks[14];
@@ -6789,23 +6789,17 @@ void drawMusicScreensaver() {
   uint8_t skin = 0;
   const uint8_t screensaverMode = activeScreensaverMode();
   bool showCoverArt = (screensaverMode == SCREEN_DIM_COVER_ART);
-  bool showCoverArt2 = (screensaverMode == SCREEN_DIM_COVER_ART_2);
-  bool showCoverArt3 = (screensaverMode == SCREEN_DIM_COVER_ART_3);
   if (screensaverMode == SCREEN_DIM_RANDOM) {
     if (now - randomScreensaverChangedMs >= 120000UL) {
-      uint8_t nextSkin = (uint8_t)(esp_random() % (SKIN_COUNT + 3));
+      uint8_t nextSkin = (uint8_t)(esp_random() % (SKIN_COUNT + 1));
       while (nextSkin == randomScreensaverSkin) {
-        nextSkin = (uint8_t)(esp_random() % (SKIN_COUNT + 3));
+        nextSkin = (uint8_t)(esp_random() % (SKIN_COUNT + 1));
       }
       randomScreensaverSkin = nextSkin;
       randomScreensaverChangedMs = now;
     }
     if (randomScreensaverSkin == SKIN_COUNT) {
       showCoverArt = true;
-    } else if (randomScreensaverSkin == SKIN_COUNT + 1) {
-      showCoverArt2 = true;
-    } else if (randomScreensaverSkin == SKIN_COUNT + 2) {
-      showCoverArt3 = true;
     } else {
       skin = randomScreensaverSkin;
     }
@@ -6831,10 +6825,6 @@ void drawMusicScreensaver() {
 
   if (showCoverArt) {
     drawScreensaverCoverArt(phase, levelL, levelR, fullTitle.c_str());
-  } else if (showCoverArt2) {
-    drawScreensaverFullCoverDimVU(phase, levelL, levelR, fullTitle.c_str());
-  } else if (showCoverArt3) {
-    drawScreensaverFullCoverSideVU(phase, levelL, levelR, fullTitle.c_str());
   } else if (skin < SKIN_COUNT) {
     drawMusicScreensaverSkin(skin, phase, levelL, levelR, fullTitle.c_str(), stationName.c_str());
   }
@@ -6851,9 +6841,9 @@ const bool spectrumFresh = (screensaverSpectrumLastEventMs > 0 && (millis() - sc
 if (spectrumFresh) {
 for (int i = 0; i < 15; ++i) {
 if (screensaverSpectrumTarget[i] > screensaverSpectrumSmooth[i])
-screensaverSpectrumSmooth[i] += (screensaverSpectrumTarget[i] - screensaverSpectrumSmooth[i]) * 0.38f;
+screensaverSpectrumSmooth[i] += (screensaverSpectrumTarget[i] - screensaverSpectrumSmooth[i]) * 0.62f;
 else
-screensaverSpectrumSmooth[i] += (screensaverSpectrumTarget[i] - screensaverSpectrumSmooth[i]) * 0.18f;
+screensaverSpectrumSmooth[i] += (screensaverSpectrumTarget[i] - screensaverSpectrumSmooth[i]) * 0.28f;
 screensaverSpectrumPeak[i] = max(screensaverSpectrumPeak[i] - 0.012f, screensaverSpectrumSmooth[i]);
 }
 } else {
@@ -7817,7 +7807,7 @@ static const char* const names[] = {
   "Катушка", "Spectrum", "Винил", "Dual VU", "Outrun",
   "Outrun Drive", "Outrun: Smoke", "Outrun Natural",
   "Rainy Balcony", "Boombox Room", "Pixel Campfire",
-  "Обложка + VU", "Обложка 2", "Обложка 3", "Случайно (2 мин)", "Затемнение", "Выкл."
+  "Обложка + VU", "Случайно (2 мин)", "Затемнение", "Выкл."
 };
 return names[constrain(mode, SCREEN_DIM_REEL, SCREEN_DIM_OFF)];
 }
@@ -7981,7 +7971,7 @@ if (screensaverEnabled && !musicSaverActive &&
   musicSaverActive = true;
   lastScreensaverFrameMs = 0;
   if (activeScreensaverMode() == SCREEN_DIM_RANDOM) {
-    randomScreensaverSkin = (uint8_t)(esp_random() % (SKIN_COUNT + 3));
+    randomScreensaverSkin = (uint8_t)(esp_random() % (SKIN_COUNT + 1));
     randomScreensaverChangedMs = millis();
   }
   needFullRedraw = true;
