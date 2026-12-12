@@ -31,6 +31,7 @@
 #include "mailru_cloud.h"
 #include "default_stations.h"
 #include "boot_xp.h"
+#include "player_skins.h"
 
 // MbedTLS defaults to internal RAM; fall back to PSRAM for large TLS buffers.
 static void* tlsMbedtlsCalloc(size_t count, size_t size) {
@@ -73,6 +74,7 @@ MODE_MAILRU = 2,
 MODE_MP3    = 3,
 MODE_USB    = 4
 };
+constexpr uint8_t SOURCE_SKIN_CURRENT = 255;
 enum UIState {
 STATE_RADIO,
 STATE_RADIO_MENU,
@@ -220,9 +222,10 @@ int    removeStationFromFavorites(int idx);
 bool   isCurrentItemFav();
 void   toggleCurrentFavorite();
 
-void requestCoverArt(const String& artist, const String& track);
+void requestCoverArt(const String& artist, const String& track, bool allowStationName = false);
 void requestDirectCoverUrl(const String& url, const String& artist = "", const String& track = "");
 void cancelCoverArt();
+void serviceRadioCoverFallback();
 
 void queueYandexCmd(YmCmdType cmd, int arg, bool isSkip);
 void queueYandexTokenUpdate(const String& token);
@@ -375,6 +378,9 @@ void drawMusicScreensaver();
 void serviceMusicScreensaver();
 void loadSourceSettings();
 void saveSourceSettings();
+bool   isSourceSkinSupported(int skinId);
+uint8_t activeSourceSkin();
+void   drawConfiguredPlayerSkin(const char* hmBuf);
 void loadIrBindings();
 void saveIrBinding(int action, const IRData& d);
 void clearIrBinding(int action);
@@ -1080,6 +1086,8 @@ uint8_t*      coverJpgBuf      = nullptr;
 size_t        coverJpgLen      = 0;
 bool          coverJpgReady    = false;
 bool          hasCoverArt      = false;
+bool          coverRequestInFlight = false;
+unsigned long radioCoverFallbackAtMs = 0;
 String        currentCoverUrl  = "";
 String        pendingCoverUrl  = "";
 String        coverDirectUrl   = "";
@@ -1855,7 +1863,7 @@ if (t > 0) return "+" + String(t) + "°C";
 return String(t) + "°C";
 }
 // --- Очередь обложек ---
-void requestCoverArt(const String& artist, const String& track) {
+void requestCoverArt(const String& artist, const String& track, bool allowStationName) {
 #if !ENABLE_COVER_ART
 return;
 #endif
@@ -1865,7 +1873,9 @@ String cTrack  = cleanSearchTerm(track);
 String combined = (cArtist.length() > 0 && cTrack.length() > 0)
 ? (cArtist + " " + cTrack)
 : (cTrack.length() > 0 ? cTrack : cArtist);
-if (isJunkMetadata(combined)) return;
+if (isJunkMetadata(combined) &&
+    !(allowStationName && activeMode == MODE_RADIO &&
+      combined.equalsIgnoreCase(streamStationName))) return;
 xSemaphoreTake(netMutex, portMAX_DELAY);
 if (combined.equalsIgnoreCase(coverLastQuery)) {
 xSemaphoreGive(netMutex);
@@ -1878,6 +1888,7 @@ coverReqTrack    = cTrack;
 coverReqGen++;
 coverReqPending  = true;
 coverJpgReady    = false;
+coverRequestInFlight = false;
 hasCoverArt      = false;
 updateScreensaverCoverFromJpg(nullptr, 0);
 currentCoverUrl  = "";
@@ -1897,6 +1908,7 @@ coverReqTrack    = cleanSearchTerm(track);
 coverReqGen++;
 coverReqPending  = true;
 coverJpgReady    = false;
+coverRequestInFlight = false;
 hasCoverArt      = false;
 updateScreensaverCoverFromJpg(nullptr, 0);
 currentCoverUrl  = "";
@@ -1908,6 +1920,7 @@ if (!netMutex) return;
 xSemaphoreTake(netMutex, portMAX_DELAY);
 coverReqGen++;
 coverReqPending = false;
+coverRequestInFlight = false;
 coverJpgReady   = false;
 coverDirectUrl  = "";
 coverLastQuery  = "";
@@ -2786,7 +2799,7 @@ continue;
 bool doCover = false;
 String directUrl, artist, track;
 uint32_t gen = 0;
-if (localBuf && uiState != STATE_STANDBY && !ymStreamReady && !mrStreamReady && ESP.getFreeHeap() >= 65000) {
+if (localBuf && uiState != STATE_STANDBY && !ymStreamReady && !mrStreamReady && ESP.getFreeHeap() >= 55000) {
 xSemaphoreTake(netMutex, portMAX_DELAY);
 if (coverReqPending && millis() >= coverNotBeforeMs) {
 doCover         = true;
@@ -2795,6 +2808,7 @@ artist          = coverReqArtist;
 track           = coverReqTrack;
 gen             = coverReqGen;
 coverReqPending = false;
+coverRequestInFlight = true;
 }
 xSemaphoreGive(netMutex);
 }
@@ -2845,8 +2859,20 @@ coverJpgReady   = true;
 }
 xSemaphoreGive(netMutex);
 } else {
+xSemaphoreTake(netMutex, portMAX_DELAY);
+if (gen == coverReqGen) {
+coverLastQuery = "";
+coverRequestInFlight = false;
+}
+xSemaphoreGive(netMutex);
 }
 } else if (artUrl.length() == 0) {
+xSemaphoreTake(netMutex, portMAX_DELAY);
+if (gen == coverReqGen) {
+coverLastQuery = "";
+coverRequestInFlight = false;
+}
+xSemaphoreGive(netMutex);
 }
 vTaskDelay(pdMS_TO_TICKS(50));
 }
@@ -3285,6 +3311,75 @@ else if (activeMode == MODE_MAILRU) line = mrBusy ? "Загрузка..." : "О�
 else line = "Подключение...";
 }
 return line;
+}
+void drawConfiguredPlayerSkin(const char* hmBuf) {
+PlayerState state = {};
+state.skinId = activeSourceSkin();
+state.isPlaylistMode = false;
+state.isPlaying = !audioPaused && uiState != STATE_STANDBY;
+state.isFavorite = isCurrentItemFav();
+state.title = trackName.length() > 0 ? trackName : streamStationName;
+state.artist = trackArtist;
+state.album = trackAlbum;
+state.codecInfo = formatStreamInfoLine();
+state.bitrateKbps = streamBitrateKbps;
+state.sampleRateHz = streamSampleRate;
+state.elapsedSec = (int)audio.getAudioCurrentTime();
+state.durationSec = activeMode == MODE_RADIO
+  ? 0
+  : (int)audio.getAudioFileDuration();
+state.volume = (volume * 100 + 10) / 21;
+state.wifiRssi = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0;
+state.timeStr = hmBuf ? hmBuf : "--:--";
+state.tempC = weatherTempC;
+state.weatherValid = weatherValid;
+state.weatherCode = weatherCode;
+for (int i = 0; i < 15; ++i) {
+  state.spectrum[i] = (uint8_t)roundf(constrain(screensaverSpectrumSmooth[i], 0.0f, 1.0f) * 100.0f);
+  state.spectrumPeaks[i] = (uint8_t)roundf(constrain(screensaverSpectrumPeak[i], 0.0f, 1.0f) * 100.0f);
+}
+state.spectrum[15] = state.spectrum[14];
+state.spectrumPeaks[15] = state.spectrumPeaks[14];
+state.vuLeft = (int)roundf(constrain(vuSmoothL, 0.0f, 1.0f) * 100.0f);
+state.vuRight = (int)roundf(constrain(vuSmoothR, 0.0f, 1.0f) * 100.0f);
+state.cover565 = (hasCoverArt && coverSprite.width() > 0 && coverSprite.height() > 0)
+  ? static_cast<const uint16_t*>(coverSprite.getBuffer())
+  : nullptr;
+state.coverW = state.cover565 ? coverSprite.width() : 0;
+state.coverH = state.cover565 ? coverSprite.height() : 0;
+state.playlistItems = nullptr;
+state.playlistDurations = nullptr;
+state.playlistCount = 0;
+state.playingIndex = -1;
+state.selectedIndex = 0;
+
+if (activeMode == MODE_RADIO) {
+  state.trackIndex = currentStation + 1;
+  state.totalTracks = (int)stations.size();
+} else if (activeMode == MODE_YANDEX) {
+  if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
+  state.trackIndex = ymTrackIdx + 1;
+  state.totalTracks = (int)ym.queue.size();
+  if (state.title.length() == 0 && ymTrackIdx >= 0 && ymTrackIdx < (int)ym.queue.size()) {
+    state.title = ym.queue[ymTrackIdx].title;
+    state.artist = ym.queue[ymTrackIdx].artist;
+  }
+  if (netMutex) xSemaphoreGive(netMutex);
+} else if (activeMode == MODE_MAILRU) {
+  if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
+  state.trackIndex = mrTrackIdx + 1;
+  state.totalTracks = (int)mr.playCount();
+  if (netMutex) xSemaphoreGive(netMutex);
+} else if (activeMode == MODE_MP3 || activeMode == MODE_USB) {
+  state.trackIndex = currentMp3 + 1;
+  state.totalTracks = (int)mp3Tracks.size();
+}
+
+canvas.startWrite();
+renderPlayerSkin(canvas, state);
+canvas.endWrite();
+drawToastOverlay();
+canvas.pushSprite(0, 0);
 }
 // --- Единый колбэк событий ESP32-audioI2S (3.x API) ---
 void handleAudioInfo(Audio::msg_t info) {
@@ -4122,6 +4217,10 @@ canvas.drawString(formatStreamInfoLine(), tx, 108);
 canvas.clearClipRect();
 }
 void renderYandexFullScreen(const char* dateFull, const char* hmBuf, bool wifiOk) {
+if (activeSourceSkin() != SOURCE_SKIN_CURRENT) {
+drawConfiguredPlayerSkin(hmBuf);
+return;
+}
 drawThemeBg(THEME_YANDEX);
 drawTopBar(dateFull, hmBuf, THEME_YANDEX);
 if (hasCoverArt) {
@@ -4138,6 +4237,10 @@ drawToastOverlay();
 canvas.pushSprite(0, 0);
 }
 void renderMailruFullScreen(const char* dateFull, const char* hmBuf, bool wifiOk) {
+if (activeSourceSkin() != SOURCE_SKIN_CURRENT) {
+drawConfiguredPlayerSkin(hmBuf);
+return;
+}
 drawThemeBg(THEME_MAILRU);
 drawTopBar(dateFull, hmBuf, THEME_MAILRU);
 if (hasCoverArt) {
@@ -4275,6 +4378,10 @@ break;
 }
 }
 void renderWinampFullScreen(const char* hmBuf) {
+if (activeSourceSkin() != SOURCE_SKIN_CURRENT) {
+drawConfiguredPlayerSkin(hmBuf);
+return;
+}
 canvas.fillScreen(WA_BG_DARK);
 drawWinampTitlebar(0, "WINAMP", hmBuf);
 drawBevelBox(0, 14, 320, 111, WA_BG_MID, false);
@@ -4900,6 +5007,7 @@ cancelCoverArt();
 currentStation    = index;
 saveLastRadioPlayback();
 streamStationName = stations[currentStation].name;
+radioCoverFallbackAtMs = millis() + 12000UL;
 streamIcyDesc     = "";
 streamRawTitle    = "";
 trackArtist       = "";
@@ -4917,6 +5025,25 @@ if (WiFi.status() == WL_CONNECTED) {
 audio.connecttohost(stations[currentStation].url.c_str());
 }
 needFullRedraw = true;
+}
+void serviceRadioCoverFallback() {
+if (activeMode != MODE_RADIO || uiState == STATE_STANDBY ||
+    WiFi.status() != WL_CONNECTED || stations.empty() ||
+    currentStation < 0 || currentStation >= (int)stations.size() ||
+    radioCoverFallbackAtMs == 0 ||
+    (long)(millis() - radioCoverFallbackAtMs) < 0) return;
+if (hasCoverArt) {
+  radioCoverFallbackAtMs = 0;
+  return;
+}
+bool requestActive = false;
+if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
+requestActive = coverReqPending || coverJpgReady || coverRequestInFlight;
+if (netMutex) xSemaphoreGive(netMutex);
+radioCoverFallbackAtMs = millis() + 300000UL;
+if (!requestActive) {
+  requestCoverArt("", stations[currentStation].name, true);
+}
 }
 void enterYandexMode() {
 activeMode    = MODE_YANDEX;
@@ -5370,8 +5497,10 @@ coverJpgReady = false;
 if (decoded) {
 hasCoverArt     = true;
 currentCoverUrl = pendingCoverUrl;
+coverRequestInFlight = false;
 } else {
 hasCoverArt     = false;
+coverRequestInFlight = false;
 updateScreensaverCoverFromJpg(nullptr, 0);
 currentCoverUrl = "";
 }
@@ -6247,7 +6376,14 @@ const char* keys[5] = {"srcRadio", "srcYandex", "srcMailru", "srcSd", "srcUsb"};
 for (int i = 0; i < 5; ++i) if (server.hasArg(keys[i])) sourceEnabled[i] = (server.arg(keys[i]) == "1");
 const char* skinKeys[5] = {"skinRadio", "skinYandex", "skinMailru", "skinSd", "skinUsb"};
 for (int i = 0; i < 5; ++i) {
-  if (server.hasArg(skinKeys[i])) sourceSkinId[i] = constrain(server.arg(skinKeys[i]).toInt(), 0, 0);
+  if (server.hasArg(skinKeys[i])) {
+    const int skinId = server.arg(skinKeys[i]).toInt();
+    if (!isSourceSkinSupported(skinId)) {
+      server.send(400, "text/plain", "Invalid source skin");
+      return;
+    }
+    sourceSkinId[i] = (uint8_t)skinId;
+  }
 }
 bool anySource = false; for (int i = 0; i < 5; ++i) anySource |= sourceEnabled[i];
 if (!anySource) sourceEnabled[(int)activeMode] = true;
@@ -7197,6 +7333,10 @@ renderWinampFullScreen(hmBuf);
 return;
 }
 // 9. ОСНОВНОЙ ЭКРАН WI-FI РАДИО
+if (activeSourceSkin() != SOURCE_SKIN_CURRENT) {
+drawConfiguredPlayerSkin(hmBuf);
+return;
+}
 drawThemeBg(THEME_RADIO);
 drawTopBar(dateFull, hmBuf, THEME_RADIO);
 if (hasCoverArt) {
@@ -7246,6 +7386,15 @@ vuSmoothR = max(0.0f, vuSmoothR - 0.08f);
 vuPeakL   = max(0.0f, vuPeakL - 0.04f);
 vuPeakR   = max(0.0f, vuPeakR - 0.04f);
 bufPercent = 0;
+}
+if (activeSourceSkin() != SOURCE_SKIN_CURRENT &&
+    (uiState == STATE_RADIO || uiState == STATE_YANDEX ||
+     uiState == STATE_MAILRU || uiState == STATE_MP3)) {
+struct tm timeinfo;
+char hmBuf[10] = "--:--";
+if (getLocalTime(&timeinfo, 5)) strftime(hmBuf, sizeof(hmBuf), "%H:%M", &timeinfo);
+drawConfiguredPlayerSkin(hmBuf);
+return;
 }
 if (uiState == STATE_RADIO || uiState == STATE_YANDEX || uiState == STATE_MAILRU) {
 ScreenTheme th = (uiState == STATE_YANDEX) ? THEME_YANDEX : ((uiState == STATE_MAILRU) ? THEME_MAILRU : THEME_RADIO);
@@ -7722,7 +7871,9 @@ sourceSkinId[1] = prefs.getUChar("skinYandex", 0);
 sourceSkinId[2] = prefs.getUChar("skinMailru", 0);
 sourceSkinId[3] = prefs.getUChar("skinSd", 0);
 sourceSkinId[4] = prefs.getUChar("skinUsb", 0);
-for (int i = 0; i < 5; ++i) sourceSkinId[i] = 0;
+for (int i = 0; i < 5; ++i) {
+  if (!isSourceSkinSupported(sourceSkinId[i])) sourceSkinId[i] = 0;
+}
 prefs.end();
 bool any = false;
 for (int i = 0; i < 5; ++i) any |= sourceEnabled[i];
@@ -7741,6 +7892,14 @@ prefs.putUChar("skinMailru", sourceSkinId[2]);
 prefs.putUChar("skinSd", sourceSkinId[3]);
 prefs.putUChar("skinUsb", sourceSkinId[4]);
 prefs.end();
+}
+bool isSourceSkinSupported(int skinId) {
+return skinId == 0 || skinId == 1 || skinId == 11 ||
+       skinId == 12 || skinId == SOURCE_SKIN_CURRENT;
+}
+uint8_t activeSourceSkin() {
+const int mode = constrain((int)activeMode, (int)MODE_RADIO, (int)MODE_USB);
+return sourceSkinId[mode];
 }
 #if ENABLE_IR_REMOTE
 void loadIrBindings() {
@@ -8978,6 +9137,7 @@ queueMailruCmd(MR_CMD_NEXT);
 processYandexStreamReady();
 processMailruStreamReady();
 processReadyCover();
+serviceRadioCoverFallback();
 if (mrMenuResetPending || mrOpenMenuPending) {
 bool openNow = false, resetNow = false;
 xSemaphoreTake(netMutex, portMAX_DELAY);
