@@ -7434,6 +7434,22 @@ if (uiState == STATE_MP3) activeAudio = (localMounted() && !mp3Tracks.empty() &&
 else if (uiState == STATE_YANDEX) activeAudio = (WiFi.status() == WL_CONNECTED && !audioPaused && !ymBusy);
 else if (uiState == STATE_MAILRU) activeAudio = (WiFi.status() == WL_CONNECTED && !audioPaused && !mrBusy);
 else activeAudio = (WiFi.status() == WL_CONNECTED);
+const bool spectrumFresh = screensaverSpectrumLastEventMs > 0 &&
+  (millis() - screensaverSpectrumLastEventMs < 350UL);
+if (!audioPaused && volume > 0 && spectrumFresh) {
+  for (int i = 0; i < 15; ++i) {
+    if (screensaverSpectrumTarget[i] > screensaverSpectrumSmooth[i])
+      screensaverSpectrumSmooth[i] += (screensaverSpectrumTarget[i] - screensaverSpectrumSmooth[i]) * 0.38f;
+    else
+      screensaverSpectrumSmooth[i] += (screensaverSpectrumTarget[i] - screensaverSpectrumSmooth[i]) * 0.18f;
+    screensaverSpectrumPeak[i] = max(screensaverSpectrumPeak[i] - 0.012f, screensaverSpectrumSmooth[i]);
+  }
+} else {
+  for (int i = 0; i < 15; ++i) {
+    screensaverSpectrumSmooth[i] = max(0.0f, screensaverSpectrumSmooth[i] - 0.035f);
+    screensaverSpectrumPeak[i] = max(0.0f, screensaverSpectrumPeak[i] - 0.025f);
+  }
+}
 if (activeAudio) {
 uint32_t filled = audio.inBufferFilled();
 uint32_t total  = audio.getInBufferSize();
