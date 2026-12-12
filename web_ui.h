@@ -9,31 +9,66 @@ const char AP_PORTAL_HTML[] PROGMEM = R"rawliteral(
 <html lang="ru">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0c1729">
   <title>Настройка Wi-Fi — ESP32 Radio</title>
   <style>
     *, *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     :root { --bg: #0c1729; --card: #152540; --accent: #38bdf8; --ok: #10b981; --danger: #ef4444; --text: #f1f5f9; --muted: #94a3b8; }
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 14px; display: flex; justify-content: center; }
+    html { -webkit-text-size-adjust: 100%; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      margin: 0;
+      padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(18px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+      display: flex;
+      justify-content: center;
+    }
     .container { width: 100%; max-width: 520px; }
-    .card { background: var(--card); border-radius: 14px; padding: 16px; margin-bottom: 13px; box-shadow: 0 4px 14px rgba(0,0,0,0.35); border: 1px solid #22385c; }
-    h1 { margin: 0 0 6px 0; font-size: 1.2rem; color: var(--accent); }
-    h2 { margin: 0 0 10px 0; font-size: 1.02rem; color: var(--accent); display: flex; justify-content: space-between; align-items: center; }
+    .card { background: var(--card); border-radius: 14px; padding: 15px; margin-bottom: 12px; box-shadow: 0 4px 14px rgba(0,0,0,0.35); border: 1px solid #22385c; }
+    h1 { margin: 0 0 6px 0; font-size: 1.18rem; color: var(--accent); }
+    h2 { margin: 0 0 10px 0; font-size: 1.02rem; color: var(--accent); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
     p.sub { margin: 0 0 10px 0; font-size: 0.86rem; color: var(--muted); line-height: 1.38; }
-    .form-group { display: flex; flex-direction: column; gap: 9px; }
+    .form-group { display: flex; flex-direction: column; gap: 10px; }
     .row { display: flex; gap: 8px; }
-    input[type="text"], input[type="password"] { flex: 1; background: #0f1d33; border: 1px solid #29426b; color: var(--text); padding: 11px 12px; border-radius: 9px; font-size: 0.95rem; min-width: 0; }
-    button { background: var(--accent); color: #061322; border: none; padding: 11px 14px; border-radius: 9px; font-weight: 600; cursor: pointer; font-size: 0.92rem; }
+    input[type="text"], input[type="password"] {
+      flex: 1;
+      background: #0f1d33;
+      border: 1px solid #29426b;
+      color: var(--text);
+      padding: 11px 12px;
+      border-radius: 10px;
+      font-size: 16px;
+      min-height: 44px;
+      min-width: 0;
+    }
+    button {
+      background: var(--accent);
+      color: #061322;
+      border: none;
+      padding: 11px 14px;
+      border-radius: 10px;
+      font-weight: 600;
+      cursor: pointer;
+      font-size: 0.92rem;
+      min-height: 44px;
+      touch-action: manipulation;
+    }
+    button:active { opacity: 0.85; }
     button.ok { background: var(--ok); color: #fff; }
-    button.sec { background: #1e3252; color: #e2e8f0; padding: 8px 12px; font-size: 0.84rem; }
-    button.del { background: var(--danger); color: #fff; padding: 6px 10px; font-size: 0.84rem; }
-    .item { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid #22385c; gap: 8px; }
+    button.sec { background: #1e3252; color: #e2e8f0; padding: 8px 12px; font-size: 0.85rem; min-height: 38px; }
+    button.del { background: var(--danger); color: #fff; padding: 6px 11px; font-size: 0.85rem; min-height: 36px; }
+    .item { display: flex; justify-content: space-between; align-items: center; padding: 11px 0; border-bottom: 1px solid #22385c; gap: 8px; min-height: 46px; }
     .item:last-child { border-bottom: none; }
-    .net-name { font-weight: 600; cursor: pointer; }
-    .net-name:hover { color: var(--accent); }
-    .meta { font-size: 0.82rem; color: var(--muted); }
+    .net-name { font-weight: 600; cursor: pointer; word-break: break-word; padding: 4px 0; flex: 1; }
+    .net-name:active { color: var(--accent); }
+    .meta { font-size: 0.82rem; color: var(--muted); flex-shrink: 0; }
     .msg { font-size: 0.86rem; margin-top: 8px; color: #86efac; min-height: 1.1em; }
-    .scroll { max-height: 260px; overflow-y: auto; }
+    .scroll { max-height: 280px; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+    @media (max-width: 400px) {
+      .row { flex-direction: column; }
+    }
   </style>
 </head>
 <body>
@@ -42,8 +77,8 @@ const char AP_PORTAL_HTML[] PROGMEM = R"rawliteral(
     <h1>Настройка Wi-Fi (ESP32 Radio)</h1>
     <p class="sub">Добавьте вашу сеть 2.4 ГГц. Данные сохраняются в энергонезависимую память ESP32.</p>
     <div class="form-group">
-      <input type="text" id="ssid" placeholder="Имя сети Wi-Fi (SSID)">
-      <input type="password" id="pass" placeholder="Пароль Wi-Fi (оставьте пустым для открытой сети)">
+      <input type="text" id="ssid" placeholder="Имя сети Wi-Fi (SSID)" autocomplete="off" autocapitalize="none">
+      <input type="password" id="pass" placeholder="Пароль Wi-Fi (пусто для открытой сети)">
       <div class="row">
         <button class="ok" style="flex:1" onclick="saveAndConnect(true)">Сохранить и подключиться</button>
         <button class="sec" onclick="saveAndConnect(false)">Только сохранить</button>
@@ -63,7 +98,7 @@ const char AP_PORTAL_HTML[] PROGMEM = R"rawliteral(
   <div class="card">
     <h2>
       <span>Сохранённые сети</span>
-      <button class="ok" style="padding:8px 12px;font-size:0.84rem;" onclick="connectNow()">Подключиться ▶</button>
+      <button class="ok" style="padding:8px 12px;font-size:0.85rem;min-height:38px;" onclick="connectNow()">Подключиться ▶</button>
     </h2>
     <div id="savedList"><div class="meta">Загрузка...</div></div>
   </div>
@@ -75,7 +110,7 @@ function esc(s) {
 }
 
 function pickSsid(name) {
-  document.getElementById('ssid').value = name;
+  document.getElementById('ssid').value = name || '';
   document.getElementById('pass').focus();
 }
 
@@ -89,15 +124,13 @@ async function scanWifi() {
       el.innerHTML = '<div class="meta">Сети не найдены</div>';
       return;
     }
-    el.innerHTML = '';
-    nets.forEach(n => {
+    el.innerHTML = nets.map(n => {
       const lock = n.enc ? '🔒 ' : '🔓 ';
-      el.innerHTML += `
-        <div class="item">
-          <div class="net-name" onclick="pickSsid('${esc(n.ssid).replace(/'/g, "\\'")}')">${lock}${esc(n.ssid)}</div>
-          <div class="meta">${n.rssi} dBm</div>
-        </div>`;
-    });
+      return `<div class="item">
+        <div class="net-name" data-ssid="${esc(n.ssid)}" onclick="pickSsid(this.dataset.ssid)">${lock}${esc(n.ssid)}</div>
+        <div class="meta">${n.rssi} dBm</div>
+      </div>`;
+    }).join('');
   } catch (e) {
     el.innerHTML = '<div class="meta">Ошибка сканирования</div>';
   }
@@ -112,14 +145,11 @@ async function loadSaved() {
       el.innerHTML = '<div class="meta">Сохранённых сетей пока нет</div>';
       return;
     }
-    el.innerHTML = '';
-    nets.forEach((n, idx) => {
-      el.innerHTML += `
-        <div class="item">
-          <div class="net-name">${idx + 1}. ${esc(n.ssid)}</div>
-          <button class="del" onclick="delSaved(${idx})">✕</button>
-        </div>`;
-    });
+    el.innerHTML = nets.map((n, idx) => `
+      <div class="item">
+        <div class="net-name">${idx + 1}. ${esc(n.ssid)}</div>
+        <button class="del" onclick="delSaved(${idx})">✕</button>
+      </div>`).join('');
   } catch (e) {}
 }
 
@@ -167,41 +197,174 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
 <html lang="ru">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0c1729">
   <title>ESP32 Радио + Яндекс + Облако Mail.ru + MP3 / USB</title>
   <style>
     *, *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-    :root { --bg: #0c1729; --card: #152540; --subcard: #0f1d33; --accent: #38bdf8; --ym: #ffcc00; --mr: #0077ff; --wa: #22c55e; --wa-gold: #eab308; --danger: #ef4444; --ok: #10b981; --warn: #f59e0b; --text: #f1f5f9; --muted: #94a3b8; }
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 12px; display: flex; justify-content: center; }
-    .container { width: 100%; max-width: 580px; }
-    .card { background: var(--card); border-radius: 14px; padding: 15px; margin-bottom: 12px; box-shadow: 0 4px 14px rgba(0,0,0,0.35); border: 1px solid #22385c; }
-    .card.wa-card { background: #141a24; border: 1px solid #475569; }
-    h2 { margin: 0 0 11px 0; font-size: 1.04rem; color: var(--accent); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-    .card-desc { margin: 0; font-size: 0.85rem; color: var(--muted); line-height: 1.38; }
-    .mode-tabs { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin-bottom: 12px; }
-    .mode-tabs button { background: #1e3252; color: #cbd5e1; padding: 10px 4px; border-radius: 10px; border: 1px solid #2b4570; font-weight: 600; font-size: 0.82rem; cursor: pointer; transition: background .15s, border-color .15s; }
-    .mode-tabs button.active { background: var(--accent); color: #061322; border-color: var(--accent); }
-    .mode-tabs button.active-ym { background: var(--ym); color: #111; border-color: var(--ym); }
-    .mode-tabs button.active-mr { background: var(--mr); color: #fff; border-color: var(--mr); }
-    .mode-tabs button.active-wa { background: var(--wa); color: #052e16; border-color: var(--wa); }
-    @media (max-width: 480px) {
-      body { padding: 10px; }
-      .mode-tabs { grid-template-columns: repeat(3, 1fr); gap: 7px; }
-      .mode-tabs button { font-size: 0.84rem; padding: 10px 6px; }
+    :root {
+      --bg: #0c1729;
+      --card: #152540;
+      --subcard: #0f1d33;
+      --accent: #38bdf8;
+      --ym: #ffcc00;
+      --mr: #0077ff;
+      --wa: #22c55e;
+      --danger: #ef4444;
+      --ok: #10b981;
+      --warn: #f59e0b;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
     }
-    .now-wrap { display: flex; gap: 13px; align-items: center; margin-bottom: 13px; }
-    .cover-img { width: 74px; height: 74px; border-radius: 10px; object-fit: cover; border: 1px solid #2b4570; background: #0b1424; display: none; flex-shrink: 0; }
-    .now-meta { min-width: 0; flex: 1; }
-    .now-playing { font-size: 1.06rem; font-weight: 700; margin-bottom: 4px; }
-    .track { color: #e2e8f0; font-size: 0.93rem; min-height: 1.2em; margin-bottom: 4px; word-break: break-word; }
-    .stream-meta { color: var(--muted); font-size: 0.82rem; }
+    html { -webkit-text-size-adjust: 100%; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      margin: 0;
+      padding: max(8px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) max(22px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+      display: flex;
+      justify-content: center;
+      overscroll-behavior-y: contain;
+    }
+    .container { width: 100%; max-width: 580px; }
+    .card {
+      background: var(--card);
+      border-radius: 14px;
+      padding: 14px;
+      margin-bottom: 11px;
+      box-shadow: 0 4px 14px rgba(0,0,0,0.35);
+      border: 1px solid #22385c;
+    }
+    .card.wa-card { background: #141a24; border: 1px solid #475569; }
+    h2 {
+      margin: 0 0 10px 0;
+      font-size: 1.02rem;
+      color: var(--accent);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .card-desc { margin: 0; font-size: 0.85rem; color: var(--muted); line-height: 1.38; }
 
-    /* Ползунки (удобные для пальца на мобильных экранах) */
+    /* Липкая панель вкладок для удобного переключения на смартфоне */
+    .tabs-sticky {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: rgba(12, 23, 41, 0.92);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      padding: 6px 0 10px 0;
+      margin-bottom: 2px;
+    }
+    .mode-tabs { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+    .mode-tabs button {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      background: linear-gradient(180deg, #21375a 0%, #182944 100%);
+      color: #cbd5e1;
+      padding: 9px 4px;
+      min-height: 40px;
+      border-radius: 10px;
+      border: 1px solid #2d4772;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), 0 2px 5px rgba(0,0,0,0.25);
+      font-weight: 600;
+      font-size: 0.82rem;
+      cursor: pointer;
+      touch-action: manipulation;
+      transition: transform .08s, background .15s, border-color .15s;
+    }
+    .mode-tabs button:active { transform: translateY(1px); }
+    .mode-tabs button .tab-dot {
+      display: none;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #22c55e;
+      box-shadow: 0 0 7px #22c55e;
+      flex-shrink: 0;
+    }
+    .mode-tabs button.is-playing { border-color: rgba(34, 197, 94, 0.55); }
+    .mode-tabs button.is-playing .tab-dot { display: inline-block; }
+    .mode-tabs button.active { background: linear-gradient(180deg, #56ccf2 0%, #29a8df 100%); color: #051322; border-color: #7dd3fc; }
+    .mode-tabs button.active-ym { background: linear-gradient(180deg, #ffe047 0%, #f5b800 100%); color: #111; border-color: #fde047; }
+    .mode-tabs button.active-mr { background: linear-gradient(180deg, #2b8cff 0%, #0066e6 100%); color: #fff; border-color: #60a5fa; }
+    .mode-tabs button.active-wa { background: linear-gradient(180deg, #34d399 0%, #16a34a 100%); color: #042411; border-color: #6ee7b7; }
+    .mode-tabs button.active .tab-dot,
+    .mode-tabs button.active-ym .tab-dot,
+    .mode-tabs button.active-mr .tab-dot,
+    .mode-tabs button.active-wa .tab-dot {
+      background: #062814;
+      box-shadow: none;
+    }
+    @media (max-width: 520px) {
+      .mode-tabs { grid-template-columns: repeat(3, 1fr); gap: 6px; }
+      .mode-tabs button { font-size: 0.84rem; min-height: 42px; padding: 9px 6px; }
+    }
+
+    /* Блок «Сейчас играет»: обложка слева, метаданные справа */
+    .now-hdr-right { display: flex; align-items: center; gap: 7px; margin-left: auto; }
+    .jump-active-btn {
+      background: #1a3152;
+      color: #7dd3fc;
+      border: 1px solid #2e5284;
+      border-radius: 999px;
+      padding: 5px 10px;
+      min-height: 30px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+    .now-wrap {
+      display: flex;
+      flex-direction: row;
+      flex-wrap: nowrap;
+      gap: 12px;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+    .cover-img {
+      width: 74px;
+      height: 74px;
+      border-radius: 11px;
+      object-fit: cover;
+      border: 1px solid #2b4570;
+      background: #0b1424;
+      display: none;
+      flex-shrink: 0;
+    }
+    .now-meta { min-width: 0; flex: 1; }
+    .now-playing {
+      font-size: 1.02rem;
+      font-weight: 700;
+      margin-bottom: 3px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .track {
+      color: #e2e8f0;
+      font-size: 0.91rem;
+      line-height: 1.32;
+      min-height: 1.2em;
+      margin-bottom: 3px;
+      word-break: break-word;
+    }
+    .stream-meta { color: var(--muted); font-size: 0.8rem; }
+
+    /* Ползунки (крупный бегунок под палец) */
     input[type="range"] {
       -webkit-appearance: none;
       appearance: none;
       width: 100%;
-      height: 28px;
+      height: 32px;
       background: transparent;
       margin: 0;
       padding: 0;
@@ -210,7 +373,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     }
     input[type="range"]:focus { outline: none; }
     input[type="range"]::-webkit-slider-runnable-track {
-      height: 6px;
+      height: 7px;
       background: #22385c;
       border-radius: 999px;
       border: 1px solid #2f4b78;
@@ -218,69 +381,270 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     input[type="range"]::-webkit-slider-thumb {
       -webkit-appearance: none;
       appearance: none;
-      width: 22px;
-      height: 22px;
+      width: 24px;
+      height: 24px;
       border-radius: 50%;
       background: var(--accent);
       border: 2px solid #0c1729;
       box-shadow: 0 2px 6px rgba(0,0,0,0.45);
-      margin-top: -9px;
+      margin-top: -10px;
     }
     input[type="range"]::-moz-range-track {
-      height: 6px;
+      height: 7px;
       background: #22385c;
       border-radius: 999px;
       border: 1px solid #2f4b78;
     }
     input[type="range"]::-moz-range-thumb {
-      width: 22px;
-      height: 22px;
+      width: 24px;
+      height: 24px;
       border-radius: 50%;
       background: var(--accent);
       border: 2px solid #0c1729;
       box-shadow: 0 2px 6px rgba(0,0,0,0.45);
     }
 
-    .vol-row { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
-    .vol-label { font-size: 0.88rem; white-space: nowrap; font-variant-numeric: tabular-nums; min-width: 78px; }
-    .vol-row input[type="range"] { flex: 1; min-width: 120px; }
-    .vol-btns { display: flex; align-items: center; gap: 6px; margin-left: auto; }
-
-    .ctrl-bar { display: none; gap: 6px; margin-bottom: 12px; }
+    /* Hi-Fi дека управления воспроизведением */
+    .ctrl-bar {
+      display: none;
+      gap: 6px;
+      margin-bottom: 11px;
+      padding: 6px;
+      background: linear-gradient(180deg, #0b1628 0%, #0f1e36 100%);
+      border: 1px solid #1e3354;
+      border-radius: 13px;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.04), 0 4px 10px rgba(0,0,0,0.28);
+    }
     .ctrl-bar.show { display: flex; }
-    .ctrl-bar button { flex: 1; background: #1e3252; color: #fff; padding: 9px 4px; font-size: 0.82rem; }
-    .ctrl-bar button.on { background: var(--mr); color: #fff; }
-    .ctrl-bar button.on-wa { background: #15803d; color: #fff; }
+    .ctrl-bar button {
+      position: relative;
+      flex: 1;
+      min-width: 0;
+      min-height: 46px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      padding: 6px 3px;
+      border-radius: 9px;
+      background: linear-gradient(180deg, #253d63 0%, #182944 100%);
+      border: 1px solid #335282;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.12), 0 2px 5px rgba(0,0,0,0.32);
+      color: #e2e8f0;
+      font-size: 0.74rem;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      cursor: pointer;
+      touch-action: manipulation;
+      transition: transform .08s, filter .15s, border-color .15s;
+    }
+    .ctrl-bar button svg {
+      width: 17px;
+      height: 17px;
+      fill: currentColor;
+      flex-shrink: 0;
+    }
+    .ctrl-bar button span {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 100%;
+    }
+    .ctrl-bar button:active {
+      transform: translateY(1px) scale(0.985);
+      box-shadow: inset 0 2px 4px rgba(0,0,0,0.45);
+    }
+    .ctrl-bar button.ctrl-main {
+      flex: 1.32;
+      background: linear-gradient(180deg, #38bdf8 0%, #0284c7 100%);
+      border-color: #7dd3fc;
+      color: #041322;
+      font-weight: 700;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.45), 0 3px 10px rgba(56, 189, 248, 0.28);
+    }
+    .ctrl-bar button.ctrl-main.is-paused {
+      background: linear-gradient(180deg, #34d399 0%, #059669 100%);
+      border-color: #6ee7b7;
+      color: #031f13;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.45), 0 3px 10px rgba(16, 185, 129, 0.28);
+    }
+    .ctrl-bar button.ctrl-shuf::after {
+      content: "";
+      position: absolute;
+      top: 5px;
+      right: 6px;
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: #475569;
+    }
+    .ctrl-bar button.on,
+    .ctrl-bar button.on-wa {
+      background: linear-gradient(180deg, #14b8a6 0%, #0f766e 100%);
+      border-color: #5eead4;
+      color: #ffffff;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.28), 0 0 10px rgba(20, 184, 166, 0.32);
+    }
+    .ctrl-bar button.on::after,
+    .ctrl-bar button.on-wa::after {
+      background: #a7f3d0;
+      box-shadow: 0 0 6px #a7f3d0;
+    }
 
-    /* Настройки устройства и переключатели */
+    /* Блок громкости сверху + ряд кнопок EQ / Избранное / Усилитель / Сон снизу */
+    .vol-wrap { position: relative; }
+    .vol-box {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 9px 10px;
+      background: #0d1a2e;
+      border: 1px solid #1e3354;
+      border-radius: 12px;
+    }
+    .vol-slider-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .vol-label {
+      font-size: 0.86rem;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+      min-width: 76px;
+      color: #cbd5e1;
+      flex-shrink: 0;
+    }
+    .vol-slider-row input[type="range"] {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+    .vol-actions {
+      display: flex;
+      align-items: stretch;
+      gap: 7px;
+    }
+    .vol-actions button {
+      flex: 1 1 0;
+      min-width: 0;
+      height: 40px;
+      min-height: 40px;
+      padding: 0 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      border-radius: 9px;
+      font-size: 0.83rem;
+      font-weight: 600;
+      line-height: 1;
+      white-space: nowrap;
+      touch-action: manipulation;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.14), 0 2px 4px rgba(0,0,0,0.3);
+    }
+    .vol-actions button svg {
+      width: 15px;
+      height: 15px;
+      fill: currentColor;
+      flex-shrink: 0;
+    }
+    #eqToggleBtn {
+      background: linear-gradient(180deg, #253d63 0%, #192b47 100%);
+      color: #e2e8f0;
+      border: 1px solid #355587;
+    }
+    #eqToggleBtn.has-eq {
+      border-color: rgba(56, 189, 248, 0.75);
+      color: #7dd3fc;
+    }
+    #eqToggleBtn.open {
+      background: linear-gradient(180deg, #38bdf8 0%, #0284c7 100%);
+      border-color: #7dd3fc;
+      color: #041322;
+    }
+    #curFavBtn {
+      background: linear-gradient(180deg, #253d63 0%, #192b47 100%);
+      border: 1px solid #355587;
+      color: #cbd5e1;
+    }
+    #curFavBtn.on {
+      background: linear-gradient(180deg, #facc15 0%, #ca8a04 100%);
+      border-color: #fde047;
+      color: #1c1300;
+    }
+    #ampBtn.play {
+      background: linear-gradient(180deg, #22c55e 0%, #15803d 100%);
+      border: 1px solid #4ade80;
+      color: #fff;
+    }
+    #ampBtn.sec-btn {
+      background: linear-gradient(180deg, #253d63 0%, #192b47 100%);
+      border: 1px solid #355587;
+      color: #cbd5e1;
+    }
+    #pwrBtn {
+      background: linear-gradient(180deg, #fbbf24 0%, #d97706 100%);
+      border: 1px solid #fde68a;
+      color: #140c00;
+      font-weight: 700;
+    }
+
+    /* Выпадающее окно эквалайзера */
+    .eq-dropdown {
+      display: none;
+      margin-top: 9px;
+      padding: 12px;
+      background: #0c182c;
+      border: 1px solid #335588;
+      border-radius: 12px;
+      box-shadow: 0 10px 24px rgba(0,0,0,0.5);
+    }
+    .eq-dropdown.open { display: block; }
+    .eq-drop-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 9px;
+      font-size: 0.92rem;
+      font-weight: 700;
+      color: var(--accent);
+    }
+    .eq-drop-close {
+      background: #1e3252;
+      color: #cbd5e1;
+      border: 1px solid #2b4570;
+      border-radius: 8px;
+      padding: 6px 11px;
+      min-height: 34px;
+      font-size: 0.84rem;
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+
+    /* Настройки устройства */
     .setting-list { display: flex; flex-direction: column; }
     .setting-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      min-height: 44px;
+      min-height: 46px;
       padding: 8px 2px;
       border-bottom: 1px solid #22385c;
       font-size: 0.94rem;
     }
     .setting-row:last-child { border-bottom: none; padding-bottom: 2px; }
-    .source-controls {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex-shrink: 0;
-    }
-    .source-controls select {
-      max-width: 150px;
-      min-height: 34px;
-      padding: 5px 8px;
+    .source-screensaver-select {
+      width: min(230px, 60%);
+      min-height: 40px;
+      padding: 6px 10px;
       border: 1px solid #31517a;
-      border-radius: 8px;
+      border-radius: 9px;
       background: #10223a;
       color: #e7eef7;
       font: inherit;
-      font-size: 0.82rem;
+      font-size: 16px;
     }
     .setting-group {
       background: var(--subcard);
@@ -289,11 +653,13 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       padding: 6px 12px 10px;
       margin-top: 10px;
     }
+    .setting-group:first-of-type { margin-top: 2px; }
     .setting-group .setting-row {
       border-bottom: 1px solid #1b2f4f;
-      padding: 6px 0 8px;
-      min-height: 40px;
+      padding: 7px 0 8px;
+      min-height: 44px;
     }
+    .setting-group .setting-row:last-child { border-bottom: none; padding-bottom: 2px; }
     .setting-range {
       display: flex;
       flex-direction: column;
@@ -305,45 +671,19 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      font-size: 0.86rem;
+      font-size: 0.88rem;
       color: #cbd5e1;
     }
     .setting-range-head b {
       color: var(--accent);
       font-variant-numeric: tabular-nums;
-      font-size: 0.9rem;
+      font-size: 0.92rem;
     }
-    .setting-select {
-      width: 100%;
-      min-height: 38px;
-      margin-top: 8px;
-      padding: 7px 10px;
-      border: 1px solid #31517a;
-      border-radius: 8px;
-      background: #10223a;
-      color: #e7eef7;
-      font: inherit;
-    }
-    .setting-select-row {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      margin-top: 8px;
-    }
-    .setting-select-row > span {
-      flex: 0 0 118px;
-      color: #cbd5e1;
-      font-size: 0.86rem;
-    }
-    .setting-select-row .setting-select {
-      flex: 1;
-      margin-top: 0;
-    }
-    .setting-group.disabled-controls .setting-select-row,
+    .setting-group.disabled-controls .setting-row:not(:first-child),
     .setting-group.disabled-controls .setting-range {
       opacity: 0.48;
     }
-    .switch { position: relative; display: inline-block; width: 48px; height: 26px; flex-shrink: 0; }
+    .switch { position: relative; display: inline-block; width: 52px; height: 28px; flex-shrink: 0; touch-action: manipulation; }
     .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
     .switch-track {
       position: absolute;
@@ -357,8 +697,8 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     .switch-track:before {
       content: "";
       position: absolute;
-      width: 20px;
-      height: 20px;
+      width: 22px;
+      height: 22px;
       left: 2px;
       top: 2px;
       background: #f8fafc;
@@ -367,10 +707,9 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       transition: transform .18s;
     }
     .switch input:checked + .switch-track { background: #0d9488; border-color: #14b8a6; }
-    .switch input:checked + .switch-track:before { transform: translateX(22px); }
+    .switch input:checked + .switch-track:before { transform: translateX(24px); }
 
-    /* Эквалайзер: ровная двухстрочная сетка с четким интервалом и выравниванием цифр */
-    #eqWebCard { display: flex; flex-direction: column; }
+    /* Эквалайзер */
     .eq-control {
       background: var(--subcard);
       border: 1px solid #22385c;
@@ -411,76 +750,153 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     }
     .eq-note { margin: 2px 0 10px; color: var(--muted); font-size: 0.82rem; line-height: 1.38; }
 
+    /* Формы, списки, кнопки (font-size: 16px предотвращает авто-зум на iOS) */
     .row { display: flex; gap: 8px; }
-    .form-group { display: flex; flex-direction: column; gap: 8px; }
-    input[type="text"], input[type="password"] { flex: 1; background: #0f1d33; border: 1px solid #29426b; color: var(--text); padding: 10px 11px; border-radius: 9px; font-size: 0.92rem; min-width: 0; }
-    button { background: var(--accent); color: #061322; border: none; padding: 10px 12px; border-radius: 9px; font-weight: 600; cursor: pointer; font-size: 0.9rem; }
+    .form-group { display: flex; flex-direction: column; gap: 9px; }
+    input[type="text"], input[type="password"] {
+      flex: 1;
+      background: #0f1d33;
+      border: 1px solid #29426b;
+      color: var(--text);
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 16px;
+      min-height: 42px;
+      min-width: 0;
+    }
+    button {
+      background: var(--accent);
+      color: #061322;
+      border: none;
+      padding: 10px 12px;
+      min-height: 40px;
+      border-radius: 10px;
+      font-weight: 600;
+      cursor: pointer;
+      font-size: 0.9rem;
+      touch-action: manipulation;
+    }
     button:active { opacity: 0.82; }
     button:disabled { opacity: 0.4; cursor: default; }
     button.ym-btn { background: var(--ym); color: #111; }
     button.mr-btn { background: var(--mr); color: #fff; }
     button.wa-btn { background: #16a34a; color: #fff; }
     button.shuf-btn { background: #0f766e; color: #fff; }
-    button.shuf-sm { background: #0f766e; color: #fff; padding: 6px 9px; font-size: 0.84rem; }
-    button.sec-btn { background: #1e3252; color: #e2e8f0; padding: 8px 11px; font-size: 0.84rem; border: 1px solid #2b4570; }
-    button.del { background: var(--danger); color: #fff; padding: 6px 10px; font-size: 0.84rem; }
-    button.fav { background: #1e3252; color: #94a3b8; padding: 7px 10px; font-size: 0.88rem; }
+    button.shuf-sm { background: #0f766e; color: #fff; padding: 7px 10px; min-height: 38px; font-size: 0.85rem; }
+    button.sec-btn { background: #1e3252; color: #e2e8f0; padding: 8px 11px; min-height: 38px; font-size: 0.84rem; border: 1px solid #2b4570; }
+    button.del { background: var(--danger); color: #fff; padding: 7px 11px; min-height: 38px; font-size: 0.85rem; }
+    button.fav { background: #1e3252; color: #94a3b8; padding: 7px 11px; min-height: 38px; font-size: 0.9rem; }
     button.fav.on { background: #ca8a04; color: #fff; }
-    button.play { background: var(--ok); color: #fff; padding: 7px 12px; font-size: 0.84rem; }
-    button.pwr { background: var(--warn); color: #0b1424; padding: 7px 12px; }
-    .station-item { display: flex; justify-content: space-between; align-items: center; padding: 9px 0; border-bottom: 1px solid #22385c; gap: 8px; }
+    button.play { background: var(--ok); color: #fff; padding: 7px 13px; min-height: 38px; font-size: 0.86rem; }
+    button.activate-src-btn {
+      background: #173052;
+      color: #7dd3fc;
+      border: 1px solid #2d558a;
+      padding: 6px 10px;
+      min-height: 34px;
+      font-size: 0.78rem;
+      border-radius: 8px;
+    }
+    .station-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px 0;
+      border-bottom: 1px solid #22385c;
+      gap: 8px;
+      min-height: 50px;
+    }
     .station-item:last-child { border-bottom: none; }
     .st-info { overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
-    .st-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .st-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 0.93rem; }
     .st-url { font-size: 0.8rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .st-actions { display: flex; gap: 6px; flex-shrink: 0; }
-    .active-badge { color: #34d399; font-size: 0.8rem; margin-left: 6px; }
+    .active-badge { color: #34d399; font-size: 0.82rem; margin-left: 6px; }
     .ym-badge { color: var(--ym); font-size: 0.82rem; font-weight: 600; }
     .mr-badge { color: #60a5fa; font-size: 0.82rem; font-weight: 600; }
     .wa-badge { color: #4ade80; font-size: 0.82rem; font-weight: 600; font-family: monospace; }
     .err-box { color: #fca5a5; font-size: 0.84rem; margin-top: 6px; }
     .ok-box { color: #86efac; font-size: 0.84rem; margin-top: 6px; }
-    .weather-pill { font-size: 0.85rem; color: #bae6fd; font-weight: 600; white-space: nowrap; }
-    .scroll-list { max-height: 400px; overflow-y: auto; }
+    .weather-pill { font-size: 0.84rem; color: #bae6fd; font-weight: 600; white-space: nowrap; }
+    .scroll-list {
+      max-height: 54vh;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      overscroll-behavior-y: contain;
+    }
     .pager { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 10px 0 6px 0; }
     .pager-info { font-size: 0.82rem; color: var(--muted); text-align: center; flex: 1; }
-    .crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-bottom: 10px; font-size: 0.84rem; background: #0f1d33; padding: 7px 10px; border-radius: 8px; border: 1px solid #22385c; }
+    .crumbs {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 10px;
+      font-size: 0.85rem;
+      background: #0f1d33;
+      padding: 8px 10px;
+      border-radius: 9px;
+      border: 1px solid #22385c;
+    }
     .crumbs.wa-crumbs { background: #020617; border-color: #334155; font-family: monospace; }
-    .crumb { color: #60a5fa; cursor: pointer; font-weight: 600; }
+    .crumb { color: #60a5fa; cursor: pointer; font-weight: 600; padding: 2px 0; touch-action: manipulation; }
     .wa-crumbs .crumb { color: #4ade80; }
-    .crumb:hover { text-decoration: underline; }
+    .crumb:active { text-decoration: underline; }
     .crumb-cur { color: #f1f5f9; font-weight: 600; }
     .wa-crumbs .crumb-cur { color: #facc15; }
     .crumb-sep { color: #475569; }
     .fm-bar { display: flex; gap: 6px; margin-bottom: 9px; flex-wrap: wrap; }
-    .fm-bar button { padding: 7px 10px; font-size: 0.82rem; }
-    .folder-row { cursor: pointer; }
-    .folder-name { font-weight: 600; color: #fde047; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .folder-row:hover .folder-name { text-decoration: underline; }
+    .fm-bar button { padding: 8px 10px; min-height: 38px; font-size: 0.82rem; flex: 1 1 auto; }
+    .folder-row { cursor: pointer; touch-action: manipulation; }
+    .folder-name { font-weight: 600; color: #fde047; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 3px 0; }
     .wa-track { color: #4ade80; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.88rem; }
-    .sec-sep { font-size: 0.76rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; padding: 8px 0 4px 0; border-bottom: 1px solid #22385c; }
-    details summary { cursor: pointer; font-weight: 600; color: var(--accent); list-style: none; display: flex; justify-content: space-between; align-items: center; }
+    .sec-sep {
+      font-size: 0.76rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      padding: 8px 0 4px 0;
+      border-bottom: 1px solid #22385c;
+    }
+    details summary {
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--accent);
+      list-style: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      min-height: 36px;
+      touch-action: manipulation;
+    }
     details summary::-webkit-details-marker { display: none; }
   </style>
 </head>
 <body>
 <div class="container">
-  <div class="mode-tabs">
-    <button id="tabRadio" onclick="setMode('radio')">Радио</button>
-    <button id="tabYandex" onclick="setMode('yandex')">Яндекс</button>
-    <button id="tabMailru" onclick="setMode('mailru')">Облако</button>
-    <button id="tabMp3" onclick="setMode('mp3')">MP3 (SD)</button>
-    <button id="tabUsb" onclick="setMode('usb')">USB</button>
-    <button id="tabSettings" onclick="setSettingsView()">Настройки</button>
+  <div class="tabs-sticky">
+    <div class="mode-tabs">
+      <button id="tabRadio" onclick="openTab('radio')"><span class="tab-dot"></span>Радио</button>
+      <button id="tabYandex" onclick="openTab('yandex')"><span class="tab-dot"></span>Яндекс</button>
+      <button id="tabMailru" onclick="openTab('mailru')"><span class="tab-dot"></span>Облако</button>
+      <button id="tabMp3" onclick="openTab('mp3')"><span class="tab-dot"></span>MP3 (SD)</button>
+      <button id="tabUsb" onclick="openTab('usb')"><span class="tab-dot"></span>USB</button>
+      <button id="tabSettings" onclick="setSettingsView()">Настройки</button>
+    </div>
   </div>
 
+  <!-- КАРТОЧКА ТЕКУЩЕГО ВОСПРОИЗВЕДЕНИЯ -->
   <div class="card">
     <h2>
       <span id="modeHeader">Сейчас играет</span>
-      <span class="weather-pill" id="weatherBadge">--°C</span>
+      <span class="now-hdr-right">
+        <button class="jump-active-btn" id="jumpActiveBtn" style="display:none;" onclick="jumpToActiveSource()">← К играющему</button>
+        <span class="weather-pill" id="weatherBadge">--°C</span>
+      </span>
     </h2>
+
     <div class="now-wrap">
-      <img id="coverImg" class="cover-img" alt="Обложка">
+      <img id="coverImg" class="cover-img" alt="Обложка" onerror="this.style.display='none'">
       <div class="now-meta">
         <div class="now-playing" id="stName">Загрузка...</div>
         <div class="track" id="trackTitle">—</div>
@@ -488,71 +904,183 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       </div>
     </div>
 
+    <!-- Яндекс Музыка: управление -->
     <div class="ctrl-bar" id="ymControls">
-      <button onclick="ymCmd('prev')">⏮ Пред</button>
-      <button onclick="ymCmd('pause')" id="ymPauseBtn">⏸ Пауза</button>
-      <button onclick="ymCmd('next')">⏭ След</button>
-      <button onclick="ymCmd('refresh')">🔄 Плейлисты</button>
+      <button onclick="ymCmd('prev')">
+        <svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
+        <span>Пред</span>
+      </button>
+      <button class="ctrl-main" onclick="ymCmd('pause')" id="ymPauseBtn">
+        <svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+        <span>Пауза</span>
+      </button>
+      <button onclick="ymCmd('next')">
+        <svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+        <span>След</span>
+      </button>
+      <button onclick="ymCmd('refresh')">
+        <svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.45 11h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
+        <span>Плейлисты</span>
+      </button>
     </div>
 
+    <!-- Облако Mail.ru: управление -->
     <div class="ctrl-bar" id="mrControls">
-      <button onclick="mrCmd('prev')">⏮ Пред</button>
-      <button onclick="mrCmd('pause')" id="mrPauseBtn">⏸ Пауза</button>
-      <button onclick="mrCmd('next')">⏭ След</button>
-      <button onclick="mrCmd('shuffle')" id="mrShufBtn">🔀 Случайно</button>
-      <button onclick="mrCmd('refresh')">🔄 Обновить</button>
+      <button onclick="mrCmd('prev')">
+        <svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
+        <span>Пред</span>
+      </button>
+      <button class="ctrl-main" onclick="mrCmd('pause')" id="mrPauseBtn">
+        <svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+        <span>Пауза</span>
+      </button>
+      <button onclick="mrCmd('next')">
+        <svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+        <span>След</span>
+      </button>
+      <button class="ctrl-shuf" onclick="mrCmd('shuffle')" id="mrShufBtn">
+        <svg viewBox="0 0 24 24"><path d="M10.59 9.17 5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"/></svg>
+        <span>Случайно</span>
+      </button>
+      <button onclick="mrCmd('refresh')">
+        <svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.45 11h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
+        <span>Обновить</span>
+      </button>
     </div>
 
+    <!-- microSD / USB: управление -->
     <div class="ctrl-bar" id="mp3Controls">
-      <button onclick="mp3Cmd('prev')">⏮ Пред</button>
-      <button onclick="mp3Cmd('pause')" id="mp3PauseBtn">⏸ Пауза</button>
-      <button onclick="mp3Cmd('next')">⏭ След</button>
-      <button onclick="mp3Cmd('shuffle')" id="mp3ShufBtn">🔀 Случайно</button>
-      <button id="localRescanBtn" onclick="mp3Cmd('rescan')">🔄 SD</button>
+      <button onclick="mp3Cmd('prev')">
+        <svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
+        <span>Пред</span>
+      </button>
+      <button class="ctrl-main" onclick="mp3Cmd('pause')" id="mp3PauseBtn">
+        <svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+        <span>Пауза</span>
+      </button>
+      <button onclick="mp3Cmd('next')">
+        <svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+        <span>След</span>
+      </button>
+      <button class="ctrl-shuf" onclick="mp3Cmd('shuffle')" id="mp3ShufBtn">
+        <svg viewBox="0 0 24 24"><path d="M10.59 9.17 5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"/></svg>
+        <span>Случайно</span>
+      </button>
+      <button id="localRescanBtn" onclick="mp3Cmd('rescan')">
+        <svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.45 11h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
+        <span>SD</span>
+      </button>
     </div>
 
-    <div class="vol-row">
-      <span class="vol-label">Громк: <b id="volVal">48</b>%</span>
-      <input type="range" id="volSlider" min="0" max="21" value="10" onchange="setVol(this.value)">
-      <div class="vol-btns">
-        <button class="fav" id="curFavBtn" title="В избранное / убрать (двойной тап Меню на плате)" onclick="toggleCurrentFav()">☆</button>
-        <button class="sec-btn" id="ampBtn" style="display:none;" title="Питание внешнего усилителя" onclick="toggleAmp()">⚡ Усил</button>
-        <button class="pwr" onclick="toggleStandby()" id="pwrBtn">Сон</button>
+    <!-- Громкость сверху + кнопки EQ, Избранное, Усилитель, Сон под ней -->
+    <div class="vol-wrap" id="volWrap">
+      <div class="vol-box">
+        <div class="vol-slider-row">
+          <span class="vol-label">Громк: <b id="volVal">48</b>%</span>
+          <input type="range" id="volSlider" min="0" max="21" value="10" oninput="onVolInput(this.value)" onchange="setVol(this.value)">
+        </div>
+        <div class="vol-actions">
+          <button id="eqToggleBtn" title="Быстрый эквалайзер" onclick="toggleEqDropdown(event)">
+            <svg viewBox="0 0 24 24"><path d="M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z"/></svg>
+            <span>EQ</span>
+          </button>
+          <button class="fav" id="curFavBtn" title="В избранное / убрать" onclick="toggleCurrentFav()">☆ Избр.</button>
+          <button class="sec-btn" id="ampBtn" style="display:none;" title="Питание внешнего усилителя" onclick="toggleAmp()">⚡ Усил</button>
+          <button id="pwrBtn" onclick="toggleStandby()">Сон</button>
+        </div>
+      </div>
+
+      <!-- Выпадающее окно эквалайзера -->
+      <div class="eq-dropdown" id="eqDropdown" onclick="event.stopPropagation()">
+        <div class="eq-drop-head">
+          <span>Эквалайзер</span>
+          <button class="eq-drop-close" onclick="closeEqDropdown()">✕</button>
+        </div>
+        <div class="eq-control">
+          <label class="eq-label" for="dropEqBass"><span>НЧ (бас)</span><b id="dropEqBassVal">0&nbsp;дБ</b></label>
+          <input type="range" id="dropEqBass" min="-12" max="12" step="1" value="0" oninput="syncEqFrom(this.value,'bass')" onchange="saveEq()">
+          <div class="eq-scale"><span>-12</span><span>0</span><span>+12</span></div>
+        </div>
+        <div class="eq-control">
+          <label class="eq-label" for="dropEqTreble"><span>ВЧ (высокие)</span><b id="dropEqTrebleVal">0&nbsp;дБ</b></label>
+          <input type="range" id="dropEqTreble" min="-12" max="12" step="1" value="0" oninput="syncEqFrom(this.value,'treble')" onchange="saveEq()">
+          <div class="eq-scale"><span>-12</span><span>0</span><span>+12</span></div>
+        </div>
+        <div class="eq-control eq-loudness">
+          <label class="eq-label" for="dropEqLoud"><span>Тонкомпенсация</span><b id="dropEqLoudVal">0 / 10</b></label>
+          <input type="range" id="dropEqLoud" min="0" max="10" step="1" value="0" oninput="syncEqFrom(this.value,'loud')" onchange="saveEq()">
+          <div class="eq-scale"><span>0 (выкл)</span><span>5</span><span>10 (макс)</span></div>
+        </div>
+        <button class="sec-btn" style="width:100%;" onclick="resetEq()">Сбросить эквалайзер</button>
       </div>
     </div>
   </div>
 
+  <!-- РАЗДЕЛ НАСТРОЕК -->
   <div id="settingsPanel" style="display:none;">
     <div class="card">
       <h2>Настройки устройства</h2>
       <p class="card-desc">Все параметры собраны здесь независимо от выбранного источника.</p>
     </div>
 
-    <div class="card" id="deviceSettingsCard">
-      <h2>Источники и режимы</h2>
+    <!-- 1. ЭКВАЛАЙЗЕР -->
+    <div class="card" id="eqWebCard">
+      <h2>Эквалайзер</h2>
+      <div class="eq-control">
+        <label class="eq-label" for="eqBass"><span>НЧ (бас)</span><b id="eqBassVal">0&nbsp;дБ</b></label>
+        <input type="range" id="eqBass" min="-12" max="12" step="1" value="0" oninput="syncEqFrom(this.value,'bass')" onchange="saveEq()">
+        <div class="eq-scale"><span>-12</span><span>0</span><span>+12</span></div>
+      </div>
+      <div class="eq-control">
+        <label class="eq-label" for="eqTreble"><span>ВЧ (высокие)</span><b id="eqTrebleVal">0&nbsp;дБ</b></label>
+        <input type="range" id="eqTreble" min="-12" max="12" step="1" value="0" oninput="syncEqFrom(this.value,'treble')" onchange="saveEq()">
+        <div class="eq-scale"><span>-12</span><span>0</span><span>+12</span></div>
+      </div>
+      <div class="eq-control eq-loudness">
+        <label class="eq-label" for="eqLoud"><span>Тонкомпенсация</span><b id="eqLoudVal">0 / 10</b></label>
+        <input type="range" id="eqLoud" min="0" max="10" step="1" value="0" oninput="syncEqFrom(this.value,'loud')" onchange="saveEq()">
+        <div class="eq-scale"><span>0 (выкл)</span><span>5</span><span>10 (макс)</span></div>
+      </div>
+      <div class="eq-note">Тонкомпенсация автоматически сильнее действует на небольшой громкости.</div>
+      <button class="sec-btn" style="width:100%;" onclick="resetEq()">Сбросить эквалайзер</button>
+    </div>
+
+    <!-- 2. ИСТОЧНИКИ -->
+    <div class="card" id="sourcesCard">
+      <h2>Источники</h2>
       <div class="setting-list">
-        <div class="setting-row"><span>Радио</span><span class="source-controls"><select id="skinRadio" onchange="saveDeviceSettings()" aria-label="Скин Радио"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="255">Текущий вид</option></select><label class="switch"><input id="srcRadio" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></span></div>
-        <div class="setting-row"><span>Яндекс Музыка</span><span class="source-controls"><select id="skinYandex" onchange="saveDeviceSettings()" aria-label="Скин Яндекс Музыки"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="255">Текущий вид</option></select><label class="switch"><input id="srcYandex" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></span></div>
-        <div class="setting-row"><span>Облако Mail.ru</span><span class="source-controls"><select id="skinMailru" onchange="saveDeviceSettings()" aria-label="Скин Облака Mail.ru"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="255">Текущий вид</option></select><label class="switch"><input id="srcMailru" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></span></div>
-        <div class="setting-row"><span>microSD</span><span class="source-controls"><select id="skinSd" onchange="saveDeviceSettings()" aria-label="Скин microSD"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="255">Текущий вид</option></select><label class="switch"><input id="srcSd" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></span></div>
-        <div class="setting-row"><span>USB</span><span class="source-controls"><select id="skinUsb" onchange="saveDeviceSettings()" aria-label="Скин USB"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="255">Текущий вид</option></select><label class="switch"><input id="srcUsb" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></span></div>
+        <div class="setting-row"><span>Радио</span><label class="switch"><input id="srcRadio" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
+        <div class="setting-row"><span>Яндекс Музыка</span><label class="switch"><input id="srcYandex" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
+        <div class="setting-row"><span>Облако Mail.ru</span><label class="switch"><input id="srcMailru" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
+        <div class="setting-row"><span>microSD</span><label class="switch"><input id="srcSd" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
+        <div class="setting-row"><span>USB</span><label class="switch"><input id="srcUsb" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
+      </div>
+    </div>
+
+    <!-- 3. СКИНЫ ИСТОЧНИКОВ -->
+    <div class="card" id="skinsCard">
+      <h2>Скины источников</h2>
+      <div class="setting-list">
+        <div class="setting-row"><span>Радио</span><select id="skinRadio" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="255">Текущий вид</option></select></div>
+        <div class="setting-row"><span>Яндекс Музыка</span><select id="skinYandex" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="255">Текущий вид</option></select></div>
+        <div class="setting-row"><span>Облако Mail.ru</span><select id="skinMailru" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="255">Текущий вид</option></select></div>
+        <div class="setting-row"><span>microSD</span><select id="skinSd" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="255">Текущий вид</option></select></div>
+        <div class="setting-row"><span>USB</span><select id="skinUsb" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="255">Текущий вид</option></select></div>
+      </div>
+    </div>
+
+    <!-- 4. СКРИНСЕЙВЕР И ЗАТЕМНЕНИЕ -->
+    <div class="card" id="screenSaverCard">
+      <h2>Скринсейвер и затемнение</h2>
+      <div class="setting-group" id="saverSettingsGroup">
+        <div class="setting-row"><span>Скринсейвер</span><label class="switch"><input id="saverEnabled" type="checkbox" onchange="updateDimControls(); saveDeviceSettings()"><span class="switch-track"></span></label></div>
+        <div class="setting-row"><span>Заставка (для всех)</span><select id="ssGlobal" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="11">Обложка + VU</option><option value="1">Неоновый спектр</option><option value="4">Outrun — машина и пальмы</option><option value="3">Двойные VFD-индикаторы</option></select></div>
+        <div class="setting-row"><span>Таймер заставки</span><select id="saverSeconds" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="10">10 секунд</option><option value="30">30 секунд</option><option value="60">1 минута</option><option value="300">5 минут</option></select></div>
       </div>
 
-      <div class="setting-group">
+      <div class="setting-group" id="dimSettingsGroup">
         <div class="setting-row"><span>Затемнение экрана</span><label class="switch"><input id="dimEnabled" type="checkbox" onchange="updateDimControls(); saveDeviceSettings()"><span class="switch-track"></span></label></div>
-        <div class="setting-select-row">
-          <span>Скринсейвер</span>
-          <select id="dimScreensaver" class="setting-select" onchange="saveDeviceSettings()" aria-label="Скринсейвер">
-            <option value="11">Обложка + VU</option>
-            <option value="1">Неоновый спектр</option>
-            <option value="4">Outrun — машина и пальмы</option>
-            <option value="3">Двойные VFD-индикаторы</option>
-          </select>
-        </div>
-        <div class="setting-range">
-          <div class="setting-range-head"><span>Таймер затемнения</span><b id="dimSecondsVal">30 с</b></div>
-          <input id="dimSeconds" type="range" min="5" max="600" step="5" oninput="document.getElementById('dimSecondsVal').textContent=this.value+' с'" onchange="saveDeviceSettings()">
-        </div>
+        <div class="setting-row"><span>Таймер затемнения</span><select id="dimSeconds" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="30">30 секунд</option><option value="60">1 минута</option><option value="120">2 минуты</option><option value="180">3 минуты</option><option value="240">4 минуты</option><option value="300">5 минут</option><option value="360">6 минут</option><option value="420">7 минут</option><option value="480">8 минут</option><option value="540">9 минут</option><option value="600">10 минут</option></select></div>
       </div>
 
       <div class="setting-group">
@@ -564,29 +1092,8 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       </div>
     </div>
 
-    <div class="card" id="eqWebCard">
-      <h2>Эквалайзер</h2>
-      <div class="eq-control">
-        <label class="eq-label" for="eqBass"><span>НЧ (бас)</span><b id="eqBassVal">0&nbsp;дБ</b></label>
-        <input type="range" id="eqBass" min="-12" max="12" step="1" value="0" oninput="previewEq('bass',this.value)" onchange="saveEq()">
-        <div class="eq-scale"><span>-12</span><span>0</span><span>+12</span></div>
-      </div>
-      <div class="eq-control">
-        <label class="eq-label" for="eqTreble"><span>ВЧ (высокие)</span><b id="eqTrebleVal">0&nbsp;дБ</b></label>
-        <input type="range" id="eqTreble" min="-12" max="12" step="1" value="0" oninput="previewEq('treble',this.value)" onchange="saveEq()">
-        <div class="eq-scale"><span>-12</span><span>0</span><span>+12</span></div>
-      </div>
-      <div class="eq-control eq-loudness">
-        <label class="eq-label" for="eqLoud"><span>Тонкомпенсация</span><b id="eqLoudVal">0 / 10</b></label>
-        <input type="range" id="eqLoud" min="0" max="10" step="1" value="0" oninput="previewEq('loud',this.value)" onchange="saveEq()">
-        <div class="eq-scale"><span>0 (выкл)</span><span>5</span><span>10 (макс)</span></div>
-      </div>
-      <div class="eq-note">Тонкомпенсация автоматически сильнее действует на небольшой громкости.</div>
-      <button class="sec-btn" style="width:100%;" onclick="resetEq()">Сбросить эквалайзер</button>
-    </div>
-
-    <!-- ОБЛАКО MAIL.RU: ССЫЛКА -->
-    <div class="card" id="mrLinkCard" style="display:none;">
+    <!-- 5. ОБЛАКО MAIL.RU: ССЫЛКА -->
+    <div class="card" id="mrLinkCard">
       <h2>
         <span style="color:#60a5fa">Облако Mail.ru — Публичная папка</span>
         <span class="mr-badge" id="mrStatusBadge">—</span>
@@ -598,8 +1105,8 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <div id="mrStatusMsg" class="card-desc" style="margin-top:8px;">Файловый менеджер: открывайте папки и выбирайте, из какой играть</div>
     </div>
 
-    <!-- ЯНДЕКС МУЗЫКА -->
-    <div class="card" id="ymTokenCard" style="display:none;">
+    <!-- 6. ЯНДЕКС МУЗЫКА -->
+    <div class="card" id="ymTokenCard">
       <h2>
         <span style="color:var(--ym)">Яндекс Музыка — OAuth токен</span>
         <span class="ym-badge" id="ymAccBadge">—</span>
@@ -612,25 +1119,26 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <div id="ymStatusMsg" class="card-desc" style="margin-top:8px;">Хранится локально в LittleFS на ESP32</div>
     </div>
 
-    <!-- ПОГОДА -->
+    <!-- 7. ПОГОДА -->
     <div class="card">
       <h2>Погода на экране</h2>
       <div class="row">
-        <input type="text" id="cityInput" placeholder="Город (например: Москва)">
+        <input type="text" id="cityInput" placeholder="Город (например: Липецк)">
         <button onclick="saveCity()">Сохранить</button>
       </div>
     </div>
 
+    <!-- 8. ДОБАВИТЬ РАДИОСТАНЦИЮ -->
     <div class="card" id="radioAddCard">
       <h2>Добавить радиостанцию</h2>
       <div class="form-group">
         <input type="text" id="newName" placeholder="Название (например: Maximum)">
         <input type="text" id="newUrl" placeholder="URL потока (http://...)">
-        <button onclick="addStation()">Добавить в список</button>
+        <button onclick="addStation('')">Добавить в список</button>
       </div>
     </div>
 
-    <!-- НАСТРОЙКИ WI-FI -->
+    <!-- 9. НАСТРОЙКИ WI-FI -->
     <div class="card">
       <details id="wifiDetails" ontoggle="if(this.open)loadWifiList()">
         <summary><span>Настройки Wi-Fi (добавить точку доступа)</span><span class="st-url">▼</span></summary>
@@ -652,7 +1160,10 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
   <div class="card" id="mrListCard" style="display:none;">
     <h2>
       <span style="color:#60a5fa">Файловый менеджер</span>
-      <span class="st-url" id="mrDirStats"></span>
+      <span style="display:flex;align-items:center;gap:8px;">
+        <span class="st-url" id="mrDirStats"></span>
+        <button class="activate-src-btn" id="btnActivateMr" style="display:none;" onclick="activateSource('mailru')">▶ Включить Облако</button>
+      </span>
     </h2>
 
     <div class="crumbs" id="mrBreadcrumbs">
@@ -667,7 +1178,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     </div>
 
     <div class="row">
-      <input type="text" id="mrSearchInput" placeholder="Фильтр папок и треков в текущей папке..." oninput="onMrSearchInput()">
+      <input type="text" id="mrSearchInput" placeholder="Фильтр папок и треков..." oninput="onMrSearchInput()">
       <button class="sec-btn" onclick="clearMrSearch()">✕</button>
     </div>
 
@@ -682,11 +1193,14 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     </div>
   </div>
 
-  <!-- MP3 (microSD): WINAMP ФАЙЛОВЫЙ МЕНЕДЖЕР -->
+  <!-- MP3 (microSD / USB): WINAMP ФАЙЛОВЫЙ МЕНЕДЖЕР -->
   <div class="card wa-card" id="mp3ListCard" style="display:none;">
     <h2>
       <span id="localPlaylistTitle" style="color:#facc15;font-family:monospace;">WINAMP PLAYLIST (microSD)</span>
-      <span class="wa-badge" id="sdStatusBadge">—</span>
+      <span style="display:flex;align-items:center;gap:8px;">
+        <span class="wa-badge" id="sdStatusBadge">—</span>
+        <button class="activate-src-btn" id="btnActivateLocal" style="display:none;" onclick="activateSource(viewMode)">▶ Включить</button>
+      </span>
     </h2>
     <div id="sdStatusMsg" class="st-url" style="margin-bottom:9px;">Выберите папку или нажмите «Случайно»</div>
 
@@ -702,7 +1216,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     </div>
 
     <div class="row">
-      <input type="text" id="sdSearchInput" placeholder="Фильтр папок и MP3 в текущей папке..." oninput="onSdSearchInput()">
+      <input type="text" id="sdSearchInput" placeholder="Фильтр папок и MP3..." oninput="onSdSearchInput()">
       <button class="sec-btn" onclick="clearSdSearch()">✕</button>
     </div>
 
@@ -717,8 +1231,12 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     </div>
   </div>
 
+  <!-- ЯНДЕКС МУЗЫКА: ИСТОЧНИКИ И ОЧЕРЕДЬ -->
   <div class="card" id="ymSourcesCard" style="display:none;">
-    <h2 style="color:var(--ym)">Источники и плейлисты</h2>
+    <h2 style="color:var(--ym)">
+      <span>Источники и плейлисты</span>
+      <button class="activate-src-btn" id="btnActivateYm" style="display:none;" onclick="activateSource('yandex')">▶ Включить Яндекс</button>
+    </h2>
     <div id="ymSourceList" class="scroll-list"></div>
   </div>
 
@@ -727,10 +1245,11 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     <div id="ymQueueList" class="scroll-list"></div>
   </div>
 
-  <!-- РАДИО -->
+  <!-- РАДИО: СПИСОК + ДОБАВЛЕНИЕ ВНИЗУ -->
   <div class="card" id="radioListCard">
     <h2>
       <span>Список станций (<span id="stCount">0</span>)</span>
+      <button class="activate-src-btn" id="btnActivateRadio" style="display:none;" onclick="activateSource('radio')">▶ Включить Радио</button>
     </h2>
     <div class="row" style="margin-bottom:8px;">
       <input type="text" id="radioFilterInput" placeholder="Поиск станции..." oninput="renderRadioList()">
@@ -739,16 +1258,37 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     <div id="stationList" class="scroll-list"></div>
   </div>
 
+  <div class="card" id="radioAddCardBottom">
+    <h2>Добавить радиостанцию</h2>
+    <div class="form-group">
+      <input type="text" id="newNameBottom" placeholder="Название (например: Maximum)">
+      <input type="text" id="newUrlBottom" placeholder="URL потока (http://...)">
+      <button onclick="addStation('Bottom')">Добавить в список</button>
+    </div>
+  </div>
 </div>
 
 <script>
+const $ = id => document.getElementById(id);
+const SVG_PAUSE = '<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>';
+const SVG_PLAY  = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
+
 let cityEdited = false;
 let mrEdited = false;
 let settingsView = false;
+let viewMode = 'radio';
+let activeMode = 'radio';
+let modeInitialized = false;
+let stateInFlight = false;
+let pollTimer = null;
+let volTimer = null;
+let volDragging = false;
 
 let radioCache = [];
 let radioCurrent = 0;
 let radioStandby = false;
+let lastRadioSig = '';
+let lastYmSig = '';
 
 let mrPageOffset = 0;
 const PAGE_SIZE = 100;
@@ -768,21 +1308,91 @@ let sdMatchedTracks = 0;
 let sdSearchTimer = null;
 let localIsUsb = false;
 
-document.getElementById('cityInput').addEventListener('input', () => { cityEdited = true; });
-document.getElementById('mrLinkInput').addEventListener('input', () => { mrEdited = true; });
+$('cityInput').addEventListener('input', () => { cityEdited = true; });
+$('mrLinkInput').addEventListener('input', () => { mrEdited = true; });
 
 function escapeHtml(s) {
   return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
-function renderRadioList() {
-  const q = (document.getElementById('radioFilterInput').value || '').trim().toLowerCase();
-  const list = document.getElementById('stationList');
-  document.getElementById('stCount').textContent = radioCache.length;
+/* Переключение вкладок БЕЗ прерывания играющего источника */
+function openTab(m) {
+  settingsView = false;
+  viewMode = m;
+  if (m === 'radio') lastRadioSig = '';
+  if (m === 'yandex') lastYmSig = '';
+  if (m === 'mailru') mrLastVer = -1;
+  if (m === 'mp3' || m === 'usb') sdLastVer = -1;
+  fetchState();
+}
+
+function setSettingsView() {
+  settingsView = true;
+  fetchState();
+}
+
+function jumpToActiveSource() {
+  settingsView = false;
+  viewMode = activeMode || 'radio';
+  if (viewMode === 'radio') lastRadioSig = '';
+  if (viewMode === 'yandex') lastYmSig = '';
+  if (viewMode === 'mailru') mrLastVer = -1;
+  if (viewMode === 'mp3' || viewMode === 'usb') sdLastVer = -1;
+  fetchState();
+}
+
+async function activateSource(m) {
+  viewMode = m;
+  activeMode = m;
+  settingsView = false;
+  await fetch(`/api/mode?m=${m}`, { method: 'POST' });
+  lastRadioSig = '';
+  lastYmSig = '';
+  mrLastVer = -1;
+  sdLastVer = -1;
+  fetchState();
+}
+
+async function ensureActiveMode(m) {
+  if (activeMode !== m || radioStandby) {
+    activeMode = m;
+    await fetch(`/api/mode?m=${m}`, { method: 'POST' });
+  }
+}
+
+/* Выпадающее окно эквалайзера */
+function toggleEqDropdown(e) {
+  if (e) e.stopPropagation();
+  const dd = $('eqDropdown');
+  const btn = $('eqToggleBtn');
+  const willOpen = !dd.classList.contains('open');
+  dd.classList.toggle('open', willOpen);
+  btn.classList.toggle('open', willOpen);
+}
+function closeEqDropdown() {
+  $('eqDropdown').classList.remove('open');
+  $('eqToggleBtn').classList.remove('open');
+}
+document.addEventListener('click', (e) => {
+  const wrap = $('volWrap');
+  if (wrap && !wrap.contains(e.target)) closeEqDropdown();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeEqDropdown();
+});
+
+function renderRadioList(force) {
+  const q = ($('radioFilterInput').value || '').trim().toLowerCase();
+  const sig = JSON.stringify([q, radioStandby, activeMode === 'radio' ? radioCurrent : -1, radioCache]);
+  if (!force && sig === lastRadioSig) return;
+  lastRadioSig = sig;
+
+  const list = $('stationList');
+  $('stCount').textContent = radioCache.length;
   let html = '';
   radioCache.forEach((st, idx) => {
     if (q && !(st.name || '').toLowerCase().includes(q)) return;
-    const active = (!radioStandby && idx === radioCurrent) ? '<span class="active-badge">●</span>' : '';
+    const active = (!radioStandby && activeMode === 'radio' && idx === radioCurrent) ? '<span class="active-badge">●</span>' : '';
     const isFav = !!st.fav;
     const favMark = isFav ? '<span style="color:#facc15;margin-right:4px;">★</span>' : '';
     html += `
@@ -792,7 +1402,7 @@ function renderRadioList() {
           <div class="st-url">${escapeHtml(st.url)}</div>
         </div>
         <div class="st-actions">
-          <button class="fav ${isFav ? 'on' : ''}" title="${isFav ? 'Убрать из избранного' : 'В избранное (вверх списка)'}" onclick="toggleFavStation(${idx}, ${isFav ? 0 : 1})">${isFav ? '★' : '☆'}</button>
+          <button class="fav ${isFav ? 'on' : ''}" title="${isFav ? 'Убрать из избранного' : 'В избранное'}" onclick="toggleFavStation(${idx}, ${isFav ? 0 : 1})">${isFav ? '★' : '☆'}</button>
           <button class="play" onclick="playStation(${idx})">▶</button>
           <button class="del" onclick="delStation(${idx})">✕</button>
         </div>
@@ -802,7 +1412,7 @@ function renderRadioList() {
 }
 
 function renderBreadcrumbs(elId, relPath, rootTitle, fnName) {
-  const el = document.getElementById(elId);
+  const el = $(elId);
   const rootLabel = '🏠 ' + escapeHtml(rootTitle || 'Корень');
   if (!relPath) {
     el.innerHTML = `<span class="crumb-cur">${rootLabel}</span>`;
@@ -823,8 +1433,8 @@ function renderBreadcrumbs(elId, relPath, rootTitle, fnName) {
 
 // --- Mail.ru File Manager ---
 async function fetchMrDir() {
-  const q = document.getElementById('mrSearchInput').value.trim();
-  const listEl = document.getElementById('mrBrowserList');
+  const q = $('mrSearchInput').value.trim();
+  const listEl = $('mrBrowserList');
   try {
     const url = `/api/mr/dir?offset=${mrPageOffset}&limit=${PAGE_SIZE}&q=${encodeURIComponent(q)}`;
     const res = await fetch(url);
@@ -835,27 +1445,27 @@ async function fetchMrDir() {
     }
 
     renderBreadcrumbs('mrBreadcrumbs', d.relPath || '', d.rootTitle || 'Корень', 'mrCd');
-    document.getElementById('mrUpBtn').disabled = (!!d.atRoot && !d.inFavs);
-    document.getElementById('mrPlayDirBtn').disabled = !(d.totalTracks > 0);
-    const shufBtn = document.getElementById('mrPlayShufBtn');
+    $('mrUpBtn').disabled = (!!d.atRoot && !d.inFavs);
+    $('mrPlayDirBtn').disabled = !(d.totalTracks > 0);
+    const shufBtn = $('mrPlayShufBtn');
     shufBtn.disabled = !(d.totalTracks > 0 || d.totalFolders > 0);
     shufBtn.textContent = (d.totalFolders > 0) ? '🔀 Случайно (все)' : '🔀 Играть случайно';
-    document.getElementById('mrJumpBtn').style.display = (d.isPlayingDir && d.totalTracks > PAGE_SIZE) ? 'inline-block' : 'none';
+    $('mrJumpBtn').style.display = (d.isPlayingDir && d.totalTracks > PAGE_SIZE) ? 'inline-block' : 'none';
 
     const folders = d.folders || [];
     const tracks  = d.tracks  || [];
     mrMatchedTracks = d.matchedTracks || 0;
-    document.getElementById('mrDirStats').textContent = d.inFavs
+    $('mrDirStats').textContent = d.inFavs
       ? `Избранное: ${d.totalTracks || 0}`
       : `Папок: ${d.totalFolders || 0} · Треков: ${d.totalTracks || 0}`;
 
-    const pagerEl = document.getElementById('mrPager');
+    const pagerEl = $('mrPager');
     if (mrMatchedTracks > PAGE_SIZE) {
       pagerEl.style.display = 'flex';
       const from = d.offset + 1, to = d.offset + tracks.length;
-      document.getElementById('mrPagerInfo').textContent = `${from}–${to} из ${mrMatchedTracks}`;
-      document.getElementById('mrPrevPage').disabled = (mrPageOffset <= 0);
-      document.getElementById('mrNextPage').disabled = (to >= mrMatchedTracks);
+      $('mrPagerInfo').textContent = `${from}–${to} из ${mrMatchedTracks}`;
+      $('mrPrevPage').disabled = (mrPageOffset <= 0);
+      $('mrNextPage').disabled = (to >= mrMatchedTracks);
     } else {
       pagerEl.style.display = 'none';
     }
@@ -893,7 +1503,7 @@ async function fetchMrDir() {
     if (tracks.length > 0) {
       if ((folders.length > 0 || d.inFavs) && mrPageOffset === 0) html += `<div class="sec-sep">${d.inFavs ? 'Избранные треки' : 'Аудиофайлы'} (${mrMatchedTracks})</div>`;
       tracks.forEach(tr => {
-        const active = (!mrLastStandby && d.isPlayingDir && tr.idx === mrLastCurrent) ? '<span class="active-badge">●</span>' : '';
+        const active = (!mrLastStandby && activeMode === 'mailru' && d.isPlayingDir && tr.idx === mrLastCurrent) ? '<span class="active-badge">●</span>' : '';
         const isFav = !!tr.fav;
         html += `
           <div class="station-item">
@@ -905,19 +1515,19 @@ async function fetchMrDir() {
           </div>`;
       });
     }
-    listEl.innerHTML = html || (d.inFavs ? '<div class="st-url">Избранное пусто (двойной тап Меню на треке или кнопка ☆)</div>' : '<div class="st-url">В этой папке нет папок и аудиофайлов</div>');
+    listEl.innerHTML = html || (d.inFavs ? '<div class="st-url">Избранное пусто</div>' : '<div class="st-url">В этой папке нет папок и аудиофайлов</div>');
   } catch (e) {}
 }
 
 function onMrSearchInput() { clearTimeout(mrSearchTimer); mrSearchTimer = setTimeout(() => { mrPageOffset = 0; fetchMrDir(); }, 240); }
-function clearMrSearch() { const el = document.getElementById('mrSearchInput'); if (!el.value) return; el.value = ''; mrPageOffset = 0; fetchMrDir(); }
+function clearMrSearch() { const el = $('mrSearchInput'); if (!el.value) return; el.value = ''; mrPageOffset = 0; fetchMrDir(); }
 function mrStepPage(dir) { const n = mrPageOffset + dir * PAGE_SIZE; if (n < 0) mrPageOffset = 0; else if (n < mrMatchedTracks) mrPageOffset = n; fetchMrDir(); }
-function mrJumpCurrent() { document.getElementById('mrSearchInput').value = ''; mrPageOffset = Math.max(0, Math.floor(Math.max(0, mrLastCurrent) / PAGE_SIZE) * PAGE_SIZE); fetchMrDir(); }
+function mrJumpCurrent() { $('mrSearchInput').value = ''; mrPageOffset = Math.max(0, Math.floor(Math.max(0, mrLastCurrent) / PAGE_SIZE) * PAGE_SIZE); fetchMrDir(); }
 
-// --- microSD Winamp File Manager ---
+// --- microSD / USB Winamp File Manager ---
 async function fetchSdDir() {
-  const q = document.getElementById('sdSearchInput').value.trim();
-  const listEl = document.getElementById('sdBrowserList');
+  const q = $('sdSearchInput').value.trim();
+  const listEl = $('sdBrowserList');
   const localLabel = localIsUsb ? 'USB' : 'microSD';
   try {
     const url = `/api/mp3/dir?offset=${sdPageOffset}&limit=${PAGE_SIZE}&q=${encodeURIComponent(q)}`;
@@ -925,31 +1535,31 @@ async function fetchSdDir() {
     const d = await res.json();
     if (!d.sdOk) {
       listEl.innerHTML = `<div class="st-url">${localIsUsb ? 'USB-флешка' : 'microSD карта'} не обнаружена</div>`;
-      document.getElementById('sdUpBtn').disabled = true;
-      document.getElementById('sdPlayDirBtn').disabled = true;
-      document.getElementById('sdPlayShufBtn').disabled = true;
+      $('sdUpBtn').disabled = true;
+      $('sdPlayDirBtn').disabled = true;
+      $('sdPlayShufBtn').disabled = true;
       return;
     }
 
     renderBreadcrumbs('sdBreadcrumbs', d.relPath || '', localLabel, 'sdCd');
-    document.getElementById('sdUpBtn').disabled = (!!d.atRoot && !d.inFavs);
-    document.getElementById('sdPlayDirBtn').disabled = !(d.totalTracks > 0);
-    const shufBtn = document.getElementById('sdPlayShufBtn');
+    $('sdUpBtn').disabled = (!!d.atRoot && !d.inFavs);
+    $('sdPlayDirBtn').disabled = !(d.totalTracks > 0);
+    const shufBtn = $('sdPlayShufBtn');
     shufBtn.disabled = !(d.totalTracks > 0 || d.totalFolders > 0);
     shufBtn.textContent = (d.totalFolders > 0) ? '🔀 Случайно (все)' : '🔀 Играть случайно';
-    document.getElementById('sdJumpBtn').style.display = (d.isPlayingDir && d.totalTracks > PAGE_SIZE) ? 'inline-block' : 'none';
+    $('sdJumpBtn').style.display = (d.isPlayingDir && d.totalTracks > PAGE_SIZE) ? 'inline-block' : 'none';
 
     const folders = d.folders || [];
     const tracks  = d.tracks  || [];
     sdMatchedTracks = d.matchedTracks || 0;
 
-    const pagerEl = document.getElementById('sdPager');
+    const pagerEl = $('sdPager');
     if (sdMatchedTracks > PAGE_SIZE) {
       pagerEl.style.display = 'flex';
       const from = d.offset + 1, to = d.offset + tracks.length;
-      document.getElementById('sdPagerInfo').textContent = `${from}–${to} из ${sdMatchedTracks}`;
-      document.getElementById('sdPrevPage').disabled = (sdPageOffset <= 0);
-      document.getElementById('sdNextPage').disabled = (to >= sdMatchedTracks);
+      $('sdPagerInfo').textContent = `${from}–${to} из ${sdMatchedTracks}`;
+      $('sdPrevPage').disabled = (sdPageOffset <= 0);
+      $('sdNextPage').disabled = (to >= sdMatchedTracks);
     } else {
       pagerEl.style.display = 'none';
     }
@@ -987,7 +1597,7 @@ async function fetchSdDir() {
     if (tracks.length > 0) {
       if ((folders.length > 0 || d.inFavs) && sdPageOffset === 0) html += `<div class="sec-sep">${d.inFavs ? 'Избранные треки' : 'MP3 / Аудио'} (${sdMatchedTracks})</div>`;
       tracks.forEach(tr => {
-        const active = (!sdLastStandby && d.isPlayingDir && tr.idx === sdLastCurrent) ? '<span class="active-badge">●</span>' : '';
+        const active = (!sdLastStandby && (activeMode === 'mp3' || activeMode === 'usb') && d.isPlayingDir && tr.idx === sdLastCurrent) ? '<span class="active-badge">●</span>' : '';
         const isFav = !!tr.fav;
         html += `
           <div class="station-item">
@@ -999,38 +1609,88 @@ async function fetchSdDir() {
           </div>`;
       });
     }
-    listEl.innerHTML = html || (d.inFavs ? '<div class="st-url">Избранное пусто (двойной тап Меню на треке или кнопка ☆)</div>' : '<div class="st-url">В этой папке нет папок и аудиофайлов</div>');
+    listEl.innerHTML = html || (d.inFavs ? '<div class="st-url">Избранное пусто</div>' : '<div class="st-url">В этой папке нет папок и аудиофайлов</div>');
   } catch (e) {}
 }
 
 function onSdSearchInput() { clearTimeout(sdSearchTimer); sdSearchTimer = setTimeout(() => { sdPageOffset = 0; fetchSdDir(); }, 220); }
-function clearSdSearch() { const el = document.getElementById('sdSearchInput'); if (!el.value) return; el.value = ''; sdPageOffset = 0; fetchSdDir(); }
+function clearSdSearch() { const el = $('sdSearchInput'); if (!el.value) return; el.value = ''; sdPageOffset = 0; fetchSdDir(); }
 function sdStepPage(dir) { const n = sdPageOffset + dir * PAGE_SIZE; if (n < 0) sdPageOffset = 0; else if (n < sdMatchedTracks) sdPageOffset = n; fetchSdDir(); }
-function sdJumpCurrent() { document.getElementById('sdSearchInput').value = ''; sdPageOffset = Math.max(0, Math.floor(Math.max(0, sdLastCurrent) / PAGE_SIZE) * PAGE_SIZE); fetchSdDir(); }
+function sdJumpCurrent() { $('sdSearchInput').value = ''; sdPageOffset = Math.max(0, Math.floor(Math.max(0, sdLastCurrent) / PAGE_SIZE) * PAGE_SIZE); fetchSdDir(); }
+
+function setPauseBtnState(btnId, paused) {
+  const btn = $(btnId);
+  if (!btn) return;
+  btn.classList.toggle('is-paused', !!paused);
+  btn.innerHTML = paused ? (SVG_PLAY + '<span>Пуск</span>') : (SVG_PAUSE + '<span>Пауза</span>');
+}
+
+function scheduleNextPoll(delay) {
+  if (pollTimer) clearTimeout(pollTimer);
+  if (document.hidden) return;
+  pollTimer = setTimeout(fetchState, delay || 3000);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+  } else {
+    fetchState();
+  }
+});
 
 async function fetchState() {
-  try {
-    const res = await fetch('/api/state');
-    const data = await res.json();
-    const isRadio  = (data.mode === 'radio');
-    const isYandex = (data.mode === 'yandex');
-    const isMailru = (data.mode === 'mailru');
-    const isMp3    = (data.mode === 'mp3');
-    const isUsb    = (data.mode === 'usb');
-    const isLocal   = isMp3 || isUsb;
-    localIsUsb = isUsb;
+  if (stateInFlight) return;
+  stateInFlight = true;
+  if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
 
-    document.getElementById('tabRadio').className  = (!settingsView && isRadio)  ? 'active'    : '';
-    document.getElementById('tabYandex').className = (!settingsView && isYandex) ? 'active-ym' : '';
-    document.getElementById('tabMailru').className = (!settingsView && isMailru) ? 'active-mr' : '';
-    document.getElementById('tabMp3').className    = (!settingsView && isMp3)    ? 'active-wa' : '';
-    document.getElementById('tabUsb').className    = (!settingsView && isUsb)    ? 'active-wa' : '';
-    document.getElementById('tabSettings').className = settingsView ? 'active' : '';
-    document.getElementById('settingsPanel').style.display = settingsView ? 'block' : 'none';
+  const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  const abortTimer = ctrl ? setTimeout(() => ctrl.abort(), 4500) : null;
+
+  try {
+    const res = await fetch('/api/state', ctrl ? { signal: ctrl.signal } : undefined);
+    const data = await res.json();
+
+    activeMode = data.mode || 'radio';
+    if (!modeInitialized) {
+      viewMode = activeMode;
+      modeInitialized = true;
+    }
+
+    const vRadio  = (viewMode === 'radio');
+    const vYandex = (viewMode === 'yandex');
+    const vMailru = (viewMode === 'mailru');
+    const vMp3    = (viewMode === 'mp3');
+    const vUsb    = (viewMode === 'usb');
+    const vLocal  = vMp3 || vUsb;
+    localIsUsb = vUsb;
+
+    const tabMap = [
+      ['tabRadio', 'radio', 'active'],
+      ['tabYandex', 'yandex', 'active-ym'],
+      ['tabMailru', 'mailru', 'active-mr'],
+      ['tabMp3', 'mp3', 'active-wa'],
+      ['tabUsb', 'usb', 'active-wa']
+    ];
+    tabMap.forEach(([id, modeKey, activeCls]) => {
+      const btn = $(id);
+      const cls = [];
+      if (!settingsView && viewMode === modeKey) cls.push(activeCls);
+      if (!data.standby && activeMode === modeKey) cls.push('is-playing');
+      btn.className = cls.join(' ');
+    });
+    $('tabSettings').className = settingsView ? 'active' : '';
+    $('settingsPanel').style.display = settingsView ? 'block' : 'none';
 
     const hdr = data.standby ? 'Ждущий режим'
-      : (isYandex ? 'Яндекс Музыка' : (isMailru ? 'Облако Mail.ru' : (isUsb ? 'USB-плеер' : (isMp3 ? 'MP3 Плеер (Winamp)' : 'Wi-Fi Радио'))));
-    document.getElementById('modeHeader').textContent = hdr;
+      : (activeMode === 'yandex' ? 'Яндекс Музыка'
+      : (activeMode === 'mailru' ? 'Облако Mail.ru'
+      : (activeMode === 'usb' ? 'USB-плеер'
+      : (activeMode === 'mp3' ? 'MP3 Плеер (Winamp)' : 'Wi-Fi Радио'))));
+    $('modeHeader').textContent = hdr;
+
+    $('jumpActiveBtn').style.display = (!data.standby && (settingsView || viewMode !== activeMode)) ? 'inline-block' : 'none';
+
     const wIcon = (() => {
       if (!data.weatherOk || data.weatherCode === undefined || data.weatherCode < 0) return '🌡️';
       const c = data.weatherCode;
@@ -1043,41 +1703,63 @@ async function fetchState() {
       if (c >= 95) return '⛈️';
       return '🌡️';
     })();
-    document.getElementById('weatherBadge').textContent = wIcon + ' ' + data.city + ': ' + (data.weatherOk ? data.temp : '--°C');
-    if (!cityEdited && document.activeElement !== document.getElementById('cityInput')) {
-      document.getElementById('cityInput').value = data.city || '';
+    $('weatherBadge').textContent = wIcon + ' ' + data.city + ': ' + (data.weatherOk ? data.temp : '--°C');
+    if (!cityEdited && document.activeElement !== $('cityInput')) {
+      $('cityInput').value = data.city || '';
     }
 
-    document.getElementById('stName').textContent = data.standby ? 'ЖДУЩИЙ РЕЖИМ' : data.station;
-    document.getElementById('trackTitle').textContent = data.standby ? 'Воспроизведение остановлено' : (data.title || '—');
-    document.getElementById('streamMeta').textContent = data.standby ? '' : (data.meta || '');
-    document.getElementById('volVal').textContent = Math.round(data.volume * 100 / 21);
-    document.getElementById('volSlider').value = data.volume;
-    if (document.activeElement !== document.getElementById('eqBass')) document.getElementById('eqBass').value = data.eqBass ?? 0;
-    if (document.activeElement !== document.getElementById('eqTreble')) document.getElementById('eqTreble').value = data.eqTreble ?? 0;
-    if (document.activeElement !== document.getElementById('eqLoud')) document.getElementById('eqLoud').value = data.eqLoud ?? 0;
-    updateEqLabels();
-    const settingFields = [['srcRadio','srcRadio'],['srcYandex','srcYandex'],['srcMailru','srcMailru'],['srcSd','srcSd'],['srcUsb','srcUsb'],['dimEnabled','screenDimEnabled'],['autoEnabled','autoOffEnabled']];
-    settingFields.forEach(([id,key]) => { const el=document.getElementById(id); if(document.activeElement!==el) el.checked=!!data[key]; });
-    const skinFields=[['skinRadio','skinRadio'],['skinYandex','skinYandex'],['skinMailru','skinMailru'],['skinSd','skinSd'],['skinUsb','skinUsb']];
-    skinFields.forEach(([id,key]) => { const el=document.getElementById(id); if(document.activeElement!==el) el.value=String(data[key]??0); });
-    updateDimControls();
-    if(document.activeElement!==document.getElementById('dimSeconds')) document.getElementById('dimSeconds').value=data.screenDimSeconds||30;
-    if(document.activeElement!==document.getElementById('autoMinutes')) document.getElementById('autoMinutes').value=data.autoOffMinutes||30;
-    if(document.activeElement!==document.getElementById('dimScreensaver')) {
-      const webScreensavers=[11,1,4,3];
-      document.getElementById('dimScreensaver').value=webScreensavers.includes(data.screenDimMode)?data.screenDimMode:'11';
+    $('stName').textContent = data.standby ? 'ЖДУЩИЙ РЕЖИМ' : data.station;
+    $('trackTitle').textContent = data.standby ? 'Воспроизведение остановлено' : (data.title || '—');
+    $('streamMeta').textContent = data.standby ? '' : (data.meta || '');
+
+    if (!volDragging && document.activeElement !== $('volSlider')) {
+      $('volVal').textContent = Math.round(data.volume * 100 / 21);
+      $('volSlider').value = data.volume;
     }
-    document.getElementById('dimSecondsVal').textContent=(data.screenDimSeconds||30)+' с';
-    document.getElementById('autoMinutesVal').textContent=(data.autoOffMinutes||30)+' мин';
-    document.getElementById('pwrBtn').textContent = data.standby ? 'Вкл' : 'Сон';
-    const cfBtn = document.getElementById('curFavBtn');
+
+    if (document.activeElement !== $('eqBass') && document.activeElement !== $('dropEqBass')) {
+      $('eqBass').value = data.eqBass ?? 0;
+      $('dropEqBass').value = data.eqBass ?? 0;
+    }
+    if (document.activeElement !== $('eqTreble') && document.activeElement !== $('dropEqTreble')) {
+      $('eqTreble').value = data.eqTreble ?? 0;
+      $('dropEqTreble').value = data.eqTreble ?? 0;
+    }
+    if (document.activeElement !== $('eqLoud') && document.activeElement !== $('dropEqLoud')) {
+      $('eqLoud').value = data.eqLoud ?? 0;
+      $('dropEqLoud').value = data.eqLoud ?? 0;
+    }
+    updateEqLabels();
+
+    const settingFields = [
+      ['srcRadio','srcRadio'],['srcYandex','srcYandex'],['srcMailru','srcMailru'],['srcSd','srcSd'],['srcUsb','srcUsb'],
+      ['dimEnabled','screenDimEnabled'],['saverEnabled','screensaverEnabled'],['autoEnabled','autoOffEnabled']
+    ];
+    settingFields.forEach(([id,key]) => { const el = $(id); if (document.activeElement !== el) el.checked = !!data[key]; });
+
+    const skinFields = [['skinRadio','skinRadio'],['skinYandex','skinYandex'],['skinMailru','skinMailru'],['skinSd','skinSd'],['skinUsb','skinUsb']];
+    skinFields.forEach(([id,key]) => { const el = $(id); if (document.activeElement !== el) el.value = String(data[key] ?? 0); });
+
+    const ssEl = $('ssGlobal');
+    if (document.activeElement !== ssEl) {
+      ssEl.value = String(data.ssGlobal ?? data.ssRadio ?? 11);
+    }
+
+    updateDimControls();
+    if (document.activeElement !== $('dimSeconds')) $('dimSeconds').value = String(data.screenDimSeconds || 30);
+    if (document.activeElement !== $('saverSeconds')) $('saverSeconds').value = String(data.screensaverSeconds || 10);
+    if (document.activeElement !== $('autoMinutes')) $('autoMinutes').value = data.autoOffMinutes || 30;
+    $('autoMinutesVal').textContent = (data.autoOffMinutes || 30) + ' мин';
+
+    $('pwrBtn').textContent = data.standby ? 'Вкл' : 'Сон';
+    const cfBtn = $('curFavBtn');
     cfBtn.className = data.curFav ? 'fav on' : 'fav';
-    cfBtn.textContent = data.curFav ? '★' : '☆';
+    cfBtn.textContent = data.curFav ? '★ Избр.' : '☆ Избр.';
     cfBtn.disabled = !!data.standby;
-    const ampBtn = document.getElementById('ampBtn');
+
+    const ampBtn = $('ampBtn');
     if (data.ampEnabled) {
-      ampBtn.style.display = 'inline-block';
+      ampBtn.style.display = 'inline-flex';
       ampBtn.className = data.ampOn ? 'play' : 'sec-btn';
       ampBtn.textContent = data.ampOn ? '⚡ ВКЛ' : '⚡ ВЫКЛ';
       ampBtn.disabled = !!data.standby;
@@ -1085,28 +1767,41 @@ async function fetchState() {
       ampBtn.style.display = 'none';
     }
 
-    document.getElementById('ymControls').className  = (!settingsView && !data.standby && isYandex) ? 'ctrl-bar show' : 'ctrl-bar';
-    document.getElementById('mrControls').className  = (!settingsView && !data.standby && isMailru) ? 'ctrl-bar show' : 'ctrl-bar';
-    document.getElementById('mp3Controls').className = (!settingsView && !data.standby && isLocal)  ? 'ctrl-bar show' : 'ctrl-bar';
-    document.getElementById('localRescanBtn').textContent = isUsb ? '🔄 USB' : '🔄 SD';
-    document.getElementById('ymPauseBtn').textContent  = data.paused ? '▶ Пуск' : '⏸ Пауза';
-    document.getElementById('mrPauseBtn').textContent  = data.paused ? '▶ Пуск' : '⏸ Пауза';
-    document.getElementById('mp3PauseBtn').textContent = data.paused ? '▶ Пуск' : '⏸ Пауза';
-    document.getElementById('mrShufBtn').className     = data.mrShuffle ? 'on' : '';
-    document.getElementById('mp3ShufBtn').className    = data.sdShuffle ? 'on-wa' : '';
+    const aYandex = (activeMode === 'yandex');
+    const aMailru = (activeMode === 'mailru');
+    const aLocal  = (activeMode === 'mp3' || activeMode === 'usb');
+    $('ymControls').className  = (!settingsView && !data.standby && aYandex) ? 'ctrl-bar show' : 'ctrl-bar';
+    $('mrControls').className  = (!settingsView && !data.standby && aMailru) ? 'ctrl-bar show' : 'ctrl-bar';
+    $('mp3Controls').className = (!settingsView && !data.standby && aLocal)  ? 'ctrl-bar show' : 'ctrl-bar';
 
-    document.getElementById('radioAddCard').style.display  = 'block';
-    document.getElementById('radioListCard').style.display = (!settingsView && isRadio) ? 'block' : 'none';
-    document.getElementById('ymTokenCard').style.display   = 'block';
-    document.getElementById('ymSourcesCard').style.display = (!settingsView && isYandex) ? 'block' : 'none';
-    document.getElementById('ymQueueCard').style.display   = (!settingsView && isYandex) ? 'block' : 'none';
-    document.getElementById('mrLinkCard').style.display    = 'block';
-    document.getElementById('mrListCard').style.display    = (!settingsView && isMailru) ? 'block' : 'none';
-    document.getElementById('mp3ListCard').style.display   = (!settingsView && isLocal)  ? 'block' : 'none';
-    document.getElementById('localPlaylistTitle').textContent = isUsb ? 'WINAMP PLAYLIST (USB)' : 'WINAMP PLAYLIST (microSD)';
-    document.getElementById('sdSearchInput').placeholder = `Фильтр папок и MP3 на ${isUsb ? 'USB' : 'microSD'}...`;
+    $('localRescanBtn').innerHTML =
+      '<svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.45 11h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>' +
+      '<span>' + (activeMode === 'usb' ? 'USB' : 'SD') + '</span>';
 
-    const img = document.getElementById('coverImg');
+    setPauseBtnState('ymPauseBtn', data.paused);
+    setPauseBtnState('mrPauseBtn', data.paused);
+    setPauseBtnState('mp3PauseBtn', data.paused);
+    $('mrShufBtn').className  = 'ctrl-shuf' + (data.mrShuffle ? ' on' : '');
+    $('mp3ShufBtn').className = 'ctrl-shuf' + (data.sdShuffle ? ' on-wa' : '');
+
+    $('radioListCard').style.display      = (!settingsView && vRadio)  ? 'block' : 'none';
+    $('radioAddCardBottom').style.display = (!settingsView && vRadio)  ? 'block' : 'none';
+    $('ymSourcesCard').style.display      = (!settingsView && vYandex) ? 'block' : 'none';
+    $('ymQueueCard').style.display        = (!settingsView && vYandex) ? 'block' : 'none';
+    $('mrListCard').style.display         = (!settingsView && vMailru) ? 'block' : 'none';
+    $('mp3ListCard').style.display        = (!settingsView && vLocal)  ? 'block' : 'none';
+
+    $('btnActivateRadio').style.display = (data.standby || activeMode !== 'radio')  ? 'inline-block' : 'none';
+    $('btnActivateYm').style.display    = (data.standby || activeMode !== 'yandex') ? 'inline-block' : 'none';
+    $('btnActivateMr').style.display    = (data.standby || activeMode !== 'mailru') ? 'inline-block' : 'none';
+    const actLocBtn = $('btnActivateLocal');
+    actLocBtn.style.display = (data.standby || activeMode !== viewMode) ? 'inline-block' : 'none';
+    actLocBtn.textContent = vUsb ? '▶ Включить USB' : '▶ Включить SD';
+
+    $('localPlaylistTitle').textContent = vUsb ? 'WINAMP PLAYLIST (USB)' : 'WINAMP PLAYLIST (microSD)';
+    $('sdSearchInput').placeholder = `Фильтр папок и MP3 на ${vUsb ? 'USB' : 'microSD'}...`;
+
+    const img = $('coverImg');
     if (!data.standby && data.cover) {
       if (img.src !== data.cover) img.src = data.cover;
       img.style.display = 'block';
@@ -1114,134 +1809,130 @@ async function fetchState() {
       img.style.display = 'none';
     }
 
-    if (isRadio) {
-      radioCache = data.stations || [];
-      radioCurrent = data.current;
-      radioStandby = data.standby;
-      renderRadioList();
+    radioCache = data.stations || [];
+    radioCurrent = data.current;
+    radioStandby = data.standby;
+    if (vRadio) renderRadioList(false);
+
+    if (!mrEdited && document.activeElement !== $('mrLinkInput')) {
+      $('mrLinkInput').value = data.mrLink || '';
+    }
+    const mrBadge = $('mrStatusBadge');
+    const mrMsg = $('mrStatusMsg');
+    if (data.mrBusy) {
+      mrBadge.textContent = 'Загрузка...';
+      mrMsg.className = 'card-desc';
+      mrMsg.textContent = data.mrStatus || 'Запрос к Облаку Mail.ru...';
+    } else if (data.mrError) {
+      mrBadge.textContent = 'Ошибка';
+      mrMsg.className = 'err-box';
+      mrMsg.textContent = data.mrError;
+    } else if (data.mrPlayCount > 0) {
+      mrBadge.textContent = data.mrPlayIsMix ? (data.mrCurFolder || 'Микс') : (data.mrPlayFolder || 'Играет');
+      mrMsg.className = 'ok-box';
+      if (data.mrPlayIsMix) {
+        mrMsg.textContent = `${data.mrPlayFolder} (${data.mrPlayCount} тр.)` + (data.mrCurFolder ? ` · Папка: ${data.mrCurFolder}` : '');
+      } else {
+        mrMsg.textContent = `Играет папка «${data.mrPlayFolder}» (${data.mrPlayCount} тр.)` + (data.mrShuffle ? ' · Случайно' : '');
+      }
+    } else {
+      mrBadge.textContent = data.mrBrowseTitle || 'Выбор папки';
+      mrMsg.className = 'card-desc';
+      mrMsg.textContent = 'Укажите публичную ссылку выше или выберите папку ниже';
     }
 
-    if (isMailru) {
-      if (!mrEdited && document.activeElement !== document.getElementById('mrLinkInput')) {
-        document.getElementById('mrLinkInput').value = data.mrLink || '';
-      }
-      const badge = document.getElementById('mrStatusBadge');
-      const msg = document.getElementById('mrStatusMsg');
-      if (data.mrBusy) {
-        badge.textContent = 'Загрузка...';
-        msg.className = 'card-desc';
-        msg.textContent = data.mrStatus || 'Запрос к Облаку Mail.ru...';
-      } else if (data.mrError) {
-        badge.textContent = 'Ошибка';
-        msg.className = 'err-box';
-        msg.textContent = data.mrError;
-      } else if (data.mrPlayCount > 0) {
-        badge.textContent = data.mrPlayIsMix ? (data.mrCurFolder || 'Микс') : (data.mrPlayFolder || 'Играет');
-        msg.className = 'ok-box';
-        if (data.mrPlayIsMix) {
-          msg.textContent = `${data.mrPlayFolder} (${data.mrPlayCount} тр.)` + (data.mrCurFolder ? ` · Папка: ${data.mrCurFolder}` : '');
-        } else {
-          msg.textContent = `Играет папка «${data.mrPlayFolder}» (${data.mrPlayCount} тр.)` + (data.mrShuffle ? ' · Случайно' : '');
-        }
-      } else {
-        badge.textContent = data.mrBrowseTitle || 'Выбор папки';
-        msg.className = 'card-desc';
-        msg.textContent = 'Укажите публичную ссылку выше или выберите папку ниже';
-      }
-
+    if (vMailru) {
       const verChanged  = (data.mrBrowseVer !== mrLastVer);
       const curChanged  = (data.mrCurrent !== mrLastCurrent || data.standby !== mrLastStandby);
       const pdirChanged = ((data.mrPlayFolder || '') !== mrLastPlayDir);
       if (verChanged) {
         mrLastVer = data.mrBrowseVer;
         mrPageOffset = 0;
-        document.getElementById('mrSearchInput').value = '';
+        $('mrSearchInput').value = '';
       }
       mrLastCurrent = data.mrCurrent;
       mrLastStandby = data.standby;
       mrLastPlayDir = data.mrPlayFolder || '';
-
       if (!data.mrBusy && (verChanged || curChanged || pdirChanged)) fetchMrDir();
-      else if (data.mrBusy) setTimeout(fetchState, 650);
     }
 
-    if (isYandex) {
-      const badge = document.getElementById('ymAccBadge');
-      const msg = document.getElementById('ymStatusMsg');
-      if (!data.ymHasToken) {
-        badge.textContent = 'Нет токена';
-        msg.className = 'err-box';
-        msg.textContent = 'Вставьте OAuth-токен выше и нажмите «Сохранить»';
-      } else if (data.ymBusy) {
-        badge.textContent = 'Загрузка...';
-        msg.className = 'card-desc';
-        msg.textContent = 'Запрос к api.music.yandex.net...';
-      } else if (data.ymError) {
-        badge.textContent = 'Ошибка';
-        msg.className = 'err-box';
-        msg.textContent = data.ymError;
-      } else if (data.ymAccountOk) {
-        badge.textContent = data.ymLogin || 'OK';
-        msg.className = 'ok-box';
-        msg.textContent = 'Подключено: ' + (data.ymLogin || 'аккаунт Яндекс') + (data.ymPlus ? ' (Плюс)' : '');
-      } else {
-        badge.textContent = 'Ожидание';
-        msg.className = 'card-desc';
-        msg.textContent = 'Токен сохранён, ожидание проверки...';
-      }
+    const ymBadge = $('ymAccBadge');
+    const ymMsg = $('ymStatusMsg');
+    if (!data.ymHasToken) {
+      ymBadge.textContent = 'Нет токена';
+      ymMsg.className = 'err-box';
+      ymMsg.textContent = 'Вставьте OAuth-токен выше и нажмите «Сохранить»';
+    } else if (data.ymBusy) {
+      ymBadge.textContent = 'Загрузка...';
+      ymMsg.className = 'card-desc';
+      ymMsg.textContent = 'Запрос к api.music.yandex.net...';
+    } else if (data.ymError) {
+      ymBadge.textContent = 'Ошибка';
+      ymMsg.className = 'err-box';
+      ymMsg.textContent = data.ymError;
+    } else if (data.ymAccountOk) {
+      ymBadge.textContent = data.ymLogin || 'OK';
+      ymMsg.className = 'ok-box';
+      ymMsg.textContent = 'Подключено: ' + (data.ymLogin || 'аккаунт Яндекс') + (data.ymPlus ? ' (Плюс)' : '');
+    } else {
+      ymBadge.textContent = 'Ожидание';
+      ymMsg.className = 'card-desc';
+      ymMsg.textContent = 'Токен сохранён, ожидание проверки...';
+    }
 
-      const srcEl = document.getElementById('ymSourceList');
-      srcEl.innerHTML = '';
-      (data.ymSources || []).forEach((s, idx) => {
-        const active = (idx === data.ymSourceIdx) ? '<span class="active-badge">●</span>' : '';
-        const cnt = s.count > 0 ? ` (${s.count})` : '';
-        const star = s.isFav ? '<span style="color:#facc15;margin-right:4px;">★</span>' : '';
-        srcEl.innerHTML += `
-          <div class="station-item">
+    if (vYandex) {
+      const ymSig = JSON.stringify([data.standby, activeMode === 'yandex', data.ymSourceIdx, data.ymTrackIdx, data.ymSources, data.ymQueue]);
+      if (ymSig !== lastYmSig) {
+        lastYmSig = ymSig;
+        const srcEl = $('ymSourceList');
+        srcEl.innerHTML = (data.ymSources || []).map((s, idx) => {
+          const active = (activeMode === 'yandex' && !data.standby && idx === data.ymSourceIdx) ? '<span class="active-badge">●</span>' : '';
+          const cnt = s.count > 0 ? ` (${s.count})` : '';
+          const star = s.isFav ? '<span style="color:#facc15;margin-right:4px;">★</span>' : '';
+          return `<div class="station-item">
             <div class="st-info"><div class="st-name">${star}${escapeHtml(s.title)}${cnt}${active}</div></div>
             <div class="st-actions"><button class="play" onclick="ymSelectSource(${idx})">▶</button></div>
           </div>`;
-      });
+        }).join('');
 
-      const q = data.ymQueue || [];
-      document.getElementById('ymQueueCount').textContent = q.length;
-      const qEl = document.getElementById('ymQueueList');
-      qEl.innerHTML = '';
-      if (q.length === 0) {
-        qEl.innerHTML = '<div class="st-url">Очередь пока пуста</div>';
-      } else {
-        q.forEach((tr, idx) => {
-          const name = (typeof tr === 'string') ? tr : (tr.name || '');
-          const isFav = (typeof tr === 'object' && !!tr.fav);
-          const active = (idx === data.ymTrackIdx) ? '<span class="active-badge">●</span>' : '';
-          qEl.innerHTML += `
-            <div class="station-item">
+        const q = data.ymQueue || [];
+        $('ymQueueCount').textContent = q.length;
+        const qEl = $('ymQueueList');
+        if (q.length === 0) {
+          qEl.innerHTML = '<div class="st-url">Очередь пока пуста</div>';
+        } else {
+          qEl.innerHTML = q.map((tr, idx) => {
+            const name = (typeof tr === 'string') ? tr : (tr.name || '');
+            const isFav = (typeof tr === 'object' && !!tr.fav);
+            const active = (activeMode === 'yandex' && !data.standby && idx === data.ymTrackIdx) ? '<span class="active-badge">●</span>' : '';
+            return `<div class="station-item">
               <div class="st-info"><div class="st-name">${idx + 1}. ${isFav ? '<span style="color:#facc15;margin-right:3px;">★</span>' : ''}${escapeHtml(name)}${active}</div></div>
               <div class="st-actions">
                 <button class="fav ${isFav ? 'on' : ''}" title="${isFav ? 'Удалить из избранного' : 'В избранное'}" onclick="ymToggleFav(${idx}, ${isFav ? 0 : 1})">${isFav ? '★' : '☆'}</button>
                 <button class="play" onclick="ymPlayIdx(${idx})">▶</button>
               </div>
             </div>`;
-        });
+          }).join('');
+        }
       }
     }
 
-    if (isLocal) {
-      const badge = document.getElementById('sdStatusBadge');
-      const msg = document.getElementById('sdStatusMsg');
-      const localOk = isUsb ? data.usbOk : data.sdOk;
-      const localLabel = isUsb ? 'USB-флешка' : 'microSD карта';
+    if (vLocal) {
+      const badge = $('sdStatusBadge');
+      const msg = $('sdStatusMsg');
+      const localOk = vUsb ? data.usbOk : data.sdOk;
+      const localLabel = vUsb ? 'USB-флешка' : 'microSD карта';
       if (!localOk) {
-        badge.textContent = isUsb ? 'Нет USB' : 'Нет SD';
+        badge.textContent = vUsb ? 'Нет USB' : 'Нет SD';
         msg.className = 'err-box';
         msg.textContent = `${localLabel} не обнаружена`;
       } else if (data.mp3Count > 0) {
-        badge.textContent = data.sdPlayIsMix ? (data.sdCurFolder || 'Микс') : (data.sdPlayFolder || (isUsb ? 'USB' : 'SD'));
+        badge.textContent = data.sdPlayIsMix ? (data.sdCurFolder || 'Микс') : (data.sdPlayFolder || (vUsb ? 'USB' : 'SD'));
         msg.className = 'ok-box';
         if (data.sdPlayIsMix) {
           msg.textContent = `${data.sdPlayFolder} (${data.mp3Count} тр.)` + (data.sdCurFolder ? ` · Папка: ${data.sdCurFolder}` : '');
         } else {
-          msg.textContent = `Играет папка «${data.sdPlayFolder || (isUsb ? 'USB' : 'microSD')}» (${data.mp3Count} тр.)` + (data.sdShuffle ? ' · Случайно' : '');
+          msg.textContent = `Играет папка «${data.sdPlayFolder || (vUsb ? 'USB' : 'microSD')}» (${data.mp3Count} тр.)` + (data.sdShuffle ? ' · Случайно' : '');
         }
       } else {
         badge.textContent = 'Выбор папки';
@@ -1255,7 +1946,7 @@ async function fetchState() {
       if (verChanged) {
         sdLastVer = data.sdBrowseVer;
         sdPageOffset = 0;
-        document.getElementById('sdSearchInput').value = '';
+        $('sdSearchInput').value = '';
       }
       sdLastCurrent = data.mp3Current;
       sdLastStandby = data.standby;
@@ -1263,64 +1954,94 @@ async function fetchState() {
 
       if (verChanged || curChanged || pdirChanged) fetchSdDir();
     }
-  } catch (e) {}
+
+    scheduleNextPoll(data.mrBusy || data.ymBusy ? 750 : 3000);
+  } catch (e) {
+    scheduleNextPoll(3000);
+  } finally {
+    if (abortTimer) clearTimeout(abortTimer);
+    stateInFlight = false;
+  }
 }
 
-async function setMode(m) {
-  settingsView = false;
-  await fetch(`/api/mode?m=${m}`, { method: 'POST' });
-  mrLastVer = -1;
-  sdLastVer = -1;
-  fetchState();
-}
-function setSettingsView() { settingsView = true; fetchState(); }
 function fmtDb(v) {
   const n = Number(v) || 0;
   return (n > 0 ? '+' + n : String(n)) + '\u00a0дБ';
 }
 function updateEqLabels() {
-  document.getElementById('eqBassVal').textContent = fmtDb(document.getElementById('eqBass').value);
-  document.getElementById('eqTrebleVal').textContent = fmtDb(document.getElementById('eqTreble').value);
-  document.getElementById('eqLoudVal').textContent = `${document.getElementById('eqLoud').value} / 10`;
+  const b = Number($('eqBass').value) || 0;
+  const t = Number($('eqTreble').value) || 0;
+  const l = Number($('eqLoud').value) || 0;
+
+  $('eqBassVal').textContent = fmtDb(b);
+  $('eqTrebleVal').textContent = fmtDb(t);
+  $('eqLoudVal').textContent = `${l} / 10`;
+
+  $('dropEqBassVal').textContent = fmtDb(b);
+  $('dropEqTrebleVal').textContent = fmtDb(t);
+  $('dropEqLoudVal').textContent = `${l} / 10`;
+
+  const eqBtn = $('eqToggleBtn');
+  if (eqBtn) eqBtn.classList.toggle('has-eq', (b !== 0 || t !== 0 || l !== 0));
 }
-function previewEq(which, value) { updateEqLabels(); }
+function syncEqFrom(value, which) {
+  if (which === 'bass') {
+    $('eqBass').value = value;
+    $('dropEqBass').value = value;
+  } else if (which === 'treble') {
+    $('eqTreble').value = value;
+    $('dropEqTreble').value = value;
+  } else if (which === 'loud') {
+    $('eqLoud').value = value;
+    $('dropEqLoud').value = value;
+  }
+  updateEqLabels();
+}
 function updateDimControls() {
-  const enabled=document.getElementById('dimEnabled').checked;
-  const group=document.getElementById('dimEnabled').closest('.setting-group');
-  const screensaver=document.getElementById('dimScreensaver');
-  const seconds=document.getElementById('dimSeconds');
-  screensaver.disabled=!enabled;
-  seconds.disabled=!enabled;
-  group.classList.toggle('disabled-controls',!enabled);
+  const dimEnabled = $('dimEnabled').checked;
+  const saverEnabled = $('saverEnabled').checked;
+  $('dimSeconds').disabled = !dimEnabled;
+  $('ssGlobal').disabled = !saverEnabled;
+  $('saverSeconds').disabled = !saverEnabled;
+  $('dimSettingsGroup').classList.toggle('disabled-controls', !dimEnabled);
+  $('saverSettingsGroup').classList.toggle('disabled-controls', !saverEnabled);
 }
 async function saveDeviceSettings() {
-  const ids=['srcRadio','srcYandex','srcMailru','srcSd','srcUsb'];
-  const body=new URLSearchParams();
-  ids.forEach(id=>body.set(id,document.getElementById(id).checked?'1':'0'));
-  ['skinRadio','skinYandex','skinMailru','skinSd','skinUsb'].forEach(id=>body.set(id,document.getElementById(id).value));
-  body.set('dimEnabled',document.getElementById('dimEnabled').checked?'1':'0');
-  body.set('dimScreensaver',document.getElementById('dimScreensaver').value);
-  body.set('dimSeconds',document.getElementById('dimSeconds').value);
-  body.set('autoEnabled',document.getElementById('autoEnabled').checked?'1':'0');
-  body.set('autoMinutes',document.getElementById('autoMinutes').value);
-  await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body.toString()});
+  const ids = ['srcRadio','srcYandex','srcMailru','srcSd','srcUsb'];
+  const body = new URLSearchParams();
+  ids.forEach(id => body.set(id, $(id).checked ? '1' : '0'));
+  ['skinRadio','skinYandex','skinMailru','skinSd','skinUsb'].forEach(id => body.set(id, $(id).value));
+  const globalSs = $('ssGlobal').value;
+  ['ssRadio','ssYandex','ssMailru','ssSd','ssUsb'].forEach(key => body.set(key, globalSs));
+  body.set('ssGlobal', globalSs);
+  body.set('dimEnabled', $('dimEnabled').checked ? '1' : '0');
+  body.set('dimSeconds', $('dimSeconds').value);
+  body.set('saverEnabled', $('saverEnabled').checked ? '1' : '0');
+  body.set('saverSeconds', $('saverSeconds').value);
+  body.set('autoEnabled', $('autoEnabled').checked ? '1' : '0');
+  body.set('autoMinutes', $('autoMinutes').value);
+  await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body.toString() });
   fetchState();
 }
 async function saveEq() {
   updateEqLabels();
-  const body = new URLSearchParams({bass:document.getElementById('eqBass').value, treble:document.getElementById('eqTreble').value, loud:document.getElementById('eqLoud').value});
-  await fetch('/api/eq', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:body.toString()});
+  const body = new URLSearchParams({
+    bass: $('eqBass').value,
+    treble: $('eqTreble').value,
+    loud: $('eqLoud').value
+  });
+  await fetch('/api/eq', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body.toString() });
 }
 async function resetEq() {
-  document.getElementById('eqBass').value = 0;
-  document.getElementById('eqTreble').value = 0;
-  document.getElementById('eqLoud').value = 0;
+  syncEqFrom(0, 'bass');
+  syncEqFrom(0, 'treble');
+  syncEqFrom(0, 'loud');
   await saveEq();
 }
 
 // Mail.ru actions
 async function saveMrLink() {
-  const link = document.getElementById('mrLinkInput').value.trim();
+  const link = $('mrLinkInput').value.trim();
   mrEdited = false;
   mrLastVer = -1;
   await fetch('/api/mr/link', {
@@ -1328,98 +2049,220 @@ async function saveMrLink() {
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: 'link=' + encodeURIComponent(link)
   });
-  setTimeout(fetchState, 500);
+  setTimeout(fetchState, 450);
 }
-async function mrCd(q) { document.getElementById('mrBrowserList').innerHTML = '<div class="st-url">Открытие папки...</div>'; await fetch(`/api/mr/cd?${q}`, { method: 'POST' }); setTimeout(fetchState, 450); }
-async function mrPlayDir(subIdx) { const q = (subIdx !== undefined) ? `?idx=${subIdx}` : ''; await fetch(`/api/mr/playdir${q}`, { method: 'POST' }); setTimeout(fetchState, 500); }
-async function mrPlayShuffle(subIdx) { const q = (subIdx !== undefined) ? `?idx=${subIdx}` : ''; await fetch(`/api/mr/playshuffle${q}`, { method: 'POST' }); setTimeout(fetchState, 400); }
-async function mrPlay(idx) { await fetch(`/api/mr/play?id=${idx}`, { method: 'POST' }); setTimeout(fetchState, 450); }
-async function mrCmd(c) { await fetch(`/api/mr/cmd?c=${c}`, { method: 'POST' }); setTimeout(fetchState, 450); }
-async function mrPlayFav(shuf) { await fetch(`/api/mr/playfav?shuf=${shuf ? 1 : 0}`, { method: 'POST' }); setTimeout(fetchState, 450); }
-async function mrToggleFav(idx, val) { await fetch(`/api/mr/fav?id=${idx}&v=${val}`, { method: 'POST' }); mrLastVer = -1; fetchState(); }
+async function mrCd(q) {
+  $('mrBrowserList').innerHTML = '<div class="st-url">Открытие папки...</div>';
+  await fetch(`/api/mr/cd?${q}`, { method: 'POST' });
+  setTimeout(fetchState, 400);
+}
+async function mrPlayDir(subIdx) {
+  await ensureActiveMode('mailru');
+  const q = (subIdx !== undefined) ? `?idx=${subIdx}` : '';
+  await fetch(`/api/mr/playdir${q}`, { method: 'POST' });
+  setTimeout(fetchState, 450);
+}
+async function mrPlayShuffle(subIdx) {
+  await ensureActiveMode('mailru');
+  const q = (subIdx !== undefined) ? `?idx=${subIdx}` : '';
+  await fetch(`/api/mr/playshuffle${q}`, { method: 'POST' });
+  setTimeout(fetchState, 400);
+}
+async function mrPlay(idx) {
+  await ensureActiveMode('mailru');
+  await fetch(`/api/mr/play?id=${idx}`, { method: 'POST' });
+  setTimeout(fetchState, 400);
+}
+async function mrCmd(c) {
+  await fetch(`/api/mr/cmd?c=${c}`, { method: 'POST' });
+  setTimeout(fetchState, 400);
+}
+async function mrPlayFav(shuf) {
+  await ensureActiveMode('mailru');
+  await fetch(`/api/mr/playfav?shuf=${shuf ? 1 : 0}`, { method: 'POST' });
+  setTimeout(fetchState, 400);
+}
+async function mrToggleFav(idx, val) {
+  await fetch(`/api/mr/fav?id=${idx}&v=${val}`, { method: 'POST' });
+  mrLastVer = -1;
+  fetchState();
+}
 
-// SD Winamp actions
-async function sdCd(q) { await fetch(`/api/mp3/cd?${q}`, { method: 'POST' }); sdLastVer = -1; fetchState(); }
-async function sdPlayDir(subIdx) { const q = (subIdx !== undefined) ? `?idx=${subIdx}` : ''; await fetch(`/api/mp3/playdir${q}`, { method: 'POST' }); sdLastVer = -1; fetchState(); }
-async function sdPlayShuffle(subIdx) { const q = (subIdx !== undefined) ? `?idx=${subIdx}` : ''; await fetch(`/api/mp3/playshuffle${q}`, { method: 'POST' }); sdLastVer = -1; fetchState(); }
-async function playMp3(idx) { await fetch(`/api/mp3/play?id=${idx}`, { method: 'POST' }); fetchState(); }
-async function mp3Cmd(cmd) { await fetch(`/api/mp3/cmd?c=${cmd}`, { method: 'POST' }); sdLastVer = -1; fetchState(); }
-async function sdPlayFav(shuf) { await fetch(`/api/mp3/playfav?shuf=${shuf ? 1 : 0}`, { method: 'POST' }); sdLastVer = -1; fetchState(); }
-async function sdToggleFav(idx, val) { await fetch(`/api/mp3/fav?id=${idx}&v=${val}`, { method: 'POST' }); sdLastVer = -1; fetchState(); }
+// SD / USB Winamp actions
+async function sdCd(q) {
+  await fetch(`/api/mp3/cd?${q}`, { method: 'POST' });
+  sdLastVer = -1;
+  fetchState();
+}
+async function sdPlayDir(subIdx) {
+  await ensureActiveMode(viewMode === 'usb' ? 'usb' : 'mp3');
+  const q = (subIdx !== undefined) ? `?idx=${subIdx}` : '';
+  await fetch(`/api/mp3/playdir${q}`, { method: 'POST' });
+  sdLastVer = -1;
+  fetchState();
+}
+async function sdPlayShuffle(subIdx) {
+  await ensureActiveMode(viewMode === 'usb' ? 'usb' : 'mp3');
+  const q = (subIdx !== undefined) ? `?idx=${subIdx}` : '';
+  await fetch(`/api/mp3/playshuffle${q}`, { method: 'POST' });
+  sdLastVer = -1;
+  fetchState();
+}
+async function playMp3(idx) {
+  await ensureActiveMode(viewMode === 'usb' ? 'usb' : 'mp3');
+  await fetch(`/api/mp3/play?id=${idx}`, { method: 'POST' });
+  fetchState();
+}
+async function mp3Cmd(cmd) {
+  await fetch(`/api/mp3/cmd?c=${cmd}`, { method: 'POST' });
+  sdLastVer = -1;
+  fetchState();
+}
+async function sdPlayFav(shuf) {
+  await ensureActiveMode(viewMode === 'usb' ? 'usb' : 'mp3');
+  await fetch(`/api/mp3/playfav?shuf=${shuf ? 1 : 0}`, { method: 'POST' });
+  sdLastVer = -1;
+  fetchState();
+}
+async function sdToggleFav(idx, val) {
+  await fetch(`/api/mp3/fav?id=${idx}&v=${val}`, { method: 'POST' });
+  sdLastVer = -1;
+  fetchState();
+}
 
 // Yandex actions
 async function saveYmToken() {
-  const tok = document.getElementById('ymTokenInput').value.trim();
+  const tok = $('ymTokenInput').value.trim();
   if (!tok) return alert('Вставьте OAuth-токен');
   await fetch('/api/ym/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'token=' + encodeURIComponent(tok) });
-  document.getElementById('ymTokenInput').value = '';
-  setTimeout(fetchState, 600);
+  $('ymTokenInput').value = '';
+  lastYmSig = '';
+  setTimeout(fetchState, 500);
 }
 async function clearYmToken() {
   if (!confirm('Удалить сохранённый токен Яндекс Музыки?')) return;
   await fetch('/api/ym/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'token=' });
+  lastYmSig = '';
   fetchState();
 }
-async function ymSelectSource(idx) { await fetch(`/api/ym/source?id=${idx}`, { method: 'POST' }); setTimeout(fetchState, 500); }
-async function ymPlayIdx(idx) { await fetch(`/api/ym/play?id=${idx}`, { method: 'POST' }); setTimeout(fetchState, 500); }
-async function ymCmd(c) { await fetch(`/api/ym/cmd?c=${c}`, { method: 'POST' }); setTimeout(fetchState, 500); }
-async function ymToggleFav(idx, val) { await fetch(`/api/ym/fav?id=${idx}&v=${val}`, { method: 'POST' }); fetchState(); }
+async function ymSelectSource(idx) {
+  await ensureActiveMode('yandex');
+  await fetch(`/api/ym/source?id=${idx}`, { method: 'POST' });
+  lastYmSig = '';
+  setTimeout(fetchState, 450);
+}
+async function ymPlayIdx(idx) {
+  await ensureActiveMode('yandex');
+  await fetch(`/api/ym/play?id=${idx}`, { method: 'POST' });
+  lastYmSig = '';
+  setTimeout(fetchState, 450);
+}
+async function ymCmd(c) {
+  await fetch(`/api/ym/cmd?c=${c}`, { method: 'POST' });
+  lastYmSig = '';
+  setTimeout(fetchState, 450);
+}
+async function ymToggleFav(idx, val) {
+  await fetch(`/api/ym/fav?id=${idx}&v=${val}`, { method: 'POST' });
+  lastYmSig = '';
+  fetchState();
+}
 
 // General / Radio / Weather / Wi-Fi
 async function saveCity() {
-  const city = document.getElementById('cityInput').value.trim();
+  const city = $('cityInput').value.trim();
   if (!city) return alert('Введите название города');
   cityEdited = false;
   await fetch(`/api/city?name=${encodeURIComponent(city)}`, { method: 'POST' });
-  setTimeout(fetchState, 800);
+  setTimeout(fetchState, 700);
 }
-async function addStation() {
-  const name = document.getElementById('newName').value.trim();
-  const url = document.getElementById('newUrl').value.trim();
+async function addStation(suffix) {
+  const sfx = suffix || '';
+  const nameEl = $('newName' + sfx);
+  const urlEl = $('newUrl' + sfx);
+  const name = nameEl.value.trim();
+  const url = urlEl.value.trim();
   if (!name || !url) return alert('Заполните название и ссылку');
   await fetch(`/api/add?name=${encodeURIComponent(name)}&url=${encodeURIComponent(url)}`, { method: 'POST' });
-  document.getElementById('newName').value = '';
-  document.getElementById('newUrl').value = '';
+  nameEl.value = '';
+  urlEl.value = '';
+  lastRadioSig = '';
   fetchState();
 }
-async function delStation(idx) { await fetch(`/api/del?id=${idx}`, { method: 'POST' }); fetchState(); }
-async function playStation(idx) { await fetch(`/api/play?id=${idx}`, { method: 'POST' }); fetchState(); }
-async function toggleFavStation(idx, val) { await fetch(`/api/fav?id=${idx}&v=${val}`, { method: 'POST' }); fetchState(); }
-async function setVol(v) { document.getElementById('volVal').textContent = Math.round(v * 100 / 21); await fetch(`/api/vol?v=${v}`, { method: 'POST' }); }
+async function delStation(idx) {
+  await fetch(`/api/del?id=${idx}`, { method: 'POST' });
+  lastRadioSig = '';
+  fetchState();
+}
+async function playStation(idx) {
+  await ensureActiveMode('radio');
+  await fetch(`/api/play?id=${idx}`, { method: 'POST' });
+  lastRadioSig = '';
+  fetchState();
+}
+async function toggleFavStation(idx, val) {
+  await fetch(`/api/fav?id=${idx}&v=${val}`, { method: 'POST' });
+  lastRadioSig = '';
+  fetchState();
+}
+function onVolInput(v) {
+  volDragging = true;
+  $('volVal').textContent = Math.round(v * 100 / 21);
+  if (volTimer) clearTimeout(volTimer);
+  volTimer = setTimeout(() => {
+    fetch(`/api/vol?v=${v}`, { method: 'POST' }).catch(() => {});
+  }, 120);
+}
+async function setVol(v) {
+  if (volTimer) { clearTimeout(volTimer); volTimer = null; }
+  $('volVal').textContent = Math.round(v * 100 / 21);
+  try {
+    await fetch(`/api/vol?v=${v}`, { method: 'POST' });
+  } finally {
+    volDragging = false;
+  }
+}
 async function toggleStandby() { await fetch('/api/standby', { method: 'POST' }); fetchState(); }
-async function toggleCurrentFav() { await fetch('/api/fav/current', { method: 'POST' }); mrLastVer = -1; sdLastVer = -1; fetchState(); }
+async function toggleCurrentFav() {
+  await fetch('/api/fav/current', { method: 'POST' });
+  lastRadioSig = '';
+  lastYmSig = '';
+  mrLastVer = -1;
+  sdLastVer = -1;
+  fetchState();
+}
 async function toggleAmp() { await fetch('/api/amp/toggle', { method: 'POST' }); fetchState(); }
 
 async function loadWifiList() {
-  const el = document.getElementById('wifiSavedList');
+  const el = $('wifiSavedList');
   try {
     const res = await fetch('/api/wifi/list');
     const nets = await res.json();
     if (!nets || nets.length === 0) { el.innerHTML = '<div class="st-url">Нет сохранённых сетей</div>'; return; }
-    el.innerHTML = '';
-    nets.forEach((n, idx) => {
-      el.innerHTML += `<div class="station-item"><div class="st-info"><div class="st-name">${idx + 1}. ${escapeHtml(n.ssid)}</div></div><div class="st-actions"><button class="del" onclick="delWifiNet(${idx})">✕</button></div></div>`;
-    });
+    el.innerHTML = nets.map((n, idx) => `
+      <div class="station-item">
+        <div class="st-info"><div class="st-name">${idx + 1}. ${escapeHtml(n.ssid)}</div></div>
+        <div class="st-actions"><button class="del" onclick="delWifiNet(${idx})">✕</button></div>
+      </div>`).join('');
   } catch (e) {}
 }
 async function addWifiNet(doConn) {
-  const ssid = document.getElementById('wifiSsidIn').value.trim();
-  const pass = document.getElementById('wifiPassIn').value;
+  const ssid = $('wifiSsidIn').value.trim();
+  const pass = $('wifiPassIn').value;
   if (!ssid) return alert('Введите имя сети (SSID)');
   await fetch('/api/wifi/save', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: 'ssid=' + encodeURIComponent(ssid) + '&pass=' + encodeURIComponent(pass) + '&connect=' + (doConn ? '1' : '0')
   });
-  document.getElementById('wifiSsidIn').value = '';
-  document.getElementById('wifiPassIn').value = '';
-  document.getElementById('wifiSaveMsg').textContent = doConn ? ('Переподключение к ' + ssid + '...') : ('Сеть ' + ssid + ' сохранена');
+  $('wifiSsidIn').value = '';
+  $('wifiPassIn').value = '';
+  $('wifiSaveMsg').textContent = doConn ? ('Переподключение к ' + ssid + '...') : ('Сеть ' + ssid + ' сохранена');
   loadWifiList();
 }
 async function delWifiNet(idx) { await fetch('/api/wifi/del?id=' + idx, { method: 'POST' }); loadWifiList(); }
 
 fetchState();
-setInterval(fetchState, 3000);
 </script>
 </body>
 </html>

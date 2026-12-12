@@ -122,6 +122,12 @@ SCREEN_DIM_RANDOM,
 SCREEN_DIM_ONLY,
 SCREEN_DIM_OFF
 };
+enum ScreenDimDropdownKind : uint8_t {
+SCREEN_DIM_DROPDOWN_DIM_TIMER = 0,
+SCREEN_DIM_DROPDOWN_SAVER_TIMER,
+SCREEN_DIM_DROPDOWN_SOURCE,
+SCREEN_DIM_DROPDOWN_STYLE
+};
 enum YmCmdType {
 YM_CMD_NONE = 0,
 YM_CMD_INIT_ACCOUNT,
@@ -181,10 +187,15 @@ bool     parseJpgDimensions(const uint8_t* data, size_t len, uint16_t& w, uint16
 bool     decodeJpgToCoverSprite(const uint8_t* jpgData, size_t jpgLen);
 static bool updateScreensaverCoverFromJpg(const uint8_t* jpgData, size_t jpgLen);
 int      normalizeScreenDimSeconds(int seconds);
-void     setScreenDimMode(int mode);
 const char* screenDimModeName(int mode);
 int      screenDimTimeoutIndex(int seconds);
 int      screenDimTimeoutValue(int option);
+int      normalizeScreensaverSeconds(int seconds);
+int      screensaverTimeoutIndex(int seconds);
+int      screensaverTimeoutValue(int option);
+uint8_t  activeScreensaverMode();
+bool     isScreensaverModeSupported(int mode);
+void     saveScreenDimSettings();
 
 void   saveWeatherConfig();
 void   loadWeatherConfig();
@@ -867,6 +878,7 @@ std::vector<SdFolderItem> usbBrowseFolders;
 std::vector<Mp3Track>     usbFavs;
 bool usbMounted = false;
 bool usbMountAttempted = false;
+uint32_t usbMountLastAttemptMs = 0;
 bool activeLocalUsb = false;
 String usbBrowsePath = "/";
 String usbPlayPath = "";
@@ -878,6 +890,10 @@ uint32_t usbBrowseVer = 0;
 Preferences prefs;
 bool sourceEnabled[5] = {SOURCE_RADIO_DEFAULT, SOURCE_YANDEX_DEFAULT, SOURCE_MAILRU_DEFAULT, SOURCE_SD_DEFAULT, SOURCE_USB_DEFAULT};
 uint8_t sourceSkinId[5] = {0, 0, 0, 0, 0};
+uint8_t sourceScreensaverMode[5] = {
+  SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART,
+  SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART
+};
 int sourceMenuCursor = 0;
 int settingsCursor = 0;
 int equalizerCursor = 0;
@@ -893,9 +909,13 @@ int screenDimCursor = 0;
 bool screenDimModeDropdownOpen = false;
 int screenDimDropdownCursor = 0;
 int screenDimDropdownKind = 0;
-int screenDimSeconds = 10;
+int screenDimSettingsSource = 0;
+int screenDimSeconds = 30;
 bool screenDimEnabled = false;
-int screenDimMode = SCREEN_DIM_OFF;
+int screensaverSeconds = 10;
+bool screensaverEnabled = false;
+int legacyScreensaverMode = SCREEN_DIM_COVER_ART;
+bool screenDimSettingsNeedsMigration = false;
 int startupMode = 0; // 0 = последний источник/трек, 1 = выбор источника при запуске
 int startupModeCursor = 0;
 bool startupSourceMenuActive = false;
@@ -3083,6 +3103,7 @@ newTracks.push_back({fullPath, stripExtension(baseName)});
 }
 entry.close();
 entry = root.openNextFile();
+yield();
 }
 root.close();
 std::sort(newFolders.begin(), newFolders.end(), [](const SdFolderItem& a, const SdFolderItem& b) {
@@ -3128,6 +3149,7 @@ outTracks.push_back({fullPath, stripExtension(baseName)});
 }
 entry.close();
 entry = root.openNextFile();
+yield();
 }
 if (entry) entry.close(); // FIX: закрываем "хвост", если цикл прерван по лимиту треков (утечка дескриптора)
 root.close();
@@ -3179,23 +3201,33 @@ Serial.printf("[SD] Смонтировано! Корень: папок=%u, тр�
 (unsigned)sdBrowseFolders.size(), (unsigned)sdBrowseTracks.size());
 return true;
 }
-bool mountAndScanUSB() {
-activeLocalUsb   = true;
-browseIsUsb      = true;
-mp3Tracks.clear(); sdBrowseFolders.clear(); sdBrowseTracks.clear();
-sdBrowsePath="/"; sdPlayPath=""; sdPlayTitle=""; sdPlayIsMix=false; sdCurTrackFolder="";
-sdBrowseIsFavs=false; sdShuffle=false; currentMp3=0;
-if (!USBHostMSC.mounted()) { usbMounted=false; sdBrowseVer++; return false; }
-if (!usbMountAttempted) {
+bool ensureUSBFilesystemMounted() {
+if (!USBHostMSC.mounted()) {
+usbMounted=false;
+usbMountAttempted=false;
+usbMountLastAttemptMs=0;
+return false;
+}
+if (usbMounted) return true;
+const uint32_t now=millis();
+if (usbMountAttempted && (uint32_t)(now-usbMountLastAttemptMs) < 1500UL) return false;
 usbMountAttempted=true;
+usbMountLastAttemptMs=now;
 if (!USBMSCFS.begin(USB_MOUNT_PATH, 10, false)) {
 usbMounted=false;
 Serial.println("[USB] USBMSCFS.begin() failed");
-sdBrowseVer++;
 return false;
 }
-}
 usbMounted=true;
+return true;
+}
+bool mountAndScanUSB() {
+activeLocalUsb=true;
+browseIsUsb=true;
+mp3Tracks.clear(); sdBrowseFolders.clear(); sdBrowseTracks.clear();
+sdBrowsePath="/"; sdPlayPath=""; sdPlayTitle=""; sdPlayIsMix=false; sdCurTrackFolder="";
+sdBrowseIsFavs=false; sdShuffle=false; currentMp3=0;
+if (!ensureUSBFilesystemMounted()) { sdBrowseVer++; return false; }
 openSdDirectory("/");
 if (!sdBrowseTracks.empty()) {
 mp3Tracks=sdBrowseTracks; sdPlayPath="/"; sdPlayTitle="USB"; sdPlayIsMix=false; currentMp3=0;
@@ -3206,22 +3238,11 @@ return true;
 void serviceUsbHost() {
 USBHost.task();
 if (USBHostMSC.mounted()) {
-if (!usbMounted) {
+const bool wasMounted=usbMounted;
+if (ensureUSBFilesystemMounted() && !wasMounted) {
 // FIX: "тихое" монтирование ФС. Полное сканирование (с захватом общего
 // файлового браузера и очереди) — только если пользователь уже в режиме USB.
 // Ранее вставка флешки во время прослушивания SD ломала SD-очередь.
-if (!usbMountAttempted) {
-usbMountAttempted = true;
-if (!USBMSCFS.begin(USB_MOUNT_PATH, 10, false)) {
-usbMounted = false;
-Serial.println("[USB] USBMSCFS.begin() failed");
-} else {
-usbMounted = true;
-}
-} else {
-usbMounted = true;
-}
-if (usbMounted) {
 Serial.println("[USB] Флешка подключена");
 if (activeMode == MODE_USB) {
   mountAndScanUSB();
@@ -3231,12 +3252,12 @@ if (activeMode == MODE_USB) {
 }
 needFullRedraw = true;
 }
-}
 } else {
 if (usbMounted) {
 USBMSCFS.end();
 usbMounted = false;
 usbMountAttempted = false;
+usbMountLastAttemptMs=0;
 if (activeMode == MODE_USB) {
 audio.stopSong();
 audioPaused      = false;
@@ -3340,8 +3361,14 @@ for (int i = 0; i < 15; ++i) {
 }
 state.spectrum[15] = state.spectrum[14];
 state.spectrumPeaks[15] = state.spectrumPeaks[14];
-state.vuLeft = (int)roundf(constrain(vuSmoothL, 0.0f, 1.0f) * 100.0f);
-state.vuRight = (int)roundf(constrain(vuSmoothR, 0.0f, 1.0f) * 100.0f);
+const bool vuMeterFresh = volume > 0 && !audioPaused &&
+  vuLastEventMs > 0 && (millis() - vuLastEventMs < 350UL);
+state.vuLeft = vuMeterFresh
+  ? (int)roundf(constrain(vuSmoothL, 0.0f, 1.0f) * 100.0f)
+  : 0;
+state.vuRight = vuMeterFresh
+  ? (int)roundf(constrain(vuSmoothR, 0.0f, 1.0f) * 100.0f)
+  : 0;
 state.cover565 = (hasCoverArt && coverSprite.width() > 0 && coverSprite.height() > 0)
   ? static_cast<const uint16_t*>(coverSprite.getBuffer())
   : nullptr;
@@ -3455,7 +3482,11 @@ needFullRedraw = true;
 break;
 }
 case Audio::evt_vu: {
-if (info.vec1.size() >= 4) {
+if (audioPaused || volume <= 0) {
+vuTargetL = vuTargetR = vuPeakTargetL = vuPeakTargetR = 0.0f;
+vuSmoothL = vuSmoothR = vuPeakL = vuPeakR = 0.0f;
+vuLastEventMs = 0;
+} else if (info.vec1.size() >= 4) {
 vuTargetL     = constrain(info.vec1[0] / 210.0f, 0.0f, 1.0f);
 vuTargetR     = constrain(info.vec1[1] / 210.0f, 0.0f, 1.0f);
 vuPeakTargetL = constrain(info.vec1[2] / 210.0f, 0.0f, 1.0f);
@@ -5690,9 +5721,16 @@ json += "\"skinYandex\":" + String(sourceSkinId[1]) + ",";
 json += "\"skinMailru\":" + String(sourceSkinId[2]) + ",";
 json += "\"skinSd\":" + String(sourceSkinId[3]) + ",";
 json += "\"skinUsb\":" + String(sourceSkinId[4]) + ",";
+json += "\"ssRadio\":" + String(sourceScreensaverMode[0]) + ",";
+json += "\"ssYandex\":" + String(sourceScreensaverMode[1]) + ",";
+json += "\"ssMailru\":" + String(sourceScreensaverMode[2]) + ",";
+json += "\"ssSd\":" + String(sourceScreensaverMode[3]) + ",";
+json += "\"ssUsb\":" + String(sourceScreensaverMode[4]) + ",";
 json += "\"screenDimEnabled\":" + String(screenDimEnabled ? "true" : "false") + ",";
 json += "\"screenDimSeconds\":" + String(screenDimSeconds) + ",";
-json += "\"screenDimMode\":" + String(screenDimMode) + ",";
+json += "\"screensaverEnabled\":" + String(screensaverEnabled ? "true" : "false") + ",";
+json += "\"screensaverSeconds\":" + String(screensaverSeconds) + ",";
+json += "\"screenDimMode\":" + String(activeScreensaverMode()) + ",";
 json += "\"autoOffEnabled\":" + String(autoOffEnabled ? "true" : "false") + ",";
 json += "\"autoOffMinutes\":" + String(autoOffMinutes) + ",";
 json += "\"station\":\"" + jsonEscape(stName) + "\",";
@@ -6375,6 +6413,14 @@ server.on("/api/settings", HTTP_POST, []() {
 const char* keys[5] = {"srcRadio", "srcYandex", "srcMailru", "srcSd", "srcUsb"};
 for (int i = 0; i < 5; ++i) if (server.hasArg(keys[i])) sourceEnabled[i] = (server.arg(keys[i]) == "1");
 const char* skinKeys[5] = {"skinRadio", "skinYandex", "skinMailru", "skinSd", "skinUsb"};
+const char* screensaverKeys[5] = {"ssRadio", "ssYandex", "ssMailru", "ssSd", "ssUsb"};
+for (int i = 0; i < 5; ++i) {
+  if (server.hasArg(screensaverKeys[i]) &&
+      !isScreensaverModeSupported(server.arg(screensaverKeys[i]).toInt())) {
+    server.send(400, "text/plain", "Invalid source screensaver");
+    return;
+  }
+}
 for (int i = 0; i < 5; ++i) {
   if (server.hasArg(skinKeys[i])) {
     const int skinId = server.arg(skinKeys[i]).toInt();
@@ -6384,24 +6430,28 @@ for (int i = 0; i < 5; ++i) {
     }
     sourceSkinId[i] = (uint8_t)skinId;
   }
+  if (server.hasArg(screensaverKeys[i])) {
+    sourceScreensaverMode[i] = (uint8_t)server.arg(screensaverKeys[i]).toInt();
+  }
 }
 bool anySource = false; for (int i = 0; i < 5; ++i) anySource |= sourceEnabled[i];
 if (!anySource) sourceEnabled[(int)activeMode] = true;
 saveSourceSettings();
 if (!sourceEnabled[(int)activeMode]) switchMode((AppMode)nextEnabledSource((int)activeMode, 1));
 if (server.hasArg("dimScreensaver")) {
+  const bool hasSourceScreensaver =
+      server.hasArg("ssRadio") || server.hasArg("ssYandex") ||
+      server.hasArg("ssMailru") || server.hasArg("ssSd") || server.hasArg("ssUsb");
   const int mode = server.arg("dimScreensaver").toInt();
-  if (mode == SCREEN_DIM_SPECTRUM || mode == SCREEN_DIM_DUAL_VU ||
-      mode == SCREEN_DIM_OUTRUN || mode == SCREEN_DIM_COVER_ART) {
-    setScreenDimMode(mode);
+  if (!hasSourceScreensaver && isScreensaverModeSupported(mode)) {
+    for (int i = 0; i < 5; ++i) sourceScreensaverMode[i] = (uint8_t)mode;
+    saveSourceSettings();
   }
 }
-if (server.hasArg("dimEnabled")) {
-  const bool enabled = server.arg("dimEnabled") == "1";
-  if (!enabled) setScreenDimMode(SCREEN_DIM_OFF);
-  else if (screenDimMode == SCREEN_DIM_OFF) setScreenDimMode(SCREEN_DIM_ONLY);
-}
 if (server.hasArg("dimSeconds")) screenDimSeconds = normalizeScreenDimSeconds(server.arg("dimSeconds").toInt());
+if (server.hasArg("dimEnabled")) screenDimEnabled = (server.arg("dimEnabled") == "1");
+if (server.hasArg("saverEnabled")) screensaverEnabled = (server.arg("saverEnabled") == "1");
+if (server.hasArg("saverSeconds")) screensaverSeconds = normalizeScreensaverSeconds(server.arg("saverSeconds").toInt());
 if (server.hasArg("autoEnabled")) autoOffEnabled = (server.arg("autoEnabled") == "1");
 if (server.hasArg("autoMinutes")) autoOffMinutes = constrain(server.arg("autoMinutes").toInt(), 10, 180);
 saveScreenDimSettings(); saveAutoOffSettings();
@@ -6730,11 +6780,14 @@ static void drawScreensaverCaption() {
 void drawMusicScreensaver() {
   const unsigned long now = millis();
   const float phase = (float)now * 0.00125f;
-  const float levelL = constrain(vuSmoothL, 0.0f, 1.0f);
-  const float levelR = constrain(vuSmoothR, 0.0f, 1.0f);
+  const bool vuPlaybackActive = !audioPaused && volume > 0 &&
+    vuLastEventMs > 0 && (now - vuLastEventMs < 350UL);
+  const float levelL = vuPlaybackActive ? constrain(vuSmoothL, 0.0f, 1.0f) : 0.0f;
+  const float levelR = vuPlaybackActive ? constrain(vuSmoothR, 0.0f, 1.0f) : 0.0f;
   uint8_t skin = 0;
-  bool showCoverArt = (screenDimMode == SCREEN_DIM_COVER_ART);
-  if (screenDimMode == SCREEN_DIM_RANDOM) {
+  const uint8_t screensaverMode = activeScreensaverMode();
+  bool showCoverArt = (screensaverMode == SCREEN_DIM_COVER_ART);
+  if (screensaverMode == SCREEN_DIM_RANDOM) {
     if (now - randomScreensaverChangedMs >= 120000UL) {
       uint8_t nextSkin = (uint8_t)(esp_random() % (SKIN_COUNT + 1));
       while (nextSkin == randomScreensaverSkin) {
@@ -6746,7 +6799,7 @@ void drawMusicScreensaver() {
     skin = randomScreensaverSkin;
     showCoverArt = (skin == SKIN_COUNT);
   } else {
-    skin = (uint8_t)screenDimMode;
+    skin = screensaverMode;
   }
   String fullTitle;
   if (trackArtist.length() > 0 && trackName.length() > 0) fullTitle = trackArtist + " - " + trackName;
@@ -6775,7 +6828,8 @@ void drawMusicScreensaver() {
 void serviceMusicScreensaver() {
 if (!musicSaverActive) return;
 const unsigned long now = millis();
-if (now - lastScreensaverFrameMs < 45UL) return;
+const unsigned long frameIntervalMs = (activeMode == MODE_USB) ? 90UL : 45UL;
+if (now - lastScreensaverFrameMs < frameIntervalMs) return;
 lastScreensaverFrameMs = millis();
 const bool vuFresh = (vuLastEventMs > 0 && (millis() - vuLastEventMs < 350UL));
 const bool spectrumFresh = (screensaverSpectrumLastEventMs > 0 && (millis() - screensaverSpectrumLastEventMs < 350UL));
@@ -6793,12 +6847,14 @@ screensaverSpectrumSmooth[i] = max(0.0f, screensaverSpectrumSmooth[i] - 0.035f);
 screensaverSpectrumPeak[i] = max(0.0f, screensaverSpectrumPeak[i] - 0.025f);
 }
 }
-if (volume > 0 && vuFresh) {
+if (!audioPaused && volume > 0 && vuFresh) {
 vuSmoothL = (vuTargetL > vuSmoothL) ? (vuSmoothL * 0.25f + vuTargetL * 0.75f) : max(vuTargetL, vuSmoothL - 0.08f);
 vuSmoothR = (vuTargetR > vuSmoothR) ? (vuSmoothR * 0.25f + vuTargetR * 0.75f) : max(vuTargetR, vuSmoothR - 0.08f);
 } else {
-vuSmoothL = max(0.0f, vuSmoothL - 0.08f);
-vuSmoothR = max(0.0f, vuSmoothR - 0.08f);
+vuSmoothL = 0.0f;
+vuSmoothR = 0.0f;
+vuPeakL = 0.0f;
+vuPeakR = 0.0f;
 }
 drawMusicScreensaver();
 canvas.pushSprite(0, 0);
@@ -7700,7 +7756,7 @@ void persistCurrentMailruPlayback() {
 }
 
 int normalizeScreenDimSeconds(int seconds) {
-static const int options[] = {10, 60, 180, 600};
+static const int options[] = {30, 60, 120, 180, 240, 300, 360, 420, 480, 540, 600};
 int closest = options[0];
 int closestDistance = abs(seconds - closest);
 for (size_t i = 1; i < sizeof(options) / sizeof(options[0]); ++i) {
@@ -7712,9 +7768,18 @@ for (size_t i = 1; i < sizeof(options) / sizeof(options[0]); ++i) {
 }
 return closest;
 }
-void setScreenDimMode(int mode) {
-screenDimMode = constrain(mode, SCREEN_DIM_REEL, SCREEN_DIM_OFF);
-screenDimEnabled = (screenDimMode != SCREEN_DIM_OFF);
+int normalizeScreensaverSeconds(int seconds) {
+static const int options[] = {10, 30, 60, 300};
+int closest = options[0];
+int closestDistance = abs(seconds - closest);
+for (size_t i = 1; i < sizeof(options) / sizeof(options[0]); ++i) {
+  const int distance = abs(seconds - options[i]);
+  if (distance < closestDistance) {
+    closest = options[i];
+    closestDistance = distance;
+  }
+}
+return closest;
 }
 const char* screenDimModeName(int mode) {
 static const char* const names[] = {
@@ -7727,73 +7792,140 @@ return names[constrain(mode, SCREEN_DIM_REEL, SCREEN_DIM_OFF)];
 }
 int screenDimTimeoutIndex(int seconds) {
 seconds = normalizeScreenDimSeconds(seconds);
-if (seconds == 60) return 1;
-if (seconds == 180) return 2;
-if (seconds == 600) return 3;
-return 0;
+return (seconds / 60) == 0 ? 0 : (seconds / 60);
 }
 int screenDimTimeoutValue(int option) {
-static const int options[] = {10, 60, 180, 600};
-return options[constrain(option, 0, 3)];
+static const int options[] = {30, 60, 120, 180, 240, 300, 360, 420, 480, 540, 600};
+return options[constrain(option, 0, (int)(sizeof(options) / sizeof(options[0])) - 1)];
 }
 String screenDimTimeoutName(int seconds) {
 seconds = normalizeScreenDimSeconds(seconds);
-if (seconds == 10) return "10 секунд";
+if (seconds == 30) return "30 секунд";
 if (seconds == 60) return "1 минута";
-if (seconds == 180) return "3 минуты";
-return "10 минут";
+return String(seconds / 60) + " мин";
+}
+int screensaverTimeoutIndex(int seconds) {
+seconds = normalizeScreensaverSeconds(seconds);
+if (seconds == 30) return 1;
+if (seconds == 60) return 2;
+if (seconds == 300) return 3;
+return 0;
+}
+int screensaverTimeoutValue(int option) {
+static const int options[] = {10, 30, 60, 300};
+return options[constrain(option, 0, 3)];
+}
+String screensaverTimeoutName(int seconds) {
+seconds = normalizeScreensaverSeconds(seconds);
+if (seconds == 10) return "10 секунд";
+if (seconds == 30) return "30 секунд";
+if (seconds == 60) return "1 минута";
+return "5 минут";
+}
+bool isScreensaverModeSupported(int mode) {
+return mode >= SCREEN_DIM_REEL && mode <= SCREEN_DIM_RANDOM;
+}
+uint8_t activeScreensaverMode() {
+const int source = constrain((int)activeMode, (int)MODE_RADIO, (int)MODE_USB);
+return sourceScreensaverMode[source];
+}
+int screenDimDropdownOptionCount() {
+switch (screenDimDropdownKind) {
+  case SCREEN_DIM_DROPDOWN_DIM_TIMER: return 11;
+  case SCREEN_DIM_DROPDOWN_SAVER_TIMER: return 4;
+  case SCREEN_DIM_DROPDOWN_SOURCE: return 5;
+  case SCREEN_DIM_DROPDOWN_STYLE: return SCREEN_DIM_RANDOM + 1;
+  default: return 1;
+}
+}
+String screenDimDropdownOptionName(int option) {
+switch (screenDimDropdownKind) {
+  case SCREEN_DIM_DROPDOWN_DIM_TIMER:
+    return screenDimTimeoutName(screenDimTimeoutValue(option));
+  case SCREEN_DIM_DROPDOWN_SAVER_TIMER:
+    return screensaverTimeoutName(screensaverTimeoutValue(option));
+  case SCREEN_DIM_DROPDOWN_SOURCE: {
+    static const char* const names[] = {"Радио", "Яндекс", "Mail.ru", "microSD", "USB"};
+    return names[constrain(option, 0, 4)];
+  }
+  case SCREEN_DIM_DROPDOWN_STYLE:
+    return screenDimModeName(option);
+  default:
+    return "";
+}
 }
 void loadScreenDimSettings() {
 prefs.begin("screendim", true);
 const bool legacyEnabled = prefs.getBool("enabled", false);
 const uint8_t storedMode = prefs.getUChar("mode", 0);
 const uint8_t modeVersion = prefs.getUChar("modever", 0);
-screenDimSeconds = normalizeScreenDimSeconds(prefs.getUShort("secs", 10));
+const uint8_t configVersion = prefs.getUChar("cfgver", 0);
+const int legacySeconds = prefs.getUShort("secs", 10);
+screenDimSettingsNeedsMigration = (configVersion < 1);
+int oldMode = SCREEN_DIM_OFF;
 if (modeVersion >= 2) {
   if (modeVersion >= 3) {
-    setScreenDimMode(storedMode);
+    oldMode = constrain((int)storedMode, SCREEN_DIM_REEL, SCREEN_DIM_OFF);
   } else if (storedMode == 0) {
-    setScreenDimMode(SCREEN_DIM_REEL);
+    oldMode = SCREEN_DIM_REEL;
   } else if (storedMode == 1) {
-    setScreenDimMode(SCREEN_DIM_SPECTRUM);
+    oldMode = SCREEN_DIM_SPECTRUM;
   } else if (storedMode == 2) {
-    setScreenDimMode(SCREEN_DIM_TURNTABLE);
+    oldMode = SCREEN_DIM_TURNTABLE;
   } else if (storedMode == 3) {
-    setScreenDimMode(SCREEN_DIM_TURNTABLE);
+    oldMode = SCREEN_DIM_TURNTABLE;
   } else if (storedMode == 4) {
-    setScreenDimMode(SCREEN_DIM_DUAL_VU);
+    oldMode = SCREEN_DIM_DUAL_VU;
   } else if (storedMode == 5) {
-    setScreenDimMode(SCREEN_DIM_OUTRUN);
+    oldMode = SCREEN_DIM_OUTRUN;
   } else if (storedMode == 6) {
-    setScreenDimMode(SCREEN_DIM_COVER_ART);
+    oldMode = SCREEN_DIM_COVER_ART;
   } else if (storedMode == 7) {
-    setScreenDimMode(SCREEN_DIM_RANDOM);
+    oldMode = SCREEN_DIM_RANDOM;
   } else if (storedMode == 8) {
-    setScreenDimMode(SCREEN_DIM_ONLY);
+    oldMode = SCREEN_DIM_ONLY;
   } else if (storedMode == 9) {
-    setScreenDimMode(SCREEN_DIM_OFF);
+    oldMode = SCREEN_DIM_OFF;
   } else {
-    setScreenDimMode(SCREEN_DIM_OFF);
+    oldMode = SCREEN_DIM_OFF;
   }
 } else if (!legacyEnabled) {
-  setScreenDimMode(SCREEN_DIM_OFF);
+  oldMode = SCREEN_DIM_OFF;
 } else if (storedMode == 1) {
-  setScreenDimMode(SCREEN_DIM_SPECTRUM);
+  oldMode = SCREEN_DIM_SPECTRUM;
 } else if (storedMode == 2) {
-  setScreenDimMode(SCREEN_DIM_REEL);
+  oldMode = SCREEN_DIM_REEL;
 } else {
-  setScreenDimMode(SCREEN_DIM_ONLY);
+  oldMode = SCREEN_DIM_ONLY;
+}
+legacyScreensaverMode = isScreensaverModeSupported(oldMode) ? oldMode : SCREEN_DIM_COVER_ART;
+if (configVersion >= 1) {
+  screenDimEnabled = prefs.getBool("dimOn", false);
+  screenDimSeconds = normalizeScreenDimSeconds(prefs.getUShort("dimSec", 30));
+  screensaverEnabled = prefs.getBool("savOn", false);
+  screensaverSeconds = normalizeScreensaverSeconds(prefs.getUShort("savSec", 10));
+} else {
+  screenDimEnabled = legacyEnabled && oldMode == SCREEN_DIM_ONLY;
+  screensaverEnabled = legacyEnabled && isScreensaverModeSupported(oldMode);
+  screenDimSeconds = normalizeScreenDimSeconds(legacySeconds);
+  screensaverSeconds = normalizeScreensaverSeconds(legacySeconds);
 }
 prefs.end();
 }
 void saveScreenDimSettings() {
 screenDimSeconds = normalizeScreenDimSeconds(screenDimSeconds);
-setScreenDimMode(screenDimMode);
+screensaverSeconds = normalizeScreensaverSeconds(screensaverSeconds);
 prefs.begin("screendim", false);
-prefs.putBool("enabled", screenDimEnabled);
-prefs.putUShort("secs", (uint16_t)screenDimSeconds);
-prefs.putUChar("mode", (uint8_t)screenDimMode);
+prefs.putBool("dimOn", screenDimEnabled);
+prefs.putUShort("dimSec", (uint16_t)screenDimSeconds);
+prefs.putBool("savOn", screensaverEnabled);
+prefs.putUShort("savSec", (uint16_t)screensaverSeconds);
+prefs.putBool("enabled", screenDimEnabled || screensaverEnabled);
+prefs.putUShort("secs", (uint16_t)(screensaverEnabled ? screensaverSeconds : screenDimSeconds));
+prefs.putUChar("mode", (uint8_t)(screensaverEnabled ? activeScreensaverMode() :
+  (screenDimEnabled ? SCREEN_DIM_ONLY : SCREEN_DIM_OFF)));
 prefs.putUChar("modever", 3);
+prefs.putUChar("cfgver", 1);
 prefs.end();
 }
 void noteUserActivity() {
@@ -7811,23 +7943,24 @@ tft.setBrightness(ACTIVE_BRIGHT);
 }
 }
 void serviceScreenDim() {
-if (!screenDimEnabled || uiState == STATE_STANDBY) return;
-const unsigned long timeoutMs = (unsigned long)screenDimSeconds * 1000UL;
+if (uiState == STATE_STANDBY) return;
 const unsigned long idleMs = millis() - lastUserActivityMs;
-if (screenDimMode != SCREEN_DIM_ONLY) {
-if (!musicSaverActive && !isScreenDimmed && idleMs >= timeoutMs) {
+if (screensaverEnabled && !musicSaverActive &&
+    idleMs >= (unsigned long)screensaverSeconds * 1000UL) {
   musicSaverActive = true;
   lastScreensaverFrameMs = 0;
-  if (screenDimMode == SCREEN_DIM_RANDOM) {
+  if (activeScreensaverMode() == SCREEN_DIM_RANDOM) {
     randomScreensaverSkin = (uint8_t)(esp_random() % (SKIN_COUNT + 1));
     randomScreensaverChangedMs = millis();
   }
   needFullRedraw = true;
 }
-return;
+if (!screensaverEnabled && musicSaverActive) {
+  musicSaverActive = false;
+  needFullRedraw = true;
 }
-if (musicSaverActive || isScreenDimmed) return;
-if (idleMs < timeoutMs) return;
+if (!screenDimEnabled) return;
+if (isScreenDimmed || idleMs < (unsigned long)screenDimSeconds * 1000UL) return;
 if (!screenDimFadeActive) {
 screenDimFadeActive = true;
 screenDimFadeStartMs = millis();
@@ -7871,8 +8004,16 @@ sourceSkinId[1] = prefs.getUChar("skinYandex", 0);
 sourceSkinId[2] = prefs.getUChar("skinMailru", 0);
 sourceSkinId[3] = prefs.getUChar("skinSd", 0);
 sourceSkinId[4] = prefs.getUChar("skinUsb", 0);
+sourceScreensaverMode[0] = prefs.getUChar("ssRadio", legacyScreensaverMode);
+sourceScreensaverMode[1] = prefs.getUChar("ssYandex", legacyScreensaverMode);
+sourceScreensaverMode[2] = prefs.getUChar("ssMailru", legacyScreensaverMode);
+sourceScreensaverMode[3] = prefs.getUChar("ssSd", legacyScreensaverMode);
+sourceScreensaverMode[4] = prefs.getUChar("ssUsb", legacyScreensaverMode);
 for (int i = 0; i < 5; ++i) {
   if (!isSourceSkinSupported(sourceSkinId[i])) sourceSkinId[i] = 0;
+  if (!isScreensaverModeSupported(sourceScreensaverMode[i])) {
+    sourceScreensaverMode[i] = legacyScreensaverMode;
+  }
 }
 prefs.end();
 bool any = false;
@@ -7891,6 +8032,11 @@ prefs.putUChar("skinYandex", sourceSkinId[1]);
 prefs.putUChar("skinMailru", sourceSkinId[2]);
 prefs.putUChar("skinSd", sourceSkinId[3]);
 prefs.putUChar("skinUsb", sourceSkinId[4]);
+prefs.putUChar("ssRadio", sourceScreensaverMode[0]);
+prefs.putUChar("ssYandex", sourceScreensaverMode[1]);
+prefs.putUChar("ssMailru", sourceScreensaverMode[2]);
+prefs.putUChar("ssSd", sourceScreensaverMode[3]);
+prefs.putUChar("ssUsb", sourceScreensaverMode[4]);
 prefs.end();
 }
 bool isSourceSkinSupported(int skinId) {
@@ -8173,7 +8319,7 @@ canvas.setTextDatum(TL_DATUM);
 canvas.drawFastHLine(8, 34, 304, COL_DIVIDER);
 settingsCursor = constrain(settingsCursor, 0, 7);
 const char* labels[8] = {
-"Эквалайзер", "Источники", "Скринсейвер", "Режим запуска",
+"Эквалайзер", "Источники", "Экран и скринсейвер", "Режим запуска",
 "Автоотключение", "Обучение ИК-пульта", "Точка доступа Wi-Fi", "Назад"
 };
 const int visibleRows = 6;
@@ -8194,7 +8340,7 @@ setRussianFont(16);
 canvas.setTextColor(sel ? TFT_WHITE : COL_ICE);
 canvas.drawString(labels[i], 18, y + 13);
 if (i == 2 || i == 4 || i == 6) {
-bool enabled = (i == 2) ? screenDimEnabled : (i == 4 ? autoOffEnabled : apPortalActive);
+bool enabled = (i == 2) ? (screenDimEnabled || screensaverEnabled) : (i == 4 ? autoOffEnabled : apPortalActive);
 drawToggleSwitch(263, y + 3, enabled, sel);
 }
 }
@@ -8368,49 +8514,54 @@ drawThemeBg(THEME_RADIO);
 canvas.setTextDatum(MC_DATUM);
 setRussianFont(16);
 canvas.setTextColor(COL_CREAM);
-canvas.drawString("Скринсейвер", 160, 17);
+canvas.drawString("Экран: затемнение и заставка", 160, 17);
 canvas.setTextDatum(TL_DATUM);
 canvas.drawFastHLine(8, 34, 304, COL_DIVIDER);
-screenDimCursor = constrain(screenDimCursor, 0, 2);
-const char* labels[3] = {"Режим", "Время срабатывания", "Назад"};
-for (int i = 0; i < 3; ++i) {
-  int y = 42 + i * 46;
+screenDimCursor = constrain(screenDimCursor, 0, 6);
+const char* labels[7] = {
+  "Затемнение", "Таймер затемнения", "Скринсейвер",
+  "Таймер заставки", "Источник", "Стиль заставки", "Назад"
+};
+static const char* const sourceNames[] = {"Радио", "Яндекс", "Mail.ru", "microSD", "USB"};
+for (int i = 0; i < 7; ++i) {
+  const int y = 38 + i * 26;
   bool sel = i == screenDimCursor;
   if (sel) {
-    canvas.fillRoundRect(8, y, 304, 38, 6, 0x2C77);
-    canvas.drawRoundRect(8, y, 304, 38, 6, 0x67F0);
+    canvas.fillRoundRect(8, y, 304, 24, 5, 0x2C77);
+    canvas.drawRoundRect(8, y, 304, 24, 5, 0x67F0);
   }
-  setRussianFont(16);
+  setRussianFont(12);
   canvas.setTextDatum(ML_DATUM);
   canvas.setTextColor(sel ? TFT_WHITE : COL_ICE);
-  canvas.drawString(labels[i], 18, y + 19);
-  if (i == 0) {
+  canvas.drawString(labels[i], 16, y + 12);
+  if (i == 0 || i == 2) {
+    const bool enabled = (i == 0) ? screenDimEnabled : screensaverEnabled;
+    drawToggleSwitch(258, y + 2, enabled, sel);
+  } else if (i == 1 || i == 3) {
     canvas.setTextDatum(MR_DATUM);
     canvas.setTextColor(sel ? 0xFFE0 : COL_ICE);
-    canvas.drawString(screenDimModeName(screenDimMode), 300, y + 19);
-    canvas.drawLine(301, y + 16, 305, y + 20, sel ? 0xFFE0 : COL_ICE);
-    canvas.drawLine(305, y + 20, 309, y + 16, sel ? 0xFFE0 : COL_ICE);
-  } else if (i == 1) {
+    canvas.drawString(i == 1 ? screenDimTimeoutName(screenDimSeconds) :
+      screensaverTimeoutName(screensaverSeconds), 296, y + 12);
+  } else if (i == 4 || i == 5) {
     canvas.setTextDatum(MR_DATUM);
     canvas.setTextColor(sel ? 0xFFE0 : COL_ICE);
-    canvas.drawString(screenDimTimeoutName(screenDimSeconds), 300, y + 19);
+    const String value = (i == 4) ? String(sourceNames[screenDimSettingsSource]) :
+      String(screenDimModeName(sourceScreensaverMode[screenDimSettingsSource]));
+    canvas.drawString(value, 296, y + 12);
   }
 }
 if (screenDimModeDropdownOpen) {
-  static const char* const timeOptions[] = {
-    "10 секунд", "1 минута", "3 минуты", "10 минут"
-  };
-  const int optionCount = (screenDimDropdownKind == 0) ? (SCREEN_DIM_OFF + 1) : 4;
-  const int visibleOptionCount = 6;
+  const int optionCount = screenDimDropdownOptionCount();
+  const int visibleOptionCount = min(optionCount, 6);
   const int rowHeight = 27;
   const int popupHeight = visibleOptionCount * rowHeight + 8;
   const int popupX = 88;
   const int popupY = 40;
   const int firstOption = constrain(
-    screenDimDropdownCursor - visibleOptionCount / 2, 0, optionCount - visibleOptionCount);
+    screenDimDropdownCursor - visibleOptionCount / 2, 0, max(0, optionCount - visibleOptionCount));
   canvas.fillRoundRect(popupX, popupY, 224, popupHeight, 6, 0x1084);
   canvas.drawRoundRect(popupX, popupY, 224, popupHeight, 6, 0x7DFF);
-  setRussianFont(16);
+  setRussianFont(12);
   for (int row = 0; row < visibleOptionCount; ++row) {
     const int optionIndex = firstOption + row;
     const int y = popupY + 4 + row * rowHeight;
@@ -8420,9 +8571,7 @@ if (screenDimModeDropdownOpen) {
     }
     canvas.setTextDatum(ML_DATUM);
     canvas.setTextColor(optionIndex == screenDimDropdownCursor ? TFT_WHITE : COL_ICE);
-    const String option = (screenDimDropdownKind == 0)
-      ? String(screenDimModeName(optionIndex))
-      : String(timeOptions[optionIndex]);
+    const String option = screenDimDropdownOptionName(optionIndex);
     canvas.drawString(option, popupX + 12, y + rowHeight / 2);
   }
 }
@@ -8430,10 +8579,10 @@ setRussianFont(12);
 canvas.setTextDatum(TL_DATUM);
 if (screenDimModeDropdownOpen) {
   canvas.setTextColor(0xFFE0);
-  canvas.drawString("Вращение: выбор   Ввод: применить", 10, 224);
+  canvas.drawString("Вращение: выбор   Ввод: применить", 10, 225);
 } else {
   canvas.setTextColor(0x7BEF);
-  canvas.drawString("Вращение: выбор   Ввод: открыть", 10, 224);
+  canvas.drawString("Вращение: выбор   Ввод: изменить", 10, 225);
 }
 }
 
@@ -8735,6 +8884,8 @@ ymEofPending  = false;
 mrEofPending  = false;
 cancelCoverArt();
 vuTargetL = vuTargetR = vuPeakTargetL = vuPeakTargetR = 0.0f;
+vuSmoothL = vuSmoothR = vuPeakL = vuPeakR = 0.0f;
+vuLastEventMs = 0;
 showToast("Стоп", false);
 needFullRedraw = true;
 }
@@ -8742,6 +8893,9 @@ void irDoMute() {
 if (volume > 0) {
 irMuteSavedVol = volume;
 volume = 0;
+vuTargetL = vuTargetR = vuPeakTargetL = vuPeakTargetR = 0.0f;
+vuSmoothL = vuSmoothR = vuPeakL = vuPeakR = 0.0f;
+vuLastEventMs = 0;
 showToast("Звук выключен", false);
 } else {
 volume = (irMuteSavedVol > 0) ? irMuteSavedVol : DEFAULT_VOLUME;
@@ -8924,10 +9078,15 @@ if (!LittleFS.begin(true)) {
 Serial.println("[FS] LittleFS mount failed");
 }
 loadStations();
-loadSourceSettings();
 loadStartupSettings();
 loadLastPlaybackState();
 loadScreenDimSettings();
+loadSourceSettings();
+if (screenDimSettingsNeedsMigration) {
+  saveSourceSettings();
+  saveScreenDimSettings();
+  screenDimSettingsNeedsMigration = false;
+}
 loadAutoOffSettings();
 loadEqualizerSettings();
 loadStandbySettings();
@@ -8957,6 +9116,28 @@ ym.init();
 mr.init();
 mountAndScanSD();
 loadAllFavorites();
+#if ENABLE_USB_HOST
+// Дать USB Host успеть обнаружить флешку до старта заставки/звука XP.
+{
+  uint32_t usbBootDeadline = millis() + 1500UL;
+  while (millis() < usbBootDeadline) {
+    USBHost.task();
+    if (USBHostMSC.mounted()) break;
+    delay(10);
+  }
+  if (USBHostMSC.mounted() && !usbMounted) {
+    usbMountAttempted = true;
+    usbMountLastAttemptMs = millis();
+    if (USBMSCFS.begin(USB_MOUNT_PATH, 10, false)) {
+      usbMounted = true;
+      Serial.println("[USB] Флешка смонтирована для загрузочного звука XP");
+    } else {
+      usbMounted = false;
+      Serial.println("[USB] USBMSCFS.begin() failed при загрузке XP");
+    }
+  }
+}
+#endif
 // Инициализируем I2S ЦАП заранее, чтобы стартовый звук Windows XP играл через PCM5100A
 Audio::audio_info_callback = handleAudioInfo;
 audio.settings.VU_LEVEL = true;
@@ -8971,7 +9152,7 @@ audio.setPinout(I2S_BCLK, I2S_LRC, I2S_DOUT);
 audio.setVolume(volume);
 applyEqualizerSettings();
 // Старый ЭЛТ-монитор -> BIOS POST -> Windows XP (~3 с, мелодия на последней секунде)
-bootSoundActive = standbyOnBoot ? false : runXpBootSequence(canvas, audio, sdMounted, volume, enableAmpBeforeBootSound);
+bootSoundActive = standbyOnBoot ? false : runXpBootSequence(canvas, audio, sdMounted, usbMounted, volume, enableAmpBeforeBootSound);
 if (bootSoundActive) bootSoundEndMs = millis() + 2600UL;
 Serial.printf("[SYS] ResetReason=%d, freeDRAM=%u, freePSRAM=%u\n",
 (int)esp_reset_reason(), (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getFreePsram());
@@ -9224,13 +9405,13 @@ needFullRedraw = true;
 wifiApCursor=((wifiApCursor+encDelta)%2+2)%2; needFullRedraw=true;
 } else if (uiState == STATE_SCREEN_DIM) {
 if (screenDimModeDropdownOpen) {
-const int optionCount = (screenDimDropdownKind == 0) ? (SCREEN_DIM_OFF + 1) : 4;
+const int optionCount = screenDimDropdownOptionCount();
 int nextOption = (screenDimDropdownCursor + encDelta) % optionCount;
 if (nextOption < 0) nextOption += optionCount;
 screenDimDropdownCursor = nextOption;
 } else {
-int nextCursor = (screenDimCursor + encDelta) % 3;
-if (nextCursor < 0) nextCursor += 3;
+int nextCursor = (screenDimCursor + encDelta) % 7;
+if (nextCursor < 0) nextCursor += 7;
 screenDimCursor = nextCursor;
 }
 needFullRedraw=true;
@@ -9627,21 +9808,42 @@ uiState = STATE_SETTINGS;
 needFullRedraw = true;
 } else if (uiState == STATE_SCREEN_DIM) {
 if (screenDimModeDropdownOpen) {
-  if (screenDimDropdownKind == 0) {
-    setScreenDimMode(screenDimDropdownCursor);
-  } else {
+  if (screenDimDropdownKind == SCREEN_DIM_DROPDOWN_DIM_TIMER) {
     screenDimSeconds = screenDimTimeoutValue(screenDimDropdownCursor);
+  } else if (screenDimDropdownKind == SCREEN_DIM_DROPDOWN_SAVER_TIMER) {
+    screensaverSeconds = screensaverTimeoutValue(screenDimDropdownCursor);
+  } else if (screenDimDropdownKind == SCREEN_DIM_DROPDOWN_SOURCE) {
+    screenDimSettingsSource = screenDimDropdownCursor;
+  } else if (screenDimDropdownKind == SCREEN_DIM_DROPDOWN_STYLE) {
+    sourceScreensaverMode[screenDimSettingsSource] = (uint8_t)screenDimDropdownCursor;
+    saveSourceSettings();
   }
   screenDimModeDropdownOpen = false;
   saveScreenDimSettings();
   noteUserActivity();
 } else if (screenDimCursor == 0) {
-  screenDimDropdownKind = 0;
-  screenDimDropdownCursor = screenDimMode;
-  screenDimModeDropdownOpen = true;
+  screenDimEnabled = !screenDimEnabled;
+  saveScreenDimSettings();
+  noteUserActivity();
 } else if (screenDimCursor == 1) {
-  screenDimDropdownKind = 1;
+  screenDimDropdownKind = SCREEN_DIM_DROPDOWN_DIM_TIMER;
   screenDimDropdownCursor = screenDimTimeoutIndex(screenDimSeconds);
+  screenDimModeDropdownOpen = true;
+} else if (screenDimCursor == 2) {
+  screensaverEnabled = !screensaverEnabled;
+  saveScreenDimSettings();
+  noteUserActivity();
+} else if (screenDimCursor == 3) {
+  screenDimDropdownKind = SCREEN_DIM_DROPDOWN_SAVER_TIMER;
+  screenDimDropdownCursor = screensaverTimeoutIndex(screensaverSeconds);
+  screenDimModeDropdownOpen = true;
+} else if (screenDimCursor == 4) {
+  screenDimDropdownKind = SCREEN_DIM_DROPDOWN_SOURCE;
+  screenDimDropdownCursor = screenDimSettingsSource;
+  screenDimModeDropdownOpen = true;
+} else if (screenDimCursor == 5) {
+  screenDimDropdownKind = SCREEN_DIM_DROPDOWN_STYLE;
+  screenDimDropdownCursor = sourceScreensaverMode[screenDimSettingsSource];
   screenDimModeDropdownOpen = true;
 } else {
   screenDimModeDropdownOpen = false;
@@ -10032,7 +10234,7 @@ lastVuMs = millis();
 serviceMusicScreensaver();
 } else if ((uiState == STATE_RADIO || uiState == STATE_YANDEX ||
 uiState == STATE_MAILRU || uiState == STATE_MP3) &&
-(millis() - lastVuMs >= VU_REFRESH_MS)) {
+(millis() - lastVuMs >= ((activeMode == MODE_USB) ? 100UL : VU_REFRESH_MS))) {
 lastVuMs = millis();
 updateLiveElements();
 }
