@@ -1,0 +1,285 @@
+// ============================================================================
+// 7. ПОЛНОЭКРАННАЯ ОБЛОЖКА + БОКОВЫЕ ИНДИКАТОРЫ + ОДНОСТРОЧНЫЙ ТРЕК ПОВЕРХ
+// ============================================================================
+static LGFX_Sprite screensaverCoverSprite(&canvas);
+static bool hasValidCoverArt = false;
+constexpr int kCoverSize = 232; // Максимальный квадрат для 320x240 (y = 4..236)
+
+// Вызывать ОДИН РАЗ при получении новой обложки (из iTunes или локального файла).
+static bool updateScreensaverCoverFromJpg(const uint8_t* jpgData, size_t jpgLen) {
+  if (!jpgData || jpgLen == 0) {
+    hasValidCoverArt = false;
+    return false;
+  }
+  if (screensaverCoverSprite.width() == 0) {
+    screensaverCoverSprite.setPsram(true);
+    screensaverCoverSprite.setColorDepth(16);
+    if (!screensaverCoverSprite.createSprite(kCoverSize, kCoverSize)) {
+      hasValidCoverArt = false;
+      return false;
+    }
+  }
+
+  uint16_t srcWidth = 0, srcHeight = 0;
+  float scale = 1.0f;
+  int offsetX = 0, offsetY = 0;
+  if (parseJpgDimensions(jpgData, jpgLen, srcWidth, srcHeight) && srcWidth > 0 && srcHeight > 0) {
+    scale = min((float)kCoverSize / srcWidth, (float)kCoverSize / srcHeight);
+    offsetX = (kCoverSize - (int)roundf(srcWidth * scale)) / 2;
+    offsetY = (kCoverSize - (int)roundf(srcHeight * scale)) / 2;
+  }
+  screensaverCoverSprite.fillSprite(0x0842);
+  hasValidCoverArt = screensaverCoverSprite.drawJpg(
+    jpgData, jpgLen, offsetX, offsetY, kCoverSize, kCoverSize, 0, 0, scale);
+  return hasValidCoverArt;
+}
+
+// Отрисовка названия трека поверх обложки
+static void drawCoverTrackOverlay(const char* trackTitle) {
+  constexpr int textX = 160;
+  constexpr int textY = 218;
+  const char* text = (trackTitle && trackTitle[0]) ? trackTitle : "No Track Info";
+  setRussianFont(12);
+  canvas.setTextDatum(MC_DATUM);
+
+  String s(text);
+  const int maxTextW = kCoverSize - 16;
+  while (s.length() > 3 && canvas.textWidth(s) > maxTextW) {
+    int cut = s.length() - 1;
+    while (cut > 0 && (((uint8_t)s[cut] & 0xC0) == 0x80)) --cut;
+    s.remove(cut);
+  }
+  if (s.length() < strlen(text)) {
+    s += "...";
+  }
+
+  canvas.setTextColor(0x0000);
+  canvas.drawString(s, textX + 1, textY + 1);
+  canvas.setTextColor(0xFFFF);
+  canvas.drawString(s, textX, textY);
+  canvas.setTextDatum(TL_DATUM);
+}
+
+static void drawScreensaverCoverArt(float phase, float levelL, float levelR, const char* trackTitle) {
+  static float peakL = 0.0f, peakR = 0.0f;
+  static uint8_t holdL = 0, holdR = 0;
+  static float lastPhase = 0.0f;
+
+  float dt = phase - lastPhase;
+  if (dt < 0.0f || dt > 1.0f) dt = 0.03f;
+  lastPhase = phase;
+
+  const float inL = constrain(levelL, 0.0f, 1.0f);
+  const float inR = constrain(levelR, 0.0f, 1.0f);
+  const float mono = (inL + inR) * 0.5f;
+
+  if (inL <= 0.001f) {
+    peakL = 0.0f;
+    holdL = 0;
+  }
+  if (inR <= 0.001f) {
+    peakR = 0.0f;
+    holdR = 0;
+  }
+
+  // Физика удержания пиков
+  if (inL >= peakL) { peakL = inL; holdL = 14; }
+  else if (holdL > 0) { --holdL; }
+  else { peakL = max(inL, peakL - dt * 0.85f); }
+
+  if (inR >= peakR) { peakR = inR; holdR = 14; }
+  else if (holdR > 0) { --holdR; }
+  else { peakR = max(inR, peakR - dt * 0.85f); }
+
+  // 1. Тёмный фон экрана
+  canvas.fillScreen(0x0000);
+
+  // 2. Центральная обложка на всю высоту экрана (x = 44..276, y = 4..236)
+  constexpr int coverX = (320 - kCoverSize) / 2; // 44
+  constexpr int coverY = (240 - kCoverSize) / 2; // 4
+
+  if (hasValidCoverArt && screensaverCoverSprite.width() > 0) {
+    screensaverCoverSprite.pushSprite(coverX, coverY);
+  } else {
+    // Заглушка-винил, если обложка ещё не скачана
+    canvas.fillRect(coverX, coverY, kCoverSize, kCoverSize, 0x0842);
+    const int cx = 160;
+    const int cy = 120;
+    canvas.fillCircle(cx, cy, 86, 0x0821);
+    canvas.drawCircle(cx, cy, 86, 0x059F);
+    canvas.drawCircle(cx, cy, 62, 0xB81F);
+    canvas.fillCircle(cx, cy, 26, 0x1947);
+    canvas.drawCircle(cx, cy, 26, 0xFD20);
+    canvas.fillCircle(cx, cy, 5, 0x07FF);
+  }
+
+  // Неоновая рамка вокруг обложки с лёгкой пульсацией от уровня сигнала
+  const uint16_t borderCol = (mono > 0.45f) ? 0x07FF : 0x059F;
+  canvas.drawRoundRect(coverX - 2, coverY - 2, kCoverSize + 4, kCoverSize + 4, 6, 0x1125);
+  canvas.drawRoundRect(coverX - 1, coverY - 1, kCoverSize + 2, kCoverSize + 2, 5, borderCol);
+
+  // 3. Боковые вертикальные индикаторы уровня сигнала (во всю высоту экрана)
+  auto drawSideBar = [&](int boxX, float level, float peak) {
+    constexpr int boxY = 4;
+    constexpr int boxW = 36;
+    constexpr int boxH = 232;
+    constexpr int kSegs = 32;
+    constexpr int segW = 28;
+    constexpr int segH = 4;
+    constexpr int segStep = 7;
+    constexpr int baseY = 239;
+
+    canvas.fillRoundRect(boxX, boxY, boxW, boxH, 5, 0x0821);
+    canvas.drawRoundRect(boxX, boxY, boxW, boxH, 5, 0x2967);
+
+    const int activeSegs = (int)(level * kSegs + 0.5f);
+    const int peakSeg = (int)(peak * kSegs + 0.5f);
+    const int segX = boxX + (boxW - segW) / 2;
+
+    for (int s = 0; s < kSegs; ++s) {
+      const int sy = baseY - (s + 1) * segStep;
+      // Более тёмные сегменты для комфортной ночной работы с экрана.
+      uint16_t onCol = 0x04D3;
+      uint16_t offCol = 0x0521;
+      if (s >= 28) { onCol = 0x7800; offCol = 0x2800; }
+      else if (s >= 21) { onCol = 0x7A40; offCol = 0x2840; }
+      else if (s >= 14) { onCol = 0x7813; offCol = 0x2821; }
+
+      const bool isLit = (s < activeSegs) || (s == peakSeg - 1 && peakSeg > 0);
+      canvas.fillRoundRect(segX, sy, segW, segH, 1, isLit ? onCol : offCol);
+    }
+
+  };
+
+  drawSideBar(4, inL, peakL);
+  drawSideBar(280, inR, peakR);
+
+  // 4. Плашка с названием трека поверх нижней части обложки
+  drawCoverTrackOverlay(trackTitle);
+}
+
+typedef bool (*CoverSampleFn)(float u, float v, uint16_t* outColor565);
+
+static uint16_t fallbackFullCoverPixel(float u, float v, float phase, float bass) {
+  float cx = u - 0.5f;
+  float cy = v - 0.5f;
+  float r = sqrtf(cx * cx + cy * cy);
+  float ang = atan2f(cy, cx);
+  float ring = 0.5f + 0.5f * cosf(r * (24.0f + bass * 8.0f) - phase * 2.2f);
+  float wave = 0.5f + 0.5f * sinf(ang * 5.0f + phase * 1.6f);
+
+  uint8_t red = (uint8_t)constrain(24.0f + u * 130.0f + ring * 45.0f + bass * 20.0f, 0.0f, 255.0f);
+  uint8_t green = (uint8_t)constrain(18.0f + v * 75.0f + wave * 65.0f, 0.0f, 255.0f);
+  uint8_t blue = (uint8_t)constrain(58.0f + (1.0f - u) * 140.0f + ring * 40.0f, 0.0f, 255.0f);
+  float vig = constrain(1.0f - r * 0.8f, 0.35f, 1.0f);
+  return canvas.color565((uint8_t)(red * vig), (uint8_t)(green * vig), (uint8_t)(blue * vig));
+}
+
+static bool sampleFullCover(float u, float v, uint16_t* outColor565) {
+  if (!outColor565 || !hasValidCoverArt ||
+      screensaverCoverSprite.width() <= 0 || screensaverCoverSprite.height() <= 0) {
+    return false;
+  }
+  int x = (int)(constrain(u, 0.0f, 0.9999f) * screensaverCoverSprite.width());
+  int y = (int)(constrain(v, 0.0f, 0.9999f) * screensaverCoverSprite.height());
+  *outColor565 = screensaverCoverSprite.readPixel(x, y);
+  return true;
+}
+
+static void drawScreensaverFullCoverDimVU(
+    float phase, float levelL, float levelR, const char* trackTitle = "") {
+  static float smoothL = 0.0f, smoothR = 0.0f;
+  static float peakL = 0.0f, peakR = 0.0f;
+  static float lastPhase = 0.0f;
+
+  float dt = phase - lastPhase;
+  if (dt < 0.0f || dt > 1.0f) dt = 0.03f;
+  lastPhase = phase;
+
+  const float targetL = constrain(levelL, 0.0f, 1.0f);
+  const float targetR = constrain(levelR, 0.0f, 1.0f);
+  smoothL += (targetL - smoothL) * ((targetL > smoothL) ? 0.55f : 0.22f);
+  smoothR += (targetR - smoothR) * ((targetR > smoothR) ? 0.55f : 0.22f);
+
+  if (smoothL >= peakL) peakL = smoothL;
+  else peakL = max(smoothL, peakL - dt * 0.42f);
+  if (smoothR >= peakR) peakR = smoothR;
+  else peakR = max(smoothR, peakR - dt * 0.42f);
+  if (targetL <= 0.001f) { smoothL = peakL = 0.0f; }
+  if (targetR <= 0.001f) { smoothR = peakR = 0.0f; }
+
+  constexpr int W = 320, H = 240;
+  constexpr int framePx = 4, vuW = 12, vuGap = 4;
+  constexpr int leftVuX = framePx + vuGap;
+  constexpr int rightVuX = W - framePx - vuGap - vuW;
+  constexpr int coverX = leftVuX + vuW + vuGap;
+  constexpr int coverW = rightVuX - vuGap - coverX;
+  constexpr int coverY = framePx;
+  constexpr int coverH = H - framePx * 2;
+
+  const float bass = max(smoothL, smoothR);
+  const float zoom = 1.0f + bass * 0.035f;
+  for (int y = 0; y < coverH; ++y) {
+    float vNorm = ((float)y + 0.5f) / (float)coverH;
+    float vZoom = 0.5f + (vNorm - 0.5f) / zoom;
+    for (int x = 0; x < coverW; ++x) {
+      float uNorm = ((float)x + 0.5f) / (float)coverW;
+      float uZoom = 0.5f + (uNorm - 0.5f) / zoom;
+      uint16_t col = 0;
+      if (uZoom < 0.0f || uZoom > 1.0f || vZoom < 0.0f || vZoom > 1.0f ||
+          !sampleFullCover(uZoom, vZoom, &col)) {
+        col = fallbackFullCoverPixel(uNorm, vNorm, phase, bass);
+      }
+      canvas.drawPixel(coverX + x, coverY + y, col);
+    }
+  }
+
+  constexpr int segments = 24;
+  constexpr int segH = 7, segGap = 2;
+  constexpr int totalVuH = segments * segH + (segments - 1) * segGap;
+  constexpr int vuTopY = (H - totalVuH) / 2;
+
+  auto drawDimVu = [&](int x, float level, float peak) {
+    canvas.fillRect(x - 1, vuTopY - 2, vuW + 2, totalVuH + 4, 0x0000);
+    int activeSegs = constrain((int)(level * segments + 0.5f), 0, segments);
+    int peakSeg = constrain((int)(peak * segments), 0, segments - 1);
+    for (int i = 0; i < segments; ++i) {
+      int y = vuTopY + totalVuH - (i + 1) * segH - i * segGap;
+      float ratio = (float)i / (float)(segments - 1);
+      uint16_t activeCol = ratio < 0.65f
+        ? canvas.color565(24, 115, 58)
+        : (ratio < 0.85f ? canvas.color565(125, 100, 24) : canvas.color565(128, 30, 26));
+      uint16_t dimCol = canvas.color565(14, 16, 20);
+      canvas.fillRect(x, y, vuW, segH, i < activeSegs ? activeCol : dimCol);
+      if (i == peakSeg && peak > 0.04f) {
+        canvas.fillRect(x, y, vuW, 2, canvas.color565(145, 145, 150));
+      }
+    }
+  };
+
+  drawDimVu(leftVuX, smoothL, peakL);
+  drawDimVu(rightVuX, smoothR, peakR);
+
+  canvas.fillRect(0, 0, W, framePx, 0x0000);
+  canvas.fillRect(0, H - framePx, W, framePx, 0x0000);
+  canvas.fillRect(0, 0, framePx, H, 0x0000);
+  canvas.fillRect(W - framePx, 0, framePx, H, 0x0000);
+
+  if (trackTitle && trackTitle[0]) {
+    setRussianFont(12);
+    canvas.setTextDatum(MC_DATUM);
+    String s(trackTitle);
+    while (s.length() > 3 && canvas.textWidth(s) > coverW - 12) {
+      int cut = s.length() - 1;
+      while (cut > 0 && (((uint8_t)s[cut] & 0xC0) == 0x80)) --cut;
+      s.remove(cut);
+    }
+    if (s.length() < strlen(trackTitle)) s += "...";
+    canvas.setTextColor(0x0000);
+    canvas.drawString(s, coverX + coverW / 2 + 1, H - framePx - 11 + 1);
+    canvas.drawString(s, coverX + coverW / 2 - 1, H - framePx - 11 + 1);
+    canvas.setTextColor(canvas.color565(235, 238, 242));
+    canvas.drawString(s, coverX + coverW / 2, H - framePx - 11);
+    canvas.setTextDatum(TL_DATUM);
+  }
+}

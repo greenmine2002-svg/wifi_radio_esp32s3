@@ -118,6 +118,7 @@ SCREEN_DIM_RAINY_BALCONY,
 SCREEN_DIM_BOOMBOX_ROOM,
 SCREEN_DIM_PIXEL_CAMPFIRE,
 SCREEN_DIM_COVER_ART,
+SCREEN_DIM_COVER_ART_2,
 SCREEN_DIM_RANDOM,
 SCREEN_DIM_ONLY,
 SCREEN_DIM_OFF
@@ -6787,17 +6788,23 @@ void drawMusicScreensaver() {
   uint8_t skin = 0;
   const uint8_t screensaverMode = activeScreensaverMode();
   bool showCoverArt = (screensaverMode == SCREEN_DIM_COVER_ART);
+  bool showCoverArt2 = (screensaverMode == SCREEN_DIM_COVER_ART_2);
   if (screensaverMode == SCREEN_DIM_RANDOM) {
     if (now - randomScreensaverChangedMs >= 120000UL) {
-      uint8_t nextSkin = (uint8_t)(esp_random() % (SKIN_COUNT + 1));
+      uint8_t nextSkin = (uint8_t)(esp_random() % (SKIN_COUNT + 2));
       while (nextSkin == randomScreensaverSkin) {
-        nextSkin = (uint8_t)(esp_random() % (SKIN_COUNT + 1));
+        nextSkin = (uint8_t)(esp_random() % (SKIN_COUNT + 2));
       }
       randomScreensaverSkin = nextSkin;
       randomScreensaverChangedMs = now;
     }
-    skin = randomScreensaverSkin;
-    showCoverArt = (skin == SKIN_COUNT);
+    if (randomScreensaverSkin == SKIN_COUNT) {
+      showCoverArt = true;
+    } else if (randomScreensaverSkin == SKIN_COUNT + 1) {
+      showCoverArt2 = true;
+    } else {
+      skin = randomScreensaverSkin;
+    }
   } else {
     skin = screensaverMode;
   }
@@ -6820,6 +6827,8 @@ void drawMusicScreensaver() {
 
   if (showCoverArt) {
     drawScreensaverCoverArt(phase, levelL, levelR, fullTitle.c_str());
+  } else if (showCoverArt2) {
+    drawScreensaverFullCoverDimVU(phase, levelL, levelR, fullTitle.c_str());
   } else if (skin < SKIN_COUNT) {
     drawMusicScreensaverSkin(skin, phase, levelL, levelR, fullTitle.c_str(), stationName.c_str());
   }
@@ -7786,7 +7795,7 @@ static const char* const names[] = {
   "Катушка", "Spectrum", "Винил", "Dual VU", "Outrun",
   "Outrun Drive", "Outrun: Smoke", "Outrun Natural",
   "Rainy Balcony", "Boombox Room", "Pixel Campfire",
-  "Обложка + VU", "Случайно (2 мин)", "Затемнение", "Выкл."
+  "Обложка + VU", "Обложка 2", "Случайно (2 мин)", "Затемнение", "Выкл."
 };
 return names[constrain(mode, SCREEN_DIM_REEL, SCREEN_DIM_OFF)];
 }
@@ -7950,7 +7959,7 @@ if (screensaverEnabled && !musicSaverActive &&
   musicSaverActive = true;
   lastScreensaverFrameMs = 0;
   if (activeScreensaverMode() == SCREEN_DIM_RANDOM) {
-    randomScreensaverSkin = (uint8_t)(esp_random() % (SKIN_COUNT + 1));
+    randomScreensaverSkin = (uint8_t)(esp_random() % (SKIN_COUNT + 2));
     randomScreensaverChangedMs = millis();
   }
   needFullRedraw = true;

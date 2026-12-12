@@ -1074,7 +1074,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <h2>Скринсейвер и затемнение</h2>
       <div class="setting-group" id="saverSettingsGroup">
         <div class="setting-row"><span>Скринсейвер</span><label class="switch"><input id="saverEnabled" type="checkbox" onchange="updateDimControls(); saveDeviceSettings()"><span class="switch-track"></span></label></div>
-        <div class="setting-row"><span>Заставка (для всех)</span><select id="ssGlobal" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="11">Обложка + VU</option><option value="1">Неоновый спектр</option><option value="4">Outrun — машина и пальмы</option><option value="3">Двойные VFD-индикаторы</option></select></div>
+        <div class="setting-row"><span>Заставка (для всех)</span><select id="ssGlobal" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="11">Обложка + VU</option><option value="12">Обложка 2</option><option value="1">Неоновый спектр</option><option value="4">Outrun — машина и пальмы</option><option value="3">Двойные VFD-индикаторы</option></select></div>
         <div class="setting-row"><span>Таймер заставки</span><select id="saverSeconds" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="10">10 секунд</option><option value="30">30 секунд</option><option value="60">1 минута</option><option value="300">5 минут</option></select></div>
       </div>
 
