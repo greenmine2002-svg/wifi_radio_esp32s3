@@ -307,6 +307,25 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       color: #e7eef7;
       font: inherit;
     }
+    .setting-select-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: 8px;
+    }
+    .setting-select-row > span {
+      flex: 0 0 118px;
+      color: #cbd5e1;
+      font-size: 0.86rem;
+    }
+    .setting-select-row .setting-select {
+      flex: 1;
+      margin-top: 0;
+    }
+    .setting-group.disabled-controls .setting-select-row,
+    .setting-group.disabled-controls .setting-range {
+      opacity: 0.48;
+    }
     .switch { position: relative; display: inline-block; width: 48px; height: 26px; flex-shrink: 0; }
     .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
     .switch-track {
@@ -503,13 +522,16 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       </div>
 
       <div class="setting-group">
-        <div class="setting-row"><span>Затемнение экрана</span><label class="switch"><input id="dimEnabled" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
-        <select id="dimScreensaver" class="setting-select" onchange="saveDeviceSettings()" aria-label="Скринсейвер">
-          <option value="11">Обложка + VU</option>
-          <option value="1">Неоновый спектр</option>
-          <option value="4">Outrun — машина и пальмы</option>
-          <option value="3">Двойные VFD-индикаторы</option>
-        </select>
+        <div class="setting-row"><span>Затемнение экрана</span><label class="switch"><input id="dimEnabled" type="checkbox" onchange="updateDimControls(); saveDeviceSettings()"><span class="switch-track"></span></label></div>
+        <div class="setting-select-row">
+          <span>Скринсейвер</span>
+          <select id="dimScreensaver" class="setting-select" onchange="saveDeviceSettings()" aria-label="Скринсейвер">
+            <option value="11">Обложка + VU</option>
+            <option value="1">Неоновый спектр</option>
+            <option value="4">Outrun — машина и пальмы</option>
+            <option value="3">Двойные VFD-индикаторы</option>
+          </select>
+        </div>
         <div class="setting-range">
           <div class="setting-range-head"><span>Таймер затемнения</span><b id="dimSecondsVal">30 с</b></div>
           <input id="dimSeconds" type="range" min="5" max="600" step="5" oninput="document.getElementById('dimSecondsVal').textContent=this.value+' с'" onchange="saveDeviceSettings()">
@@ -1020,6 +1042,7 @@ async function fetchState() {
     updateEqLabels();
     const settingFields = [['srcRadio','srcRadio'],['srcYandex','srcYandex'],['srcMailru','srcMailru'],['srcSd','srcSd'],['srcUsb','srcUsb'],['dimEnabled','screenDimEnabled'],['autoEnabled','autoOffEnabled']];
     settingFields.forEach(([id,key]) => { const el=document.getElementById(id); if(document.activeElement!==el) el.checked=!!data[key]; });
+    updateDimControls();
     if(document.activeElement!==document.getElementById('dimSeconds')) document.getElementById('dimSeconds').value=data.screenDimSeconds||30;
     if(document.activeElement!==document.getElementById('autoMinutes')) document.getElementById('autoMinutes').value=data.autoOffMinutes||30;
     if(document.activeElement!==document.getElementById('dimScreensaver')) {
@@ -1242,6 +1265,15 @@ function updateEqLabels() {
   document.getElementById('eqLoudVal').textContent = `${document.getElementById('eqLoud').value} / 10`;
 }
 function previewEq(which, value) { updateEqLabels(); }
+function updateDimControls() {
+  const enabled=document.getElementById('dimEnabled').checked;
+  const group=document.getElementById('dimEnabled').closest('.setting-group');
+  const screensaver=document.getElementById('dimScreensaver');
+  const seconds=document.getElementById('dimSeconds');
+  screensaver.disabled=!enabled;
+  seconds.disabled=!enabled;
+  group.classList.toggle('disabled-controls',!enabled);
+}
 async function saveDeviceSettings() {
   const ids=['srcRadio','srcYandex','srcMailru','srcSd','srcUsb'];
   const body=new URLSearchParams();
