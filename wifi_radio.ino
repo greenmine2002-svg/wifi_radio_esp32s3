@@ -871,6 +871,7 @@ String usbCurTrackFolder = "";
 uint32_t usbBrowseVer = 0;
 Preferences prefs;
 bool sourceEnabled[5] = {SOURCE_RADIO_DEFAULT, SOURCE_YANDEX_DEFAULT, SOURCE_MAILRU_DEFAULT, SOURCE_SD_DEFAULT, SOURCE_USB_DEFAULT};
+uint8_t sourceSkinId[5] = {0, 0, 0, 0, 0};
 int sourceMenuCursor = 0;
 int settingsCursor = 0;
 int equalizerCursor = 0;
@@ -5555,6 +5556,11 @@ json += "\"srcYandex\":" + String(sourceEnabled[1] ? "true" : "false") + ",";
 json += "\"srcMailru\":" + String(sourceEnabled[2] ? "true" : "false") + ",";
 json += "\"srcSd\":" + String(sourceEnabled[3] ? "true" : "false") + ",";
 json += "\"srcUsb\":" + String(sourceEnabled[4] ? "true" : "false") + ",";
+json += "\"skinRadio\":" + String(sourceSkinId[0]) + ",";
+json += "\"skinYandex\":" + String(sourceSkinId[1]) + ",";
+json += "\"skinMailru\":" + String(sourceSkinId[2]) + ",";
+json += "\"skinSd\":" + String(sourceSkinId[3]) + ",";
+json += "\"skinUsb\":" + String(sourceSkinId[4]) + ",";
 json += "\"screenDimEnabled\":" + String(screenDimEnabled ? "true" : "false") + ",";
 json += "\"screenDimSeconds\":" + String(screenDimSeconds) + ",";
 json += "\"screenDimMode\":" + String(screenDimMode) + ",";
@@ -6239,6 +6245,10 @@ server.send(200, "text/plain", "OK");
 server.on("/api/settings", HTTP_POST, []() {
 const char* keys[5] = {"srcRadio", "srcYandex", "srcMailru", "srcSd", "srcUsb"};
 for (int i = 0; i < 5; ++i) if (server.hasArg(keys[i])) sourceEnabled[i] = (server.arg(keys[i]) == "1");
+const char* skinKeys[5] = {"skinRadio", "skinYandex", "skinMailru", "skinSd", "skinUsb"};
+for (int i = 0; i < 5; ++i) {
+  if (server.hasArg(skinKeys[i])) sourceSkinId[i] = constrain(server.arg(skinKeys[i]).toInt(), 0, 0);
+}
 bool anySource = false; for (int i = 0; i < 5; ++i) anySource |= sourceEnabled[i];
 if (!anySource) sourceEnabled[(int)activeMode] = true;
 saveSourceSettings();
@@ -7707,6 +7717,12 @@ sourceEnabled[1] = prefs.getBool("yandex", SOURCE_YANDEX_DEFAULT);
 sourceEnabled[2] = prefs.getBool("mailru", SOURCE_MAILRU_DEFAULT);
 sourceEnabled[3] = prefs.getBool("sd", SOURCE_SD_DEFAULT);
 sourceEnabled[4] = prefs.getBool("usb", SOURCE_USB_DEFAULT);
+sourceSkinId[0] = prefs.getUChar("skinRadio", 0);
+sourceSkinId[1] = prefs.getUChar("skinYandex", 0);
+sourceSkinId[2] = prefs.getUChar("skinMailru", 0);
+sourceSkinId[3] = prefs.getUChar("skinSd", 0);
+sourceSkinId[4] = prefs.getUChar("skinUsb", 0);
+for (int i = 0; i < 5; ++i) sourceSkinId[i] = 0;
 prefs.end();
 bool any = false;
 for (int i = 0; i < 5; ++i) any |= sourceEnabled[i];
@@ -7719,6 +7735,11 @@ prefs.putBool("yandex", sourceEnabled[1]);
 prefs.putBool("mailru", sourceEnabled[2]);
 prefs.putBool("sd", sourceEnabled[3]);
 prefs.putBool("usb", sourceEnabled[4]);
+prefs.putUChar("skinRadio", sourceSkinId[0]);
+prefs.putUChar("skinYandex", sourceSkinId[1]);
+prefs.putUChar("skinMailru", sourceSkinId[2]);
+prefs.putUChar("skinSd", sourceSkinId[3]);
+prefs.putUChar("skinUsb", sourceSkinId[4]);
 prefs.end();
 }
 #if ENABLE_IR_REMOTE

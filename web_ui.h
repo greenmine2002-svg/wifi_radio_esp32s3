@@ -265,6 +265,23 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       font-size: 0.94rem;
     }
     .setting-row:last-child { border-bottom: none; padding-bottom: 2px; }
+    .source-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .source-controls select {
+      max-width: 150px;
+      min-height: 34px;
+      padding: 5px 8px;
+      border: 1px solid #31517a;
+      border-radius: 8px;
+      background: #10223a;
+      color: #e7eef7;
+      font: inherit;
+      font-size: 0.82rem;
+    }
     .setting-group {
       background: var(--subcard);
       border: 1px solid #22385c;
@@ -514,11 +531,11 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     <div class="card" id="deviceSettingsCard">
       <h2>Источники и режимы</h2>
       <div class="setting-list">
-        <div class="setting-row"><span>Радио</span><label class="switch"><input id="srcRadio" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
-        <div class="setting-row"><span>Яндекс Музыка</span><label class="switch"><input id="srcYandex" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
-        <div class="setting-row"><span>Облако Mail.ru</span><label class="switch"><input id="srcMailru" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
-        <div class="setting-row"><span>microSD</span><label class="switch"><input id="srcSd" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
-        <div class="setting-row"><span>USB</span><label class="switch"><input id="srcUsb" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
+        <div class="setting-row"><span>Радио</span><span class="source-controls"><select id="skinRadio" onchange="saveDeviceSettings()" aria-label="Скин Радио"><option value="0">Skin 0 — стандарт</option></select><label class="switch"><input id="srcRadio" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></span></div>
+        <div class="setting-row"><span>Яндекс Музыка</span><span class="source-controls"><select id="skinYandex" onchange="saveDeviceSettings()" aria-label="Скин Яндекс Музыки"><option value="0">Skin 0 — стандарт</option></select><label class="switch"><input id="srcYandex" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></span></div>
+        <div class="setting-row"><span>Облако Mail.ru</span><span class="source-controls"><select id="skinMailru" onchange="saveDeviceSettings()" aria-label="Скин Облака Mail.ru"><option value="0">Skin 0 — стандарт</option></select><label class="switch"><input id="srcMailru" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></span></div>
+        <div class="setting-row"><span>microSD</span><span class="source-controls"><select id="skinSd" onchange="saveDeviceSettings()" aria-label="Скин microSD"><option value="0">Skin 0 — стандарт</option></select><label class="switch"><input id="srcSd" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></span></div>
+        <div class="setting-row"><span>USB</span><span class="source-controls"><select id="skinUsb" onchange="saveDeviceSettings()" aria-label="Скин USB"><option value="0">Skin 0 — стандарт</option></select><label class="switch"><input id="srcUsb" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></span></div>
       </div>
 
       <div class="setting-group">
@@ -1042,6 +1059,8 @@ async function fetchState() {
     updateEqLabels();
     const settingFields = [['srcRadio','srcRadio'],['srcYandex','srcYandex'],['srcMailru','srcMailru'],['srcSd','srcSd'],['srcUsb','srcUsb'],['dimEnabled','screenDimEnabled'],['autoEnabled','autoOffEnabled']];
     settingFields.forEach(([id,key]) => { const el=document.getElementById(id); if(document.activeElement!==el) el.checked=!!data[key]; });
+    const skinFields=[['skinRadio','skinRadio'],['skinYandex','skinYandex'],['skinMailru','skinMailru'],['skinSd','skinSd'],['skinUsb','skinUsb']];
+    skinFields.forEach(([id,key]) => { const el=document.getElementById(id); if(document.activeElement!==el) el.value=String(data[key]??0); });
     updateDimControls();
     if(document.activeElement!==document.getElementById('dimSeconds')) document.getElementById('dimSeconds').value=data.screenDimSeconds||30;
     if(document.activeElement!==document.getElementById('autoMinutes')) document.getElementById('autoMinutes').value=data.autoOffMinutes||30;
@@ -1278,6 +1297,7 @@ async function saveDeviceSettings() {
   const ids=['srcRadio','srcYandex','srcMailru','srcSd','srcUsb'];
   const body=new URLSearchParams();
   ids.forEach(id=>body.set(id,document.getElementById(id).checked?'1':'0'));
+  ['skinRadio','skinYandex','skinMailru','skinSd','skinUsb'].forEach(id=>body.set(id,document.getElementById(id).value));
   body.set('dimEnabled',document.getElementById('dimEnabled').checked?'1':'0');
   body.set('dimScreensaver',document.getElementById('dimScreensaver').value);
   body.set('dimSeconds',document.getElementById('dimSeconds').value);
