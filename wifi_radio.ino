@@ -6078,6 +6078,11 @@ queueMailruCmd(MR_CMD_PREV);
 if (activeMode == MODE_MAILRU && !mrBusy && mr.hasPlayTracks()) {
 audio.pauseResume();
 audioPaused = !audioPaused;
+if (audioPaused) {
+vuTargetL = vuTargetR = vuPeakTargetL = vuPeakTargetR = 0.0f;
+vuSmoothL = vuSmoothR = vuPeakL = vuPeakR = 0.0f;
+vuLastEventMs = 0;
+}
 needFullRedraw = true;
 }
 } else if (c == "shuffle") {
@@ -6157,6 +6162,11 @@ queueYandexCmd(YM_CMD_PREV);
 if (activeMode == MODE_YANDEX && !ymBusy) {
 audio.pauseResume();
 audioPaused = !audioPaused;
+if (audioPaused) {
+vuTargetL = vuTargetR = vuPeakTargetL = vuPeakTargetR = 0.0f;
+vuSmoothL = vuSmoothR = vuPeakL = vuPeakR = 0.0f;
+vuLastEventMs = 0;
+}
 needFullRedraw = true;
 }
 } else if (c == "refresh") {
@@ -6397,6 +6407,11 @@ else if (c == "pause") {
 if ((activeMode == MODE_MP3 || activeMode == MODE_USB) && !mp3Tracks.empty()) {
 audio.pauseResume();
 audioPaused = !audioPaused;
+if (audioPaused) {
+vuTargetL = vuTargetR = vuPeakTargetL = vuPeakTargetR = 0.0f;
+vuSmoothL = vuSmoothR = vuPeakL = vuPeakR = 0.0f;
+vuLastEventMs = 0;
+}
 needFullRedraw = true;
 }
 } else if (c == "shuffle") {
@@ -8907,6 +8922,11 @@ audio.pauseResume(); audioPaused = !audioPaused;
 } else if (activeMode == MODE_MAILRU && !mrBusy && mr.hasPlayTracks()) {
 audio.pauseResume(); audioPaused = !audioPaused;
 }
+if (audioPaused) {
+vuTargetL = vuTargetR = vuPeakTargetL = vuPeakTargetR = 0.0f;
+vuSmoothL = vuSmoothR = vuPeakL = vuPeakR = 0.0f;
+vuLastEventMs = 0;
+}
 needFullRedraw = true;
 }
 void irDoStop() {
@@ -9998,6 +10018,11 @@ int sIdx = menuCursor - (hasQ ? 1 : 0);
 if (sIdx == curS && hasQ && !ymBusy) {
 audio.pauseResume();
 audioPaused = !audioPaused;
+if (audioPaused) {
+vuTargetL = vuTargetR = vuPeakTargetL = vuPeakTargetR = 0.0f;
+vuSmoothL = vuSmoothR = vuPeakL = vuPeakR = 0.0f;
+vuLastEventMs = 0;
+}
 uiState = STATE_YANDEX;
 needFullRedraw = true;
 } else {
@@ -10035,11 +10060,21 @@ if (tIdx >= 0 && tIdx < trCnt) {
 if (!ymTracksViewingFavs && tIdx == curT && !ymBusy) {
 audio.pauseResume();
 audioPaused = !audioPaused;
+if (audioPaused) {
+vuTargetL = vuTargetR = vuPeakTargetL = vuPeakTargetR = 0.0f;
+vuSmoothL = vuSmoothR = vuPeakL = vuPeakR = 0.0f;
+vuLastEventMs = 0;
+}
 uiState = STATE_YANDEX;
 needFullRedraw = true;
 } else if (ymTracksViewingFavs && curIsFavSrc && tIdx == curT && !ymBusy) {
 audio.pauseResume();
 audioPaused = !audioPaused;
+if (audioPaused) {
+vuTargetL = vuTargetR = vuPeakTargetL = vuPeakTargetR = 0.0f;
+vuSmoothL = vuSmoothR = vuPeakL = vuPeakR = 0.0f;
+vuLastEventMs = 0;
+}
 uiState = STATE_YANDEX;
 needFullRedraw = true;
 } else {
@@ -10210,6 +10245,11 @@ int tIdx = menuCursor - hasUp - hasShuf - hasFavDir - fCnt;
 if (sdIsViewingPlayDir() && !mp3Tracks.empty() && tIdx == currentMp3) {
 audio.pauseResume();
 audioPaused = !audioPaused;
+if (audioPaused) {
+vuTargetL = vuTargetR = vuPeakTargetL = vuPeakTargetR = 0.0f;
+vuSmoothL = vuSmoothR = vuPeakL = vuPeakR = 0.0f;
+vuLastEventMs = 0;
+}
 uiState = STATE_MP3;
 needFullRedraw = true;
 } else {

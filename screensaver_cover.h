@@ -147,10 +147,10 @@ static void drawScreensaverCoverArt(float phase, float levelL, float levelR, con
       const int sy = baseY - (s + 1) * segStep;
       // Более тёмные сегменты для комфортной ночной работы с экрана.
       uint16_t onCol = 0x04D3;
-      uint16_t offCol = 0x0521;
-      if (s >= 26) { onCol = 0x7800; offCol = 0x2800; }
-      else if (s >= 20) { onCol = 0x7A40; offCol = 0x2840; }
-      else if (s >= 13) { onCol = 0x7813; offCol = 0x2821; }
+      uint16_t offCol = 0x0842;
+      if (s >= 26) { onCol = 0x7800; offCol = 0x0842; }
+      else if (s >= 20) { onCol = 0x7A40; offCol = 0x0842; }
+      else if (s >= 13) { onCol = 0x7813; offCol = 0x0842; }
 
       const bool isLit = (s < activeSegs) || (s == peakSeg - 1 && peakSeg > 0);
       canvas.fillRoundRect(segX, sy, segW, segH, 1, isLit ? onCol : offCol);
