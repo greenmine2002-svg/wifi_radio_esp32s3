@@ -2110,7 +2110,7 @@ return false;
 String searchItunesArtworkUrl(const String& query, const char* country = nullptr) {
 if (query.length() < 2) return "";
 String url = "https://itunes.apple.com/search?term=" + urlEncodeUtf8(query) +
-"&media=music&entity=song&limit=1";
+"&media=music&entity=song&limit=3";
 if (country && country[0] != '\0') {
 url += "&country=";
 url += country;
@@ -2960,26 +2960,35 @@ if (f) f.close();
 }
 int slash = mp3Path.lastIndexOf('/');
 String dir = (slash > 0) ? mp3Path.substring(0, slash) : "";
-static const char* coverNames[] = { "/cover.jpg", "/folder.jpg", "/Cover.jpg", "/Folder.jpg" };
-for (const char* cname : coverNames) {
-String cpath = dir + cname;
-if (localExists(cpath.c_str())) {
-File cf = localOpen(cpath.c_str(), FILE_READ);
-if (cf && cf.size() > 128 && cf.size() <= COVER_MAX_BYTES) {
-bool ok = false;
-if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
-size_t sz = cf.read(coverJpgBuf, cf.size());
-cf.close();
-if (decodeJpgToCoverSprite(coverJpgBuf, sz)) {
-hasCoverArt = true;
-ok = true;
-}
-if (netMutex) xSemaphoreGive(netMutex);
-if (ok) return true;
-} else if (cf) {
-cf.close();
-}
-}
+static const char* coverNames[] = {
+  "/cover.jpg", "/folder.jpg", "/Cover.jpg", "/Folder.jpg",
+  "/cover.jpeg", "/folder.jpeg", "/Cover.jpeg", "/Folder.jpeg",
+  "/album.jpg", "/Album.jpg", "/artwork.jpg", "/Artwork.jpg"
+};
+String dirsToCheck[3];
+dirsToCheck[0] = dir;
+dirsToCheck[1] = (dir.length() > 1) ? sdParentPath(dir) : "";
+dirsToCheck[2] = "/";
+for (const String& coverDir : dirsToCheck) {
+  for (const char* cname : coverNames) {
+    String cpath = (coverDir.length() > 1) ? (coverDir + cname) : cname;
+    if (!localExists(cpath.c_str())) continue;
+    File cf = localOpen(cpath.c_str(), FILE_READ);
+    if (cf && cf.size() > 128 && cf.size() <= COVER_MAX_BYTES) {
+      bool ok = false;
+      if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
+      size_t sz = cf.read(coverJpgBuf, cf.size());
+      cf.close();
+      if (decodeJpgToCoverSprite(coverJpgBuf, sz)) {
+        hasCoverArt = true;
+        ok = true;
+      }
+      if (netMutex) xSemaphoreGive(netMutex);
+      if (ok) return true;
+    } else if (cf) {
+      cf.close();
+    }
+  }
 }
 return false;
 }
@@ -3290,19 +3299,40 @@ needFullRedraw = true;
 }
 // --- Разбор "Исполнитель - Трек" ---
 void splitArtistAndTrack(const String& raw, String& outArtist, String& outTrack) {
+String cleanRaw = cleanSearchTerm(raw);
+int dotExt = cleanRaw.lastIndexOf('.');
+if (dotExt > 0) {
+String ext = cleanRaw.substring(dotExt + 1);
+ext.toLowerCase();
+if (ext == "mp3" || ext == "flac" || ext == "wav" || ext == "aac" ||
+    ext == "ogg" || ext == "m4a") cleanRaw = cleanRaw.substring(0, dotExt);
+}
+while (cleanRaw.length() >= 3) {
+int pos = 0;
+while (pos < (int)cleanRaw.length() && pos < 4 && isDigit(cleanRaw[pos])) pos++;
+if (pos == 0) break;
+if (pos < (int)cleanRaw.length() &&
+    (cleanRaw[pos] == '.' || cleanRaw[pos] == '-' || cleanRaw[pos] == '_' || cleanRaw[pos] == ' ')) pos++;
+if (pos > 0 && pos < (int)cleanRaw.length()) {
+cleanRaw = cleanRaw.substring(pos);
+cleanRaw.trim();
+break;
+}
+break;
+}
 static const char* separators[] = { " - ", " \xE2\x80\x93 ", " \xE2\x80\x94 " };
 for (const char* sepStr : separators) {
-int sep = raw.indexOf(sepStr);
+int sep = cleanRaw.indexOf(sepStr);
 if (sep > 0) {
-outArtist = raw.substring(0, sep);
-outTrack  = raw.substring(sep + strlen(sepStr));
+outArtist = cleanRaw.substring(0, sep);
+outTrack  = cleanRaw.substring(sep + strlen(sepStr));
 outArtist.trim();
 outTrack.trim();
 return;
 }
 }
 outArtist = "";
-outTrack  = raw;
+outTrack  = cleanRaw;
 }
 void parseStreamTitle(const String& raw) {
 streamRawTitle = raw;
@@ -5223,14 +5253,8 @@ sdCurTrackFolder = sdExtractTrackFolder(tr.path);
 streamRawTitle = tr.displayName;
 splitArtistAndTrack(tr.displayName, trackArtist, trackName);
 audio.connecttoFS(localFS(), tr.path.c_str());
-if (activeLocalUsb) {
-  // USB: не ищем APIC/cover.jpg до запуска потока — разбор обложки блокирует чтение флешки.
-  yield();
-  if (WiFi.status() == WL_CONNECTED) requestCoverArt(trackArtist, trackName);
-} else {
-  bool localArt = loadLocalMp3Cover(tr.path);
-  if (!localArt && WiFi.status() == WL_CONNECTED) requestCoverArt(trackArtist, trackName);
-}
+bool localArt = loadLocalMp3Cover(tr.path);
+if (!localArt && WiFi.status() == WL_CONNECTED) requestCoverArt(trackArtist, trackName);
 needFullRedraw = true;
 }
 void playNextMp3Track() {
