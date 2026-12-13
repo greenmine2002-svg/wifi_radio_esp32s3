@@ -276,19 +276,21 @@ namespace WA23 {
     gfx.setFont(nullptr);
 
     const int baseY = 75;
-    for (int i = 0; i < 16; i++) {
-      int bx = 8 + i * 6 - (i / 4);
-      int h = map(constrain((int)st.spectrum[i], 0, 100), 0, 100, 0, 34);
+    for (int i = 0; i < 8; i++) {
+      int bx = 8 + i * 12;
+      int level = ((int)st.spectrum[i * 2] + (int)st.spectrum[i * 2 + 1]) / 2;
+      int peak = ((int)st.spectrumPeaks[i * 2] + (int)st.spectrumPeaks[i * 2 + 1]) / 2;
+      int h = map(constrain(level, 0, 100), 0, 100, 0, 34);
 
       for (int seg = 0; seg < h; seg += 2) {
         float ratio = (float)seg / 34.0f;
         uint16_t col = (ratio < 0.6f) ? LCD_GRN : (ratio < 0.85f ? TFT_YELLOW : TFT_RED);
-        gfx.fillRect(bx, baseY - seg - 1, 4, 1, col);
+        gfx.fillRect(bx, baseY - seg - 1, 10, 1, col);
       }
 
-      int pk = map(constrain((int)st.spectrumPeaks[i], 0, 100), 0, 100, 0, 34);
+      int pk = map(constrain(peak, 0, 100), 0, 100, 0, 34);
       if (pk > 1) {
-        gfx.fillRect(bx, baseY - pk - 2, 4, 1, TFT_WHITE);
+        gfx.fillRect(bx, baseY - pk - 2, 10, 1, TFT_WHITE);
       }
     }
   }
