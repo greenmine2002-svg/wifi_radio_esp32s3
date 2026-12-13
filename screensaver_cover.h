@@ -123,11 +123,11 @@ static void drawScreensaverCoverArt(float phase, float levelL, float levelR, con
     constexpr int boxY = 4;
     constexpr int boxW = 36;
     constexpr int boxH = 232;
-    constexpr int kSegs = 32;
+    constexpr int kSegs = 30;
     constexpr int segW = 28;
     constexpr int segH = 4;
     constexpr int segStep = 7;
-    constexpr int baseY = 239;
+    constexpr int baseY = 236;
 
     canvas.fillRoundRect(boxX, boxY, boxW, boxH, 5, 0x0821);
     canvas.drawRoundRect(boxX, boxY, boxW, boxH, 5, 0x2967);
@@ -141,9 +141,9 @@ static void drawScreensaverCoverArt(float phase, float levelL, float levelR, con
       // Более тёмные сегменты для комфортной ночной работы с экрана.
       uint16_t onCol = 0x04D3;
       uint16_t offCol = 0x0521;
-      if (s >= 28) { onCol = 0x7800; offCol = 0x2800; }
-      else if (s >= 21) { onCol = 0x7A40; offCol = 0x2840; }
-      else if (s >= 14) { onCol = 0x7813; offCol = 0x2821; }
+      if (s >= 26) { onCol = 0x7800; offCol = 0x2800; }
+      else if (s >= 20) { onCol = 0x7A40; offCol = 0x2840; }
+      else if (s >= 13) { onCol = 0x7813; offCol = 0x2821; }
 
       const bool isLit = (s < activeSegs) || (s == peakSeg - 1 && peakSeg > 0);
       canvas.fillRoundRect(segX, sy, segW, segH, 1, isLit ? onCol : offCol);
