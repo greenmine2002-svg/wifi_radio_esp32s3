@@ -3238,7 +3238,13 @@ Serial.printf("[USB] Флешка смонтирована: папок=%u, тр�
 return true;
 }
 void serviceUsbHost() {
-USBHost.task();
+static uint32_t lastUsbServiceMs = 0;
+const uint32_t now = millis();
+if ((uint32_t)(now - lastUsbServiceMs) < 10UL) return;
+lastUsbServiceMs = now;
+if (!USBHost.tuhBackgroundActive()) {
+  USBHost.task();
+}
 if (USBHostMSC.mounted()) {
 const bool wasMounted=usbMounted;
 if (ensureUSBFilesystemMounted() && !wasMounted) {
@@ -9133,6 +9139,7 @@ loadIrBindings();
 IrReceiver.begin(IR_RECEIVE_PIN, DISABLE_LED_FEEDBACK);
 #endif
 #if ENABLE_USB_HOST
+USBHost.setCore(0);
 if (!USBHost.begin()) {
 Serial.println("[USB] USBHost.begin() failed. Проверь USB Mode = USB-OTG (TinyUSB) и отключённый USB CDC On Boot.");
 }
