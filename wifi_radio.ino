@@ -3082,6 +3082,8 @@ return false;
 }
 std::vector<SdFolderItem> newFolders;
 std::vector<Mp3Track>     newTracks;
+newFolders.reserve(SD_MAX_FOLDERS);
+newTracks.reserve(SD_MAX_TRACKS);
 File entry = root.openNextFile();
 while (entry) {
 String name = String(entry.name());
@@ -3213,7 +3215,7 @@ const uint32_t now=millis();
 if (usbMountAttempted && (uint32_t)(now-usbMountLastAttemptMs) < 1500UL) return false;
 usbMountAttempted=true;
 usbMountLastAttemptMs=now;
-if (!USBMSCFS.begin(USB_MOUNT_PATH, 10, false)) {
+if (!USBMSCFS.begin(USB_MOUNT_PATH, 3, false)) {
 usbMounted=false;
 Serial.println("[USB] USBMSCFS.begin() failed");
 return false;
@@ -5214,11 +5216,15 @@ const Mp3Track& tr = mp3Tracks[currentMp3];
 sdCurTrackFolder = sdExtractTrackFolder(tr.path);
 streamRawTitle = tr.displayName;
 splitArtistAndTrack(tr.displayName, trackArtist, trackName);
-bool localArt = loadLocalMp3Cover(tr.path);
-if (!localArt && WiFi.status() == WL_CONNECTED) {
-requestCoverArt(trackArtist, trackName);
-}
 audio.connecttoFS(localFS(), tr.path.c_str());
+if (activeLocalUsb) {
+  // USB: не ищем APIC/cover.jpg до запуска потока — разбор обложки блокирует чтение флешки.
+  yield();
+  if (WiFi.status() == WL_CONNECTED) requestCoverArt(trackArtist, trackName);
+} else {
+  bool localArt = loadLocalMp3Cover(tr.path);
+  if (!localArt && WiFi.status() == WL_CONNECTED) requestCoverArt(trackArtist, trackName);
+}
 needFullRedraw = true;
 }
 void playNextMp3Track() {
@@ -9149,7 +9155,7 @@ loadAllFavorites();
   if (USBHostMSC.mounted() && !usbMounted) {
     usbMountAttempted = true;
     usbMountLastAttemptMs = millis();
-    if (USBMSCFS.begin(USB_MOUNT_PATH, 10, false)) {
+    if (USBMSCFS.begin(USB_MOUNT_PATH, 3, false)) {
       usbMounted = true;
       Serial.println("[USB] Флешка смонтирована для загрузочного звука XP");
     } else {
