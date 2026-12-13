@@ -3075,6 +3075,8 @@ return hasUp + hasShuf + hasFav + (int)sdBrowseFolders.size() + (int)sdBrowseTra
 bool openSdDirectory(const String& dirPath) {
 if (!localMounted()) return false;
 String target = (dirPath.length() > 0) ? dirPath : "/";
+const size_t folderLimit = activeLocalUsb ? 100UL : (size_t)SD_MAX_FOLDERS;
+const size_t trackLimit = activeLocalUsb ? 600UL : (size_t)SD_MAX_TRACKS;
 File root = localOpen(target.c_str());
 if (!root || !root.isDirectory()) {
 if (root) root.close();
@@ -3082,8 +3084,6 @@ return false;
 }
 std::vector<SdFolderItem> newFolders;
 std::vector<Mp3Track>     newTracks;
-newFolders.reserve(SD_MAX_FOLDERS);
-newTracks.reserve(SD_MAX_TRACKS);
 File entry = root.openNextFile();
 while (entry) {
 String name = String(entry.name());
@@ -3092,14 +3092,14 @@ String baseName = (lastSlash >= 0) ? name.substring(lastSlash + 1) : name;
 if (entry.isDirectory()) {
 if (!baseName.startsWith(".") &&
 !baseName.equalsIgnoreCase("System Volume Information") &&
-newFolders.size() < SD_MAX_FOLDERS) {
+newFolders.size() < folderLimit) {
 String subPath = (target == "/") ? ("/" + baseName) : (target + "/" + baseName);
 newFolders.push_back({baseName, subPath});
 }
 } else if (isAudioFilename(baseName) &&
 !baseName.equalsIgnoreCase("xp_boot.mp3") &&
 !baseName.equalsIgnoreCase("xp_boot.wav") &&
-newTracks.size() < SD_MAX_TRACKS) {
+newTracks.size() < trackLimit) {
 String fullPath = (target == "/") ? ("/" + baseName) : (target + "/" + baseName);
 newTracks.push_back({fullPath, stripExtension(baseName)});
 }
@@ -3215,7 +3215,7 @@ const uint32_t now=millis();
 if (usbMountAttempted && (uint32_t)(now-usbMountLastAttemptMs) < 1500UL) return false;
 usbMountAttempted=true;
 usbMountLastAttemptMs=now;
-if (!USBMSCFS.begin(USB_MOUNT_PATH, 3, false)) {
+if (!USBMSCFS.begin(USB_MOUNT_PATH, 10, false)) {
 usbMounted=false;
 Serial.println("[USB] USBMSCFS.begin() failed");
 return false;
@@ -9155,7 +9155,7 @@ loadAllFavorites();
   if (USBHostMSC.mounted() && !usbMounted) {
     usbMountAttempted = true;
     usbMountLastAttemptMs = millis();
-    if (USBMSCFS.begin(USB_MOUNT_PATH, 3, false)) {
+    if (USBMSCFS.begin(USB_MOUNT_PATH, 10, false)) {
       usbMounted = true;
       Serial.println("[USB] Флешка смонтирована для загрузочного звука XP");
     } else {
