@@ -275,22 +275,24 @@ namespace WA23 {
     gfx.drawString(fmtTime(st.elapsedSec), 97, 29);
     gfx.setFont(nullptr);
 
+    constexpr int spectrumSegments = 8;
+    constexpr int spectrumSegH = 4;
     const int baseY = 75;
     for (int i = 0; i < 8; i++) {
       int bx = 8 + i * 12;
       int level = ((int)st.spectrum[i * 2] + (int)st.spectrum[i * 2 + 1]) / 2;
       int peak = ((int)st.spectrumPeaks[i * 2] + (int)st.spectrumPeaks[i * 2 + 1]) / 2;
-      int h = map(constrain(level, 0, 100), 0, 100, 0, 34);
+      int activeSegs = map(constrain(level, 0, 100), 0, 100, 0, spectrumSegments);
 
-      for (int seg = 0; seg < h; seg += 2) {
-        float ratio = (float)seg / 34.0f;
+      for (int seg = 0; seg < activeSegs; ++seg) {
+        float ratio = (float)seg / (float)(spectrumSegments - 1);
         uint16_t col = (ratio < 0.6f) ? LCD_GRN : (ratio < 0.85f ? TFT_YELLOW : TFT_RED);
-        gfx.fillRect(bx, baseY - seg - 1, 10, 1, col);
+        gfx.fillRect(bx, baseY - (seg + 1) * spectrumSegH, 10, spectrumSegH, col);
       }
 
-      int pk = map(constrain(peak, 0, 100), 0, 100, 0, 34);
-      if (pk > 1) {
-        gfx.fillRect(bx, baseY - pk - 2, 10, 1, TFT_WHITE);
+      int peakSeg = map(constrain(peak, 0, 100), 0, 100, 0, spectrumSegments - 1);
+      if (peak > 1) {
+        gfx.fillRect(bx, baseY - (peakSeg + 1) * spectrumSegH, 10, 2, TFT_WHITE);
       }
     }
   }
