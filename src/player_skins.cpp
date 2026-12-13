@@ -4,106 +4,208 @@
 #include "../player_skins.h"
 
 // ============================================================================
-// 1. СКИН 0: КЛАССИЧЕСКИЙ СТАНДАРТНЫЙ ВИД (ID: 0)
+// 1. СКИН 0: «СТУДИЙНЫЙ КОНТРОЛЛЕР» (ID: 0)
 // ============================================================================
-void renderSkin0_Classic(LovyanGFX &gfx, const PlayerState &st) {
-  const uint16_t BG = 0x0883U, PANEL = 0x10C5U, BORDER = 0x2189U, PRIMARY = 0x3DFEU, GREEN = 0x262BU;
-  gfx.fillScreen(BG);
+static void drawAnalogVUMeter0(LovyanGFX &gfx, int x, int y, int w, int h, int level) {
+  const uint16_t BEZEL_OUT = 0x528AU;
+  const uint16_t BEZEL_IN  = 0x2945U;
+  const uint16_t DIAL_BG   = 0xEF36U;
+  const uint16_t DIAL_SHD  = 0xCE31U;
+  const uint16_t INK       = 0x18C3U;
+  const uint16_t RED_ZONE  = 0xC186U;
 
-  // Верхний статус-бар
-  gfx.fillRect(0, 0, 320, 22, PANEL);
-  gfx.drawFastHLine(0, 22, 320, BORDER);
-  gfx.setTextSize(1);
-  gfx.setTextDatum(lgfx::middle_left);
-  gfx.setTextColor(0x94B2U, PANEL);
-  gfx.drawString("WiFi:" + String(st.wifiRssi) + "  " + st.codecInfo, 8, 11);
+  gfx.drawRect(x, y, w, h, BEZEL_OUT);
+  gfx.drawRect(x + 1, y + 1, w - 2, h - 2, BEZEL_IN);
+  gfx.fillRect(x + 2, y + 2, w - 4, h - 4, DIAL_BG);
+  gfx.drawRect(x + 2, y + 2, w - 4, h - 4, DIAL_SHD);
 
-  gfx.setTextDatum(lgfx::middle_right);
-  gfx.setTextColor(PRIMARY, PANEL);
-  String rightInfo = (st.weatherValid ? (fmtTemp(st.tempC) + "  ") : "") + st.timeStr;
-  gfx.drawString(rightInfo, 312, 11);
+  int cx = x + w / 2;
+  int cy = y + h + 14;
+  int r = h - 4;
 
-  if (st.isPlaylistMode) {
-    gfx.setTextDatum(lgfx::top_left);
-    gfx.setTextColor(PRIMARY, BG);
-    gfx.drawString("PLAYLIST [" + String(st.selectedIndex + 1) + "/" + String(st.playlistCount) + "]", 10, 28);
+  gfx.fillArc(cx, cy, r - 10, r - 8, 228, 282, INK);
+  gfx.fillArc(cx, cy, r - 10, r - 8, 282, 312, RED_ZONE);
 
-    const int visibleRows = 7;
-    int startIdx = (st.selectedIndex / visibleRows) * visibleRows;
-    for (int i = 0; i < visibleRows; i++) {
-      int idx = startIdx + i;
-      if (idx >= st.playlistCount || st.playlistItems == nullptr) break;
-      int ry = 44 + i * 26;
-      bool sel = (idx == st.selectedIndex);
-      bool playing = (idx == st.playingIndex);
-
-      if (sel) {
-        gfx.fillRect(8, ry, 298, 23, 0x1947U);
-        gfx.drawRect(8, ry, 298, 23, PRIMARY);
-      }
-
-      gfx.setTextDatum(lgfx::middle_left);
-      gfx.setTextColor(playing ? GREEN : (sel ? PRIMARY : 0x632CU));
-      gfx.drawString(playing ? ">" : String(idx + 1) + ".", 14, ry + 11);
-
-      gfx.setTextColor(sel ? TFT_WHITE : 0xC618U);
-      gfx.drawString(st.playlistItems[idx].substring(0, 34), 34, ry + 11);
-
-      if (st.playlistDurations != nullptr && st.playlistDurations[idx] > 0) {
-        gfx.setTextDatum(lgfx::middle_right);
-        gfx.setTextColor(sel ? PRIMARY : 0x632CU);
-        gfx.drawString(fmtTime(st.playlistDurations[idx]), 300, ry + 11);
-      }
-    }
-    drawScrollbar(gfx, 312, 44, 180, st.playlistCount, visibleRows, st.selectedIndex, PANEL, PRIMARY);
-    return;
+  const int ticks[] = {-40, -28, -16, -5, 5, 16, 28, 38};
+  for (int i = 0; i < 8; i++) {
+    float rad = ticks[i] * DEG_TO_RAD;
+    uint16_t c = (ticks[i] > 10) ? RED_ZONE : INK;
+    int x1 = cx + sinf(rad) * (r - 12);
+    int y1 = cy - cosf(rad) * (r - 12);
+    int x2 = cx + sinf(rad) * (r - 6);
+    int y2 = cy - cosf(rad) * (r - 6);
+    gfx.drawLine(x1, y1, x2, y2, c);
   }
-
-  // Карточка трека
-  gfx.fillRoundRect(10, 30, 300, 66, 6, PANEL);
-  gfx.drawRoundRect(10, 30, 300, 66, 6, BORDER);
-  gfx.setTextDatum(lgfx::top_left);
-  gfx.setTextColor(PRIMARY, PANEL);
-  gfx.drawString("TRACK " + String(st.trackIndex) + " / " + String(st.totalTracks), 20, 38);
-
-  gfx.setTextSize(2);
-  gfx.setTextColor(TFT_WHITE, PANEL);
-  gfx.drawString(st.title.substring(0, 22), 20, 52);
-
-  gfx.setTextSize(1);
-  gfx.setTextColor(0x94B2U, PANEL);
-  gfx.drawString((st.artist + " - " + st.album).substring(0, 44), 20, 76);
-
-  // 16-полосный спектр по центру
-  gfx.fillRoundRect(10, 104, 300, 66, 6, PANEL);
-  gfx.drawRoundRect(10, 104, 300, 66, 6, BORDER);
-  for (int i = 0; i < 16; i++) {
-    int bx = 18 + i * 18;
-    int h = map(constrain((int)st.spectrum[i], 0, 100), 0, 100, 3, 50);
-    uint16_t col = (h > 40) ? 0xFD20U : PRIMARY;
-    gfx.fillRect(bx, 162 - h, 12, h, col);
-    int pk = map(constrain((int)st.spectrumPeaks[i], 0, 100), 0, 100, 3, 50);
-    gfx.fillRect(bx, 160 - pk, 12, 2, TFT_WHITE);
-  }
-
-  // Прогресс-бар и нижняя строка статуса
-  gfx.fillRect(10, 180, 300, 6, 0x1947U);
-  if (st.durationSec > 0) {
-    int pw = map(constrain(st.elapsedSec, 0, st.durationSec), 0, st.durationSec, 0, 300);
-    gfx.fillRect(10, 180, pw, 6, GREEN);
-  }
-
-  gfx.setTextDatum(lgfx::middle_left);
-  gfx.setTextColor(TFT_WHITE, BG);
-  gfx.drawString(fmtTime(st.elapsedSec) + " / " + fmtTime(st.durationSec), 10, 202);
 
   gfx.setTextDatum(lgfx::middle_center);
-  gfx.setTextColor(st.isPlaying ? GREEN : 0xFD20U, BG);
-  gfx.drawString(st.isPlaying ? "PLAYING" : "PAUSED", 160, 202);
+  gfx.setTextColor(INK, DIAL_BG);
+  gfx.setTextSize(1);
+  gfx.drawString("VU", cx, y + h / 2 + 4);
 
-  gfx.setTextDatum(lgfx::middle_right);
-  gfx.setTextColor(PRIMARY, BG);
-  gfx.drawString("VOL " + String(st.volume) + "%", 310, 202);
+  float needleAngle = map(constrain(level, 0, 100), 0, 100, -42, 42) * DEG_TO_RAD;
+  float nx = cx + sinf(needleAngle) * (r - 4);
+  float ny = cy - cosf(needleAngle) * (r - 4);
+  gfx.drawWideLine(cx, cy - 12, nx, ny, 1.4f, RED_ZONE);
+
+  gfx.fillRect(x + 2, y + h - 4, w - 4, 3, BEZEL_IN);
+}
+
+void renderSkin0_Studio(LovyanGFX &gfx, const PlayerState &st) {
+  const uint16_t BG = 0x0841U;
+  const uint16_t GRID = 0x2124U;
+  const uint16_t MUTED = 0x8410U;
+  const uint16_t ACCENT = 0xD9E4U;
+  const uint16_t LED_GRN = 0x3E86U;
+  const uint16_t LED_YEL = 0xFD60U;
+  const uint16_t LED_RED = 0xE124U;
+
+  gfx.fillScreen(BG);
+
+  for (int b = 0; b < 4; b++) {
+    int bh = 3 + b * 2;
+    int rssiBars = constrain((st.wifiRssi + 100) / 12, 0, 4);
+    gfx.fillRect(10 + b * 4, 15 - bh, 2, bh, (b < rssiBars) ? TFT_WHITE : GRID);
+  }
+
+  gfx.setTextDatum(lgfx::top_right);
+  gfx.setTextColor(TFT_WHITE, BG);
+  gfx.setTextSize(1);
+  String weather = st.weatherValid ? (fmtTemp(st.tempC) + "  ") : "";
+  gfx.drawString(weather + st.timeStr + "  VOL " + String(st.volume) + "%", 310, 7);
+  gfx.drawFastHLine(8, 22, 304, GRID);
+
+  drawAlbumCover(gfx, st, 10, 30, 96, GRID, 0x10A2U, ACCENT);
+  gfx.drawRect(10, 30, 96, 96, GRID);
+
+  gfx.setTextDatum(lgfx::top_left);
+  gfx.setTextSize(1);
+  gfx.setTextColor(0x6B4DU, BG);
+  gfx.drawString("TRACK DETAILS", 10, 134);
+
+  gfx.setTextColor(MUTED, BG);
+  String codecLine = st.codecInfo.length() > 0 ? st.codecInfo : "FLAC 16-bit";
+  gfx.drawString("Codec: " + codecLine.substring(0, 11), 10, 146);
+  gfx.drawString("Ch: Stereo 2.0", 10, 156);
+  gfx.drawString("Trk: " + String(st.trackIndex) + "/" + String(st.totalTracks), 10, 166);
+
+  gfx.drawFastVLine(114, 30, 146, GRID);
+
+  gfx.setTextDatum(lgfx::top_left);
+  gfx.setTextColor(ACCENT, BG);
+  gfx.setTextSize(1);
+  gfx.drawString(st.artist.substring(0, 30), 122, 30);
+
+  gfx.setTextColor(TFT_WHITE, BG);
+  gfx.setTextSize(2);
+  gfx.drawString(st.title.substring(0, 15), 122, 43);
+
+  gfx.setTextSize(1);
+  gfx.setTextColor(MUTED, BG);
+  gfx.drawString(st.album.substring(0, 30), 122, 63);
+
+  gfx.fillRect(122, 78, 188, 3, GRID);
+  if (st.durationSec > 0) {
+    int pw = map(st.elapsedSec, 0, st.durationSec, 0, 188);
+    gfx.fillRect(122, 78, pw, 3, ACCENT);
+  }
+
+  gfx.setTextColor(MUTED, BG);
+  gfx.drawString(fmtTime(st.elapsedSec), 122, 86);
+  gfx.setTextDatum(lgfx::top_right);
+  gfx.drawString("/ " + fmtTime(st.durationSec), 310, 86);
+
+  drawAnalogVUMeter0(gfx, 122, 102, 90, 72, st.vuLeft);
+  drawAnalogVUMeter0(gfx, 220, 102, 90, 72, st.vuRight);
+
+  gfx.drawFastHLine(8, 181, 304, GRID);
+
+  const int totalSegs = 48;
+  int activeL = map(constrain(st.vuLeft, 0, 100), 0, 100, 0, totalSegs);
+  int activeR = map(constrain(st.vuRight, 0, 100), 0, 100, 0, totalSegs);
+
+  gfx.setTextDatum(lgfx::middle_left);
+  gfx.setTextColor(MUTED, BG);
+  gfx.drawString("L", 10, 195);
+  gfx.drawString("R", 10, 224);
+
+  for (int s = 0; s < totalSegs; s++) {
+    int sx = 22 + s * 6;
+    uint16_t onCol, offCol;
+    if (s < 26) {
+      onCol = LED_GRN; offCol = 0x0981U;
+    } else if (s < 36) {
+      onCol = LED_YEL; offCol = 0x2900U;
+    } else {
+      onCol = LED_RED; offCol = 0x2840U;
+    }
+    gfx.fillRoundRect(sx, 190, 4, 10, 1, (s < activeL) ? onCol : offCol);
+    gfx.fillRoundRect(sx, 219, 4, 10, 1, (s < activeR) ? onCol : offCol);
+  }
+
+  gfx.setTextDatum(lgfx::middle_center);
+  gfx.setTextColor(0x6B4DU, BG);
+  gfx.drawString("-40", 26, 209);
+  gfx.drawString("-20", 124, 209);
+  gfx.drawString("-10", 188, 209);
+  gfx.drawString("-5", 236, 209);
+  gfx.drawString("0", 276, 209);
+  gfx.drawString("+3 dB", 300, 209);
+}
+
+void renderSkin0_Playlist(LovyanGFX &gfx, const PlayerState &st) {
+  const uint16_t BG = 0x0841U;
+  const uint16_t ROW_BG = 0x18C3U;
+  const uint16_t GRID = 0x2124U;
+  const uint16_t MUTED = 0x8410U;
+  const uint16_t ACCENT = 0xD9E4U;
+
+  gfx.fillScreen(BG);
+
+  gfx.setTextDatum(lgfx::top_left);
+  gfx.setTextColor(ACCENT, BG);
+  gfx.setTextSize(1);
+  char hdr[28];
+  snprintf(hdr, sizeof(hdr), "TRACK INDEX  [%02d/%02d]", st.selectedIndex + 1, st.playlistCount);
+  gfx.drawString(hdr, 10, 7);
+
+  gfx.setTextDatum(lgfx::top_right);
+  gfx.setTextColor(TFT_WHITE, BG);
+  gfx.drawString(fmtTemp(st.tempC) + "  " + st.timeStr, 310, 7);
+  gfx.drawFastHLine(8, 22, 304, GRID);
+
+  const int visibleRows = 6;
+  int startIdx = (st.selectedIndex / visibleRows) * visibleRows;
+  for (int i = 0; i < visibleRows; i++) {
+    int idx = startIdx + i;
+    if (idx >= st.playlistCount) break;
+    int y = 24 + i * 35;
+    bool sel = (idx == st.selectedIndex);
+    bool playing = (idx == st.playingIndex);
+
+    if (sel) {
+      gfx.fillRect(8, y, 300, 33, ROW_BG);
+      gfx.fillRect(8, y, 3, 33, ACCENT);
+    }
+
+    char numBuf[8];
+    snprintf(numBuf, sizeof(numBuf), "%02d", idx + 1);
+    gfx.setTextDatum(lgfx::top_left);
+    gfx.setTextColor(playing ? ACCENT : (sel ? TFT_WHITE : MUTED));
+    gfx.drawString(numBuf, 16, y + 12);
+    gfx.drawFastVLine(36, y + 6, 21, GRID);
+
+    gfx.setTextColor(sel ? TFT_WHITE : (playing ? 0xEF36U : 0xCE79U));
+    gfx.drawString(st.playlistItems[idx].substring(0, 34), 44, y + 12);
+
+    if (st.playlistDurations != nullptr) {
+      gfx.setTextDatum(lgfx::top_right);
+      gfx.setTextColor(sel ? ACCENT : MUTED);
+      gfx.drawString(fmtTime(st.playlistDurations[idx]), 302, y + 12);
+    }
+    gfx.drawFastHLine(8, y + 34, 300, GRID);
+  }
+
+  drawScrollbar(gfx, 313, 24, 210, st.playlistCount, visibleRows, st.selectedIndex, GRID, ACCENT);
 }
 
 // ============================================================================
@@ -593,7 +695,8 @@ void renderPlayerSkin(LovyanGFX &gfx, const PlayerState &st) {
       break;
     case 0:
     default:
-      renderSkin0_Classic(gfx, st);
+      if (st.isPlaylistMode) renderSkin0_Playlist(gfx, st);
+      else renderSkin0_Studio(gfx, st);
       break;
   }
 }
