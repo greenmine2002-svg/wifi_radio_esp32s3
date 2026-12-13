@@ -132,8 +132,15 @@ static void drawScreensaverCoverArt(float phase, float levelL, float levelR, con
     canvas.fillRoundRect(boxX, boxY, boxW, boxH, 5, 0x0821);
     canvas.drawRoundRect(boxX, boxY, boxW, boxH, 5, 0x2967);
 
-    const int activeSegs = (int)(level * kSegs + 0.5f);
-    const int peakSeg = (int)(peak * kSegs + 0.5f);
+    constexpr float vuGate = 0.08f;
+    const float effectiveLevel = (level <= vuGate) ? 0.0f
+      : constrain((level - vuGate) / (1.0f - vuGate), 0.0f, 1.0f);
+    const float effectivePeak = (peak <= vuGate) ? 0.0f
+      : constrain((peak - vuGate) / (1.0f - vuGate), 0.0f, 1.0f);
+    const int activeSegs = (effectiveLevel <= 0.001f) ? 0
+      : constrain((int)ceilf(effectiveLevel * kSegs), 1, kSegs);
+    const int peakSeg = (effectivePeak <= 0.001f) ? 0
+      : constrain((int)ceilf(effectivePeak * kSegs), 1, kSegs);
     const int segX = boxX + (boxW - segW) / 2;
 
     for (int s = 0; s < kSegs; ++s) {
