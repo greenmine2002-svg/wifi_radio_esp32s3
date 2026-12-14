@@ -378,6 +378,7 @@ void saveScreenDimSettings();
 void loadStartupSettings();
 void saveStartupSettings();
 void loadLastPlaybackState();
+static void saveLastPlaybackCommon(AppMode mode);
 void saveLastRadioPlayback();
 void saveLastLocalPlayback();
 void saveLastYandexPlayback(const String& trackId, int sourceIdx, bool shuffle);
