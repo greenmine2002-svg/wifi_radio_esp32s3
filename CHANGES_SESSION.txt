@@ -106,3 +106,56 @@
 - Собрано и залито: ST7789 (esp32s3). ILI9341 НЕ пересобирали.
 
 ============================================================
+СЕССИЯ (16.12.2026, ночь) — ИСТОЧНИК «КНИГА В УХЕ» (аудиокниги knigavuhe.org)
+============================================================
+
+Добавлен 6-й источник аудиокниг «Книга в ухе» (knigavuhe.org). Интеграция
+поэтапно, без ArduinoJson (ручные парсеры, как yandex/mailru).
+
+1. ИНФРАСТРУКТУРА (MODE_BOOK):
+- AppMode: MODE_BOOK = 5; UIState: STATE_BOOK, STATE_BOOK_MENU,
+  STATE_BOOK_CHAPTERS, STATE_BOOK_ACTION.
+- Массивы sourceEnabled/sourceSkinId/sourceScreensaverMode расширены [5]->[6].
+- config.h: SOURCE_BOOK_DEFAULT, BOOK_MAX_RESULTS/CHAPTERS, BOOK_HTML_BUF_PSRAM.
+- Меню источников: переделано с сетки плиток на ВЕРТИКАЛЬНЫЙ СПИСОК
+  (крупная иконка 26x26 + название справа, сглаженный шрифт 16px).
+- Пункт «Настройки» перенесён с индекса 5 на 6; иконка книги (case 5).
+- switchMode(MODE_BOOK) -> enterBookMode(); API /api/mode: book.
+- NVS: ключи book/skinBook/ssBook в load/saveSourceSettings.
+
+2. КЛИЕНТ KnigaVUhSource (knigavuhe_source.h / src/knigavuhe_source.cpp):
+- Жанры (14), поиск, списки книг (/popular/, /new/, /genre/...).
+- Ручной парсер HTML (классы bookitem/bookitem_name/bookitem_author) —
+  название книги + автор; без мусорных цифр (рейтинг/комментарии).
+- Ручной парсер JSON-плейлиста глав (jsonUnescape: \/ -> /, \uXXXX -> UTF-8).
+- «Книжная полка» /bookshelf.txt (TAB-формат) + прогресс по главам.
+- Дисковый кэш списка глав /bookcache.txt (повторное открытие без сети).
+- fetchHtml: TLS + буфер 350КБ в PSRAM, освобождение до запуска аудио.
+
+3. СКИН (book_skin.h):
+- Книжный скин: кожаный переплёт, кремовая страница, шёлковая закладка,
+  прогресс-бар главы. Шрифты через setSkinFont (VLW, кириллица).
+- renderBookList — универсальный список (разделы/жанры/книги/полка).
+
+4. ВОСПРОИЗВЕДЕНИЕ:
+- bookPlayCurrentChapter() — connecttohost по URL главы (MP3).
+- Автопереход глав по evt_eof (bookEofPending -> nextChapter).
+- Точное возобновление позиции: setAudioFilePosition после старта потока;
+  периодическое сохранение прогресса (20 сек) + при паузе.
+
+5. ЭКРАННОЕ МЕНЮ (энкодер/кнопки):
+- Плеер -> короткий Ввод = меню разделов (Полка/Жанры); навигация энкодером;
+  долгий Ввод = назад; долгий на плеере = меню источников.
+
+6. ВЕБ:
+- Вкладка «Книги»: поиск, вставка ссылки, выбор жанра, список, полка.
+- API /api/book/*: search, genres, list, open, play, cmd, shelf.
+- /api/state: bookTitle, bookChapter, bookChapterCount.
+- /api/settings: srcBook, skinBook, ssBook.
+
+Замечания:
+- Парсер завязан на текущую разметку knigavuhe.org (bookitem и т.п.).
+- Возобновление позиции требует HTTP Range на сервере CDN.
+- Точная позиция внутри главы сохраняется раз в 20 сек (не каждую секунду).
+
+============================================================

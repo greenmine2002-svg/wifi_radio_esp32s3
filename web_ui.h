@@ -881,6 +881,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <button id="tabMailru" onclick="openTab('mailru')"><span class="tab-dot"></span>Облако</button>
       <button id="tabMp3" onclick="openTab('mp3')"><span class="tab-dot"></span>MP3 (SD)</button>
       <button id="tabUsb" onclick="openTab('usb')"><span class="tab-dot"></span>USB</button>
+      <button id="tabBook" onclick="openTab('book')"><span class="tab-dot"></span>Книги</button>
       <button id="tabSettings" onclick="setSettingsView()">Настройки</button>
     </div>
   </div>
@@ -1254,6 +1255,32 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <input type="text" id="newUrlBottom" placeholder="URL потока (http://...)">
       <button onclick="addStation('Bottom')">Добавить в список</button>
     </div>
+  </div>
+
+  <!-- КНИГА В УХЕ: ПОИСК + СПИСОК + ДОБАВЛЕНИЕ ССЫЛКИ -->
+  <div class="card" id="bookCard" style="display:none;">
+    <h2 style="color:#e6c07b">Книга в ухе</h2>
+
+    <div class="row" style="margin-bottom:8px;">
+      <input type="text" id="bookSearchInput" placeholder="Поиск книги или автора...">
+      <button class="ok" onclick="bookSearch()">Поиск</button>
+    </div>
+
+    <div class="row" style="margin-bottom:8px;">
+      <input type="text" id="bookUrlInput" placeholder="Ссылка на книгу (https://knigavuhe.org/book/...)">
+      <button class="ok" onclick="bookOpenUrl()">Открыть</button>
+    </div>
+
+    <div class="row" style="margin-bottom:8px;">
+      <select id="bookGenreSelect" onchange="bookLoadGenre()"></select>
+      <button class="sec-btn" onclick="bookLoadGenre()">Жанр</button>
+    </div>
+
+    <div id="bookStatusMsg" class="card-desc" style="margin-bottom:8px;">Поиск и добавление аудиокниг с knigavuhe.org</div>
+
+    <div id="bookList" class="scroll-list"></div>
+
+    <div id="bookChapters" class="scroll-list" style="margin-top:8px;"></div>
   </div>
 </div>
 
@@ -1651,6 +1678,7 @@ async function fetchState() {
     const vMailru = (viewMode === 'mailru');
     const vMp3    = (viewMode === 'mp3');
     const vUsb    = (viewMode === 'usb');
+    const vBook   = (viewMode === 'book');
     const vLocal  = vMp3 || vUsb;
     localIsUsb = vUsb;
 
@@ -1659,7 +1687,8 @@ async function fetchState() {
       ['tabYandex', 'yandex', 'active-ym'],
       ['tabMailru', 'mailru', 'active-mr'],
       ['tabMp3', 'mp3', 'active-wa'],
-      ['tabUsb', 'usb', 'active-wa']
+      ['tabUsb', 'usb', 'active-wa'],
+      ['tabBook', 'book', 'active']
     ];
     tabMap.forEach(([id, modeKey, activeCls]) => {
       const btn = $(id);
@@ -1779,6 +1808,7 @@ async function fetchState() {
     $('ymQueueCard').style.display        = (!settingsView && vYandex) ? 'block' : 'none';
     $('mrListCard').style.display         = (!settingsView && vMailru) ? 'block' : 'none';
     $('mp3ListCard').style.display        = (!settingsView && vLocal)  ? 'block' : 'none';
+    $('bookCard').style.display           = (!settingsView && vBook)   ? 'block' : 'none';
 
     $('btnActivateRadio').style.display = (data.standby || activeMode !== 'radio')  ? 'inline-block' : 'none';
     $('btnActivateYm').style.display    = (data.standby || activeMode !== 'yandex') ? 'inline-block' : 'none';
@@ -2245,6 +2275,75 @@ async function addWifiNet(doConn) {
 }
 async function delWifiNet(idx) { await fetch('/api/wifi/del?id=' + idx, { method: 'POST' }); loadWifiList(); }
 
+/* Книга в ухе */
+let bookGenresLoaded = false;
+async function bookLoadGenres() {
+  try {
+    const r = await fetch('/api/book/genres');
+    const d = await r.json();
+    const sel = $('bookGenreSelect');
+    sel.innerHTML = (d.genres || []).map(g => `<option value="${escapeHtml(g.slug)}">${escapeHtml(g.name)}</option>`).join('');
+    bookGenresLoaded = true;
+  } catch (e) {}
+}
+async function bookSearch() {
+  const q = $('bookSearchInput').value.trim();
+  if (!q) return alert('Введите запрос');
+  $('bookStatusMsg').textContent = 'Поиск...';
+  try {
+    const r = await fetch('/api/book/search?q=' + encodeURIComponent(q));
+    const d = await r.json();
+    renderBookResults(d.results || []);
+    $('bookStatusMsg').textContent = 'Найдено: ' + (d.results || []).length;
+  } catch (e) { $('bookStatusMsg').textContent = 'Ошибка поиска'; }
+}
+async function bookLoadGenre() {
+  const slug = $('bookGenreSelect').value;
+  $('bookStatusMsg').textContent = 'Загрузка книг...';
+  try {
+    const r = await fetch('/api/book/list?slug=' + encodeURIComponent(slug));
+    const d = await r.json();
+    renderBookResults(d.results || []);
+    $('bookStatusMsg').textContent = 'Книг: ' + (d.results || []).length;
+  } catch (e) { $('bookStatusMsg').textContent = 'Ошибка загрузки'; }
+}
+function renderBookResults(results) {
+  $('bookList').innerHTML = results.map(b => `
+    <div class="station-item">
+      <div class="st-info"><div class="st-name">${escapeHtml(b.title)}</div></div>
+      <div class="st-actions"><button class="ok" onclick="bookOpenUrl('${escapeHtml(b.url)}')">Открыть</button></div>
+    </div>`).join('');
+}
+async function bookOpenUrl(url) {
+  const u = url || $('bookUrlInput').value.trim();
+  if (!u) return alert('Введите ссылку на книгу');
+  $('bookStatusMsg').textContent = 'Загрузка глав...';
+  try {
+    await fetch('/api/mode?m=book', { method: 'POST' });
+    const r = await fetch('/api/book/open?url=' + encodeURIComponent(u), { method: 'POST' });
+    const d = await r.json();
+    $('bookStatusMsg').textContent = 'Книга: ' + (d.title || '') + ' · глав: ' + (d.chapters || 0);
+    await loadBookChapters();
+  } catch (e) { $('bookStatusMsg').textContent = 'Ошибка открытия книги'; }
+}
+async function loadBookChapters() {
+  try {
+    const r = await fetch('/api/book/shelf');
+    const d = await r.json();
+    // Показываем полку (текущую книгу) — список глав доступен через state
+    renderBookShelf(d.books || []);
+  } catch (e) {}
+}
+function renderBookShelf(books) {
+  if (!books.length) { $('bookChapters').innerHTML = ''; return; }
+  $('bookChapters').innerHTML = `<div class="sec-sep">Книжная полка</div>` + books.map(b => `
+    <div class="station-item">
+      <div class="st-info"><div class="st-name">${escapeHtml(b.title)}</div><div class="st-url">${b.ch}/${b.total}</div></div>
+      <div class="st-actions"><button class="ok" onclick="bookOpenUrl('${escapeHtml(b.url)}')">▶</button></div>
+    </div>`).join('');
+}
+
+bookLoadGenres();
 fetchState();
 </script>
 </body>

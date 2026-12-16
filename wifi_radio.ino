@@ -32,6 +32,8 @@
 #include "web_ui.h"
 #include "yandex_music.h"
 #include "mailru_cloud.h"
+#include "knigavuhe_source.h"
+#include "book_skin.h"
 #include "default_stations.h"
 #include "boot_xp.h"
 #include "player_skins.h"
@@ -75,7 +77,8 @@ MODE_RADIO  = 0,
 MODE_YANDEX = 1,
 MODE_MAILRU = 2,
 MODE_MP3    = 3,
-MODE_USB    = 4
+MODE_USB    = 4,
+MODE_BOOK   = 5
 };
 constexpr uint8_t SOURCE_SKIN_CURRENT = 255;
 enum UIState {
@@ -92,6 +95,10 @@ STATE_MAILRU_ACTION,
 STATE_MP3,
 STATE_MP3_MENU,
 STATE_MP3_ACTION,
+STATE_BOOK,
+STATE_BOOK_MENU,
+STATE_BOOK_CHAPTERS,
+STATE_BOOK_ACTION,
 STATE_SOURCE_MENU,
 STATE_SETTINGS,
 STATE_AUTO_OFF,
@@ -348,6 +355,10 @@ void deleteStationAt(int idx, bool keepMenuOpen);
 
 void enterYandexMode();
 void enterMailruMode();
+void enterBookMode();
+void bookPlayCurrentChapter(uint32_t resumeBytePos = 0);
+bool bookOpenByUrl(const String& url);
+void drawBookListScreen();
 void playMp3Track(int index);
 void playNextMp3Track();
 void playPrevMp3Track();
@@ -622,6 +633,7 @@ WebServer server(80);
 DNSServer dnsServer;
 YandexMusicClient ym;
 MailruCloudClient mr;
+KnigaVUhSource bookSource;
 // --- Универсальный обработчик кнопок ---
 enum BtnEvent {
 BTN_NONE,
@@ -930,14 +942,14 @@ bool usbShuffle = false;
 String usbCurTrackFolder = "";
 uint32_t usbBrowseVer = 0;
 Preferences prefs;
-bool sourceEnabled[5] = {SOURCE_RADIO_DEFAULT, SOURCE_YANDEX_DEFAULT, SOURCE_MAILRU_DEFAULT, SOURCE_SD_DEFAULT, SOURCE_USB_DEFAULT};
-uint8_t sourceSkinId[5] = {0, 0, 0, 0, 0};
+bool sourceEnabled[6] = {SOURCE_RADIO_DEFAULT, SOURCE_YANDEX_DEFAULT, SOURCE_MAILRU_DEFAULT, SOURCE_SD_DEFAULT, SOURCE_USB_DEFAULT, SOURCE_BOOK_DEFAULT};
+uint8_t sourceSkinId[6] = {0, 0, 0, 0, 0, 0};
 // Буфер имён радиостанций для передачи в радио-скины (PlayerState).
 String radioSkinStationNames[64];
 int radioSkinStationCount = 0;
-uint8_t sourceScreensaverMode[5] = {
+uint8_t sourceScreensaverMode[6] = {
   SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART,
-  SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART
+  SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART
 };
 int sourceMenuCursor = 0;
 int settingsCursor = 0;
@@ -1059,6 +1071,21 @@ bool    audioPaused    = false;
 bool    mp3EofPending  = false;
 bool    ymEofPending   = false;
 bool    mrEofPending   = false;
+bool    bookEofPending = false;
+uint32_t bookResumePos = 0; // отложенная позиция возобновления (байты), 0 = нет
+// Книжный UI: под-экран и курсоры
+enum BookScreen {
+  BOOK_SCR_PLAYER = 0,
+  BOOK_SCR_ROOT,      // выбор: Полка / Жанры
+  BOOK_SCR_SHELF,     // книжная полка
+  BOOK_SCR_GENRES,    // список жанров
+  BOOK_SCR_GENRE_BOOKS // список книг жанра
+};
+BookScreen bookScreen = BOOK_SCR_PLAYER;
+int bookMenuCursor = 0;
+int bookGenreIdx = 0;
+std::vector<BookSearchItem> bookList; // текущий список книг
+String bookStatusText = "";
 // Файловый менеджер microSD (Winamp)
 String   sdBrowsePath     = "/";
 String   sdPlayPath       = "";
@@ -3791,6 +3818,14 @@ if (activeMode == MODE_RADIO) {
 } else if (activeMode == MODE_MP3 || activeMode == MODE_USB) {
   state.trackIndex = currentMp3 + 1;
   state.totalTracks = (int)mp3Tracks.size();
+} else if (activeMode == MODE_BOOK) {
+  state.trackIndex = bookSource.getCurrentIndex() + 1;
+  state.totalTracks = (int)bookSource.getChapterCount();
+  if (state.title.length() == 0) {
+    const BookChapter* ch = bookSource.getCurrentChapter();
+    if (ch) state.title = ch->title;
+  }
+  if (state.artist.length() == 0) state.artist = bookSource.getBookTitle();
 }
 
 // Обновление бегущей строки скинов плеера (ping-pong).
@@ -3812,9 +3847,67 @@ if (playerMarqueeRange > 0 && millis() >= playerMarqueePauseUntil) {
 playerMarqueeRange = 0;  // renderPlayerSkin пересчитает заново
 
 canvas.startWrite();
-renderPlayerSkin(canvas, state);
+if (activeMode == MODE_BOOK) {
+  BookSkinState bs;
+  bs.bookTitle = bookSource.getBookTitle();
+  const BookChapter* bch = bookSource.getCurrentChapter();
+  bs.chapterTitle = bch ? bch->title : "";
+  bs.currentChapter = bookSource.getCurrentIndex() + 1;
+  bs.totalChapters = (int)bookSource.getChapterCount();
+  bs.elapsedSec = (uint32_t)audio.getAudioCurrentTime();
+  bs.totalSec = bch ? bch->duration : 0;
+  bs.volume = (volume * 100 + 10) / 21;
+  bs.isPlaying = !audioPaused && audio.isRunning();
+  bs.wifiConnected = (WiFi.status() == WL_CONNECTED);
+  BookSkin::renderBookSkin(canvas, bs);
+} else {
+  renderPlayerSkin(canvas, state);
+}
 canvas.endWrite();
 drawToastOverlay();
+canvas.pushSprite(0, 0);
+}
+// --- Отрисовка книжных экранов-списков (меню разделов, жанры, книги, полка, оглавление) ---
+void drawBookListScreen() {
+canvas.startWrite();
+std::vector<String> items;
+String header, footer;
+
+if (bookScreen == BOOK_SCR_ROOT) {
+  header = "АУДИОКНИГИ: РАЗДЕЛЫ";
+  items.push_back("Книжная полка (" + String(bookSource.getBookshelf().size()) + ")");
+  items.push_back("Каталог по жанрам");
+  footer = "OK: открыть   УДЕРЖ.: к плееру";
+} else if (bookScreen == BOOK_SCR_SHELF) {
+  header = "КНИЖНАЯ ПОЛКА";
+  const auto& shelf = bookSource.getBookshelf();
+  for (const auto& b : shelf) {
+    items.push_back(b.title + "  [" + String(b.chapterIndex + 1) + "/" + String(b.totalChapters) + "]");
+  }
+  footer = "OK: продолжить   УДЕРЖ.: назад";
+} else if (bookScreen == BOOK_SCR_GENRES) {
+  header = "ВЫБОР ЖАНРА";
+  size_t count = 0;
+  const GenreItem* genres = KnigaVUhSource::getGenres(count);
+  for (size_t i = 0; i < count; ++i) items.push_back(String(genres[i].name));
+  footer = "OK: открыть   УДЕРЖ.: назад";
+} else if (bookScreen == BOOK_SCR_GENRE_BOOKS) {
+  size_t count = 0;
+  const GenreItem* genres = KnigaVUhSource::getGenres(count);
+  header = String(genres[bookGenreIdx].name);
+  for (const auto& b : bookList) {
+    String label = b.title;
+    if (b.author.length() > 0) label += " — " + b.author;
+    items.push_back(label);
+  }
+  footer = "OK: открыть книгу   УДЕРЖ.: назад";
+} else { // BOOK_SCR_PLAYER (не список) — рисуем плеер
+  canvas.endWrite();
+  return;
+}
+
+BookSkin::renderBookList(canvas, header, items, bookMenuCursor, footer);
+canvas.endWrite();
 canvas.pushSprite(0, 0);
 }
 // --- Единый колбэк событий ESP32-audioI2S (3.x API) ---
@@ -3863,6 +3956,8 @@ mp3EofPending = true;
 ymEofPending = true;
 } else if (activeMode == MODE_MAILRU && !mrBusy) {
 mrEofPending = true;
+} else if (activeMode == MODE_BOOK) {
+bookEofPending = true;
 }
 break;
 }
@@ -5583,6 +5678,78 @@ menuLastActivity = millis();
 }
 needFullRedraw = true;
 }
+void enterBookMode() {
+activeMode    = MODE_BOOK;
+uiState       = STATE_BOOK;
+audioPaused   = false;
+mp3EofPending = false;
+ymEofPending  = false;
+mrEofPending  = false;
+bookEofPending = false;
+isScreenDimmed = false;
+tft.setBrightness(ACTIVE_BRIGHT);
+audio.stopSong();
+cancelCoverArt();
+streamCodec       = "";
+streamBitrateKbps = 0;
+streamSampleRate  = 0;
+trackAlbum        = "";
+trackName         = "";
+trackArtist       = "";
+streamRawTitle    = "";
+vuTargetL = vuTargetR = vuPeakTargetL = vuPeakTargetR = 0.0f;
+vuSmoothL = vuSmoothR = vuPeakL = vuPeakR = 0.0f;
+bufPercent = 0;
+marqueeOffset = 0;
+
+if (!bookSource.hasChapters()) {
+  // Пытаемся восстановить последнюю начатую книгу с полки.
+  if (bookSource.getBookshelf().empty()) {
+    trackName = "";
+    trackArtist = "";
+    streamRawTitle = "";
+    streamStationName = "Книга в ухе";
+  }
+}
+needFullRedraw = true;
+}
+// Запуск текущей главы книги через аудиодвижок (прямой URL).
+void bookPlayCurrentChapter(uint32_t resumeBytePos) {
+const BookChapter* ch = bookSource.getCurrentChapter();
+if (!ch) return;
+audio.stopSong();
+audioPaused = false;
+bookEofPending = false;
+trackName = ch->title;
+trackArtist = bookSource.getBookTitle();
+streamRawTitle = bookSource.getBookTitle();
+streamStationName = "Книга в ухе";
+requestCoverArt("", "");
+Serial.printf("[Book] play ch#%d/%d: %s\n  url=%s\n",
+  bookSource.getCurrentIndex() + 1,
+  (int)bookSource.getChapterCount(),
+  ch->title.c_str(), ch->url.c_str());
+audio.connecttohost(ch->url.c_str(), "", "");
+bookResumePos = resumeBytePos; // применим setAudioFilePosition после старта потока
+needFullRedraw = true;
+}
+// Открыть книгу по URL (загружает список глав). Возвращает true при успехе.
+bool bookOpenByUrl(const String& url) {
+audio.stopSong();
+cancelCoverArt();
+audioPaused = false;
+trackName = "";
+trackArtist = "";
+streamRawTitle = "";
+delay(200); // дать аудиодекодеру освободить внутреннюю RAM перед TLS
+if (!bookSource.loadBook(url, true)) {
+  showToast("Ошибка загрузки книги", false);
+  needFullRedraw = true;
+  return false;
+}
+bookPlayCurrentChapter(bookSource.getSavedBytePos());
+return true;
+}
 void playMp3Track(int index) {
 activeMode    = activeLocalUsb ? MODE_USB : MODE_MP3;
 uiState       = STATE_MP3;
@@ -5803,6 +5970,8 @@ activeMode     = MODE_USB;
 activeLocalUsb = true;
 enterMp3Mode();
 if (!localMounted()) localModeStartPending = true;
+} else if (target == MODE_BOOK) {
+enterBookMode();
 } else {
 activeLocalUsb = false;
 playStation(currentStation);
@@ -6150,16 +6319,19 @@ json += "\"srcYandex\":" + String(sourceEnabled[1] ? "true" : "false") + ",";
 json += "\"srcMailru\":" + String(sourceEnabled[2] ? "true" : "false") + ",";
 json += "\"srcSd\":" + String(sourceEnabled[3] ? "true" : "false") + ",";
 json += "\"srcUsb\":" + String(sourceEnabled[4] ? "true" : "false") + ",";
+json += "\"srcBook\":" + String(sourceEnabled[5] ? "true" : "false") + ",";
 json += "\"skinRadio\":" + String(sourceSkinId[0]) + ",";
 json += "\"skinYandex\":" + String(sourceSkinId[1]) + ",";
 json += "\"skinMailru\":" + String(sourceSkinId[2]) + ",";
 json += "\"skinSd\":" + String(sourceSkinId[3]) + ",";
 json += "\"skinUsb\":" + String(sourceSkinId[4]) + ",";
+json += "\"skinBook\":" + String(sourceSkinId[5]) + ",";
 json += "\"ssRadio\":" + String(sourceScreensaverMode[0]) + ",";
 json += "\"ssYandex\":" + String(sourceScreensaverMode[1]) + ",";
 json += "\"ssMailru\":" + String(sourceScreensaverMode[2]) + ",";
 json += "\"ssSd\":" + String(sourceScreensaverMode[3]) + ",";
 json += "\"ssUsb\":" + String(sourceScreensaverMode[4]) + ",";
+json += "\"ssBook\":" + String(sourceScreensaverMode[5]) + ",";
 json += "\"screenDimEnabled\":" + String(screenDimEnabled ? "true" : "false") + ",";
 json += "\"screenDimSeconds\":" + String(screenDimSeconds) + ",";
 json += "\"screensaverEnabled\":" + String(screensaverEnabled ? "true" : "false") + ",";
@@ -6170,6 +6342,9 @@ json += "\"autoOffMinutes\":" + String(autoOffMinutes) + ",";
 json += "\"station\":\"" + jsonEscape(stName) + "\",";
 json += "\"title\":\"" + jsonEscape(streamRawTitle) + "\",";
 json += "\"meta\":\"" + jsonEscape(formatStreamInfoLine()) + "\",";
+json += "\"bookTitle\":\"" + jsonEscape(bookSource.getBookTitle()) + "\",";
+json += "\"bookChapter\":" + String(bookSource.getCurrentIndex() + 1) + ",";
+json += "\"bookChapterCount\":" + String(bookSource.getChapterCount()) + ",";
 json += "\"cover\":\"" + jsonEscape(currentCoverUrl) + "\",";
 json += "\"city\":\"" + jsonEscape(weatherCity) + "\",";
 json += "\"weatherOk\":" + String(weatherValid ? "true" : "false") + ",";
@@ -6247,6 +6422,7 @@ if (m == "yandex") switchMode(MODE_YANDEX);
 else if (m == "mailru") switchMode(MODE_MAILRU);
 else if (m == "mp3") switchMode(MODE_MP3);
 else if (m == "usb") switchMode(MODE_USB);
+else if (m == "book") switchMode(MODE_BOOK);
 else switchMode(MODE_RADIO);
 }
 server.send(200, "text/plain", "OK");
@@ -6515,6 +6691,97 @@ queueMailruCmd(MR_CMD_REFRESH_DIR, 0);
 }
 }
 server.send(200, "text/plain", "OK");
+});
+// --- API аудиокниг «Книга в ухе» ---
+server.on("/api/book/search", HTTP_GET, []() {
+String q = server.hasArg("q") ? server.arg("q") : "";
+if (q.length() == 0) { server.send(400, "text/plain", "Empty query"); return; }
+audio.stopSong(); cancelCoverArt(); delay(150); // освободить RAM перед TLS
+std::vector<BookSearchItem> results;
+String json = "{\"results\":[";
+if (bookSource.searchBooks(q, results, 15)) {
+  for (size_t i = 0; i < results.size(); ++i) {
+    if (i) json += ",";
+    String label = results[i].title;
+    if (results[i].author.length() > 0) label += " — " + results[i].author;
+    json += "{\"title\":\"" + jsonEscape(label) + "\",\"url\":\"" + jsonEscape(results[i].url) + "\"}";
+  }
+}
+json += "]}";
+server.send(200, "application/json", json);
+});
+server.on("/api/book/genres", HTTP_GET, []() {
+size_t count = 0;
+const GenreItem* genres = KnigaVUhSource::getGenres(count);
+String json = "{\"genres\":[";
+for (size_t i = 0; i < count; ++i) {
+  if (i) json += ",";
+  json += "{\"name\":\"" + String(genres[i].name) + "\",\"slug\":\"" + String(genres[i].slug) + "\"}";
+}
+json += "]}";
+server.send(200, "application/json", json);
+});
+server.on("/api/book/list", HTTP_GET, []() {
+String slug = server.hasArg("slug") ? server.arg("slug") : "__popular__";
+uint16_t page = server.hasArg("page") ? (uint16_t)server.arg("page").toInt() : 1;
+if (page < 1) page = 1;
+audio.stopSong(); cancelCoverArt(); delay(150); // освободить RAM перед TLS
+std::vector<BookSearchItem> results;
+String json = "{\"results\":[";
+if (bookSource.loadGenre(slug.c_str(), results, page, true, 20)) {
+  for (size_t i = 0; i < results.size(); ++i) {
+    if (i) json += ",";
+    String label = results[i].title;
+    if (results[i].author.length() > 0) label += " — " + results[i].author;
+    json += "{\"title\":\"" + jsonEscape(label) + "\",\"url\":\"" + jsonEscape(results[i].url) + "\"}";
+  }
+}
+json += "]}";
+server.send(200, "application/json", json);
+});
+server.on("/api/book/open", HTTP_POST, []() {
+if (!server.hasArg("url")) { server.send(400, "text/plain", "No url"); return; }
+String url = server.arg("url");
+activeMode = MODE_BOOK;
+if (bookOpenByUrl(url)) {
+  server.send(200, "application/json", "{\"ok\":true,\"chapters\":" + String(bookSource.getChapterCount()) + ",\"title\":\"" + jsonEscape(bookSource.getBookTitle()) + "\"}");
+} else {
+  server.send(500, "text/plain", "Failed to load book");
+}
+});
+server.on("/api/book/play", HTTP_POST, []() {
+if (!server.hasArg("idx")) { server.send(400, "text/plain", "No idx"); return; }
+int idx = server.arg("idx").toInt();
+if (bookSource.setChapter((size_t)idx)) {
+  bookPlayCurrentChapter(0);
+  server.send(200, "text/plain", "OK");
+} else {
+  server.send(400, "text/plain", "Bad idx");
+}
+});
+server.on("/api/book/cmd", HTTP_POST, []() {
+String c = server.hasArg("c") ? server.arg("c") : "";
+if (c == "next") {
+  if (bookSource.nextChapter()) bookPlayCurrentChapter(0);
+} else if (c == "prev") {
+  if (bookSource.prevChapter()) bookPlayCurrentChapter(0);
+} else if (c == "pause") {
+  audio.pauseResume();
+  audioPaused = !audioPaused;
+  if (audioPaused) bookSource.saveProgress(audio.getAudioFilePosition());
+}
+needFullRedraw = true;
+server.send(200, "text/plain", "OK");
+});
+server.on("/api/book/shelf", HTTP_GET, []() {
+const auto& shelf = bookSource.getBookshelf();
+String json = "{\"books\":[";
+for (size_t i = 0; i < shelf.size(); ++i) {
+  if (i) json += ",";
+  json += "{\"title\":\"" + jsonEscape(shelf[i].title) + "\",\"url\":\"" + jsonEscape(shelf[i].url) + "\",\"ch\":" + String(shelf[i].chapterIndex + 1) + ",\"total\":" + String(shelf[i].totalChapters) + "}";
+}
+json += "]}";
+server.send(200, "application/json", json);
 });
 // --- API Яндекс Музыки ---
 server.on("/api/ym/token", HTTP_POST, []() {
@@ -6859,18 +7126,18 @@ needFullRedraw = true;
 server.send(200, "text/plain", "OK");
 });
 server.on("/api/settings", HTTP_POST, []() {
-const char* keys[5] = {"srcRadio", "srcYandex", "srcMailru", "srcSd", "srcUsb"};
-for (int i = 0; i < 5; ++i) if (server.hasArg(keys[i])) sourceEnabled[i] = (server.arg(keys[i]) == "1");
-const char* skinKeys[5] = {"skinRadio", "skinYandex", "skinMailru", "skinSd", "skinUsb"};
-const char* screensaverKeys[5] = {"ssRadio", "ssYandex", "ssMailru", "ssSd", "ssUsb"};
-for (int i = 0; i < 5; ++i) {
+const char* keys[6] = {"srcRadio", "srcYandex", "srcMailru", "srcSd", "srcUsb", "srcBook"};
+for (int i = 0; i < 6; ++i) if (server.hasArg(keys[i])) sourceEnabled[i] = (server.arg(keys[i]) == "1");
+const char* skinKeys[6] = {"skinRadio", "skinYandex", "skinMailru", "skinSd", "skinUsb", "skinBook"};
+const char* screensaverKeys[6] = {"ssRadio", "ssYandex", "ssMailru", "ssSd", "ssUsb", "ssBook"};
+for (int i = 0; i < 6; ++i) {
   if (server.hasArg(screensaverKeys[i]) &&
       !isScreensaverModeSupported(server.arg(screensaverKeys[i]).toInt())) {
     server.send(400, "text/plain", "Invalid source screensaver");
     return;
   }
 }
-for (int i = 0; i < 5; ++i) {
+for (int i = 0; i < 6; ++i) {
   if (server.hasArg(skinKeys[i])) {
     const int skinId = server.arg(skinKeys[i]).toInt();
     if (!isSourceSkinAllowed(skinId, i)) {
@@ -6883,17 +7150,18 @@ for (int i = 0; i < 5; ++i) {
     sourceScreensaverMode[i] = (uint8_t)server.arg(screensaverKeys[i]).toInt();
   }
 }
-bool anySource = false; for (int i = 0; i < 5; ++i) anySource |= sourceEnabled[i];
+bool anySource = false; for (int i = 0; i < 6; ++i) anySource |= sourceEnabled[i];
 if (!anySource) sourceEnabled[(int)activeMode] = true;
 saveSourceSettings();
 if (!sourceEnabled[(int)activeMode]) switchMode((AppMode)nextEnabledSource((int)activeMode, 1));
 if (server.hasArg("dimScreensaver")) {
   const bool hasSourceScreensaver =
       server.hasArg("ssRadio") || server.hasArg("ssYandex") ||
-      server.hasArg("ssMailru") || server.hasArg("ssSd") || server.hasArg("ssUsb");
+      server.hasArg("ssMailru") || server.hasArg("ssSd") || server.hasArg("ssUsb") ||
+      server.hasArg("ssBook");
   const int mode = server.arg("dimScreensaver").toInt();
   if (!hasSourceScreensaver && isScreensaverModeSupported(mode)) {
-    for (int i = 0; i < 5; ++i) sourceScreensaverMode[i] = (uint8_t)mode;
+    for (int i = 0; i < 6; ++i) sourceScreensaverMode[i] = (uint8_t)mode;
     saveSourceSettings();
   }
 }
@@ -7862,6 +8130,11 @@ if (uiState == STATE_MP3) {
 renderWinampFullScreen(hmBuf);
 return;
 }
+// 8.5 ЭКРАНЫ АУДИОКНИГ (списки: разделы/жанры/книги/полка)
+if (uiState == STATE_BOOK_MENU || uiState == STATE_BOOK_CHAPTERS) {
+drawBookListScreen();
+return;
+}
 // 9. ОСНОВНОЙ ЭКРАН WI-FI РАДИО
 if (activeSourceSkin() != SOURCE_SKIN_CURRENT) {
 drawConfiguredPlayerSkin(hmBuf);
@@ -8001,11 +8274,11 @@ tft.clearClipRect();
 }
 }
 // --- Настройки источников и обучение ИК-пульта ---
-static const char* sourceNames[5] = {"Радио", "Яндекс Музыка", "Облако Mail.ru", "microSD", "USB"};
+static const char* sourceNames[6] = {"Радио", "Яндекс Музыка", "Облако Mail.ru", "microSD", "USB", "Книга в ухе"};
 int nextEnabledSource(int from, int direction) {
-for (int step = 1; step <= 5; ++step) {
-int idx = (from + direction * step) % 5;
-if (idx < 0) idx += 5;
+for (int step = 1; step <= 6; ++step) {
+int idx = (from + direction * step) % 6;
+if (idx < 0) idx += 6;
 if (sourceEnabled[idx]) return idx;
 }
 return from;
@@ -8316,7 +8589,7 @@ bool isScreensaverModeSupported(int mode) {
 return mode >= SCREEN_DIM_REEL && mode <= SCREEN_DIM_RANDOM;
 }
 uint8_t activeScreensaverMode() {
-const int source = constrain((int)activeMode, (int)MODE_RADIO, (int)MODE_USB);
+const int source = constrain((int)activeMode, (int)MODE_RADIO, (int)MODE_BOOK);
 return sourceScreensaverMode[source];
 }
 int screenDimDropdownOptionCount() {
@@ -8489,18 +8762,21 @@ sourceEnabled[1] = prefs.getBool("yandex", SOURCE_YANDEX_DEFAULT);
 sourceEnabled[2] = prefs.getBool("mailru", SOURCE_MAILRU_DEFAULT);
 sourceEnabled[3] = prefs.getBool("sd", SOURCE_SD_DEFAULT);
 sourceEnabled[4] = prefs.getBool("usb", SOURCE_USB_DEFAULT);
+sourceEnabled[5] = prefs.getBool("book", SOURCE_BOOK_DEFAULT);
 sourceSkinId[0] = prefs.getUChar("skinRadio", 0);
 sourceSkinId[1] = prefs.getUChar("skinYandex", 0);
 sourceSkinId[2] = prefs.getUChar("skinMailru", 0);
 sourceSkinId[3] = prefs.getUChar("skinSd", 0);
 sourceSkinId[4] = prefs.getUChar("skinUsb", 0);
+sourceSkinId[5] = prefs.getUChar("skinBook", 0);
 sourceScreensaverMode[0] = prefs.getUChar("ssRadio", legacyScreensaverMode);
 sourceScreensaverMode[1] = prefs.getUChar("ssYandex", legacyScreensaverMode);
 sourceScreensaverMode[2] = prefs.getUChar("ssMailru", legacyScreensaverMode);
 sourceScreensaverMode[3] = prefs.getUChar("ssSd", legacyScreensaverMode);
 sourceScreensaverMode[4] = prefs.getUChar("ssUsb", legacyScreensaverMode);
+sourceScreensaverMode[5] = prefs.getUChar("ssBook", legacyScreensaverMode);
 sdAutoAdvanceFolder = prefs.getBool("advFolder", false);
-for (int i = 0; i < 5; ++i) {
+for (int i = 0; i < 6; ++i) {
   if (!isSourceSkinAllowed(sourceSkinId[i], i)) sourceSkinId[i] = 0;
   if (!isScreensaverModeSupported(sourceScreensaverMode[i])) {
     sourceScreensaverMode[i] = legacyScreensaverMode;
@@ -8508,7 +8784,7 @@ for (int i = 0; i < 5; ++i) {
 }
 prefs.end();
 bool any = false;
-for (int i = 0; i < 5; ++i) any |= sourceEnabled[i];
+for (int i = 0; i < 6; ++i) any |= sourceEnabled[i];
 if (!any) sourceEnabled[0] = true;
 }
 void saveSourceSettings() {
@@ -8518,16 +8794,19 @@ prefs.putBool("yandex", sourceEnabled[1]);
 prefs.putBool("mailru", sourceEnabled[2]);
 prefs.putBool("sd", sourceEnabled[3]);
 prefs.putBool("usb", sourceEnabled[4]);
+prefs.putBool("book", sourceEnabled[5]);
 prefs.putUChar("skinRadio", sourceSkinId[0]);
 prefs.putUChar("skinYandex", sourceSkinId[1]);
 prefs.putUChar("skinMailru", sourceSkinId[2]);
 prefs.putUChar("skinSd", sourceSkinId[3]);
 prefs.putUChar("skinUsb", sourceSkinId[4]);
+prefs.putUChar("skinBook", sourceSkinId[5]);
 prefs.putUChar("ssRadio", sourceScreensaverMode[0]);
 prefs.putUChar("ssYandex", sourceScreensaverMode[1]);
 prefs.putUChar("ssMailru", sourceScreensaverMode[2]);
 prefs.putUChar("ssSd", sourceScreensaverMode[3]);
 prefs.putUChar("ssUsb", sourceScreensaverMode[4]);
+prefs.putUChar("ssBook", sourceScreensaverMode[5]);
 prefs.putBool("advFolder", sdAutoAdvanceFolder);
 prefs.end();
 }
@@ -8543,7 +8822,7 @@ if ((skinId == 21 || skinId == 22) && mode != (int)MODE_RADIO) return false;
 return true;
 }
 uint8_t activeSourceSkin() {
-const int mode = constrain((int)activeMode, (int)MODE_RADIO, (int)MODE_USB);
+const int mode = constrain((int)activeMode, (int)MODE_RADIO, (int)MODE_BOOK);
 return sourceSkinId[mode];
 }
 #if ENABLE_IR_REMOTE
@@ -8731,6 +9010,17 @@ canvas.fillCircle(cx, cy + 15, 4, c);
 break;
 }
 case 5: {
+// Иконка книги (аудиокниги «Книга в ухе»)
+uint16_t c = sel ? TFT_WHITE : 0xEF7B;
+canvas.fillRoundRect(cx - 14, cy - 13, 20, 26, 3, c);
+canvas.drawFastVLine(cx - 5, cy - 11, 22, tileBg);
+canvas.fillRect(cx - 13, cy - 9, 18, 2, tileBg);
+canvas.fillRect(cx - 13, cy - 4, 18, 2, tileBg);
+canvas.fillRect(cx - 13, cy + 1, 18, 2, tileBg);
+canvas.drawFastVLine(cx + 7, cy - 11, 22, sel ? 0xFFE0 : 0xC618);
+break;
+}
+case 6: {
 uint16_t c = sel ? TFT_WHITE : 0xBDF7;
 for (int a = 0; a < 8; ++a) {
 float rad = a * 0.785398f;
@@ -8743,63 +9033,115 @@ break;
 }
 }
 }
+// Компактная цветная иконка источника для списка (квадрат 26x26, угол x,y).
+static void drawSourceListIcon(int mode, int x, int y, bool sel) {
+const int cx = x + 13, cy = y + 13;
+switch (mode) {
+case 0: { // радио
+  uint16_t mast = sel ? TFT_WHITE : 0x77FF;
+  uint16_t wave = sel ? 0xFFE0 : 0x3F9F;
+  canvas.fillRect(cx - 1, cy - 8, 2, 16, mast);
+  canvas.fillCircle(cx, cy - 8, 2, mast);
+  canvas.fillTriangle(cx - 6, cy + 12, cx + 6, cy + 12, cx, cy + 5, mast);
+  canvas.drawArc(cx, cy - 8, 6, 7, 135, 225, wave);
+  canvas.drawArc(cx, cy - 8, 6, 7, 315, 45, wave);
+  break;
+}
+case 1: { // Яндекс Музыка
+  drawYandexLogo(x - 1, y - 1, 26);
+  break;
+}
+case 2: { // облако
+  uint16_t c = sel ? TFT_WHITE : 0x4E7F;
+  canvas.fillCircle(cx - 6, cy + 3, 5, c);
+  canvas.fillCircle(cx - 1, cy, 6, c);
+  canvas.fillCircle(cx + 6, cy + 3, 5, c);
+  canvas.fillRoundRect(cx - 11, cy + 2, 22, 8, 4, c);
+  break;
+}
+case 3: { // SD
+  uint16_t body = sel ? 0xB7FF : 0x7E9F;
+  uint16_t pin  = sel ? 0xFFE0 : 0xFE60;
+  canvas.fillRoundRect(cx - 10, cy - 11, 20, 24, 2, body);
+  canvas.fillTriangle(cx + 5, cy - 11, cx + 10, cy - 11, cx + 10, cy - 6, 0x10EC);
+  canvas.drawRoundRect(cx - 10, cy - 11, 20, 24, 2, sel ? TFT_WHITE : 0x3C97);
+  for (int p = 0; p < 3; ++p) canvas.fillRect(cx - 7 + p * 5, cy - 8, 2, 6, pin);
+  break;
+}
+case 4: { // USB
+  uint16_t c = sel ? 0x7FE0 : 0x57E7;
+  canvas.fillRect(cx - 1, cy - 7, 2, 16, c);
+  canvas.fillTriangle(cx - 3, cy - 7, cx + 3, cy - 7, cx, cy - 12, c);
+  canvas.drawLine(cx, cy + 2, cx - 7, cy - 3, c);
+  canvas.drawLine(cx, cy + 2, cx + 7, cy - 3, c);
+  canvas.fillRect(cx + 4, cy - 8, 4, 4, c);
+  canvas.fillCircle(cx, cy + 10, 3, c);
+  break;
+}
+case 5: { // книга
+  uint16_t c = sel ? TFT_WHITE : 0xEF7B;
+  canvas.fillRoundRect(cx - 10, cy - 10, 16, 21, 2, c);
+  canvas.drawFastVLine(cx - 4, cy - 8, 17, 0x10EC);
+  canvas.fillRect(cx - 9, cy - 7, 14, 2, 0x10EC);
+  canvas.fillRect(cx - 9, cy - 2, 14, 2, 0x10EC);
+  canvas.drawFastVLine(cx + 5, cy - 8, 17, sel ? 0xFFE0 : 0xC618);
+  break;
+}
+case 6: { // настройки
+  uint16_t c = sel ? TFT_WHITE : 0xBDF7;
+  for (int a = 0; a < 8; ++a) {
+    float rad = a * 0.785398f;
+    canvas.fillCircle(cx + (int)roundf(cosf(rad) * 9.0f), cy + (int)roundf(sinf(rad) * 9.0f), 2, c);
+  }
+  canvas.fillCircle(cx, cy, 7, c);
+  canvas.fillCircle(cx, cy, 3, 0x10EC);
+  break;
+}
+}
+}
 void drawSourceMenuScreen() {
 drawThemeBg(THEME_RADIO);
-canvas.setTextDatum(TL_DATUM);
-setRussianFont(16);
+canvas.setTextDatum(MC_DATUM);
+setSkinFont(canvas, 16);
 canvas.setTextColor(COL_CREAM);
-canvas.drawString("Источники", 15, 8);
+canvas.drawString("Источники", 160, 16);
+canvas.setTextDatum(TL_DATUM);
 canvas.drawFastHLine(8, 34, 304, 0x401F);
-int visible[6], n = 0;
-for (int i = 0; i < 5; ++i) if (sourceEnabled[i]) visible[n++] = i;
-visible[n++] = 5;
+
+int visible[7], n = 0;
+for (int i = 0; i < 6; ++i) if (sourceEnabled[i]) visible[n++] = i;
+visible[n++] = 6; // пункт «Настройки»
 if (sourceMenuCursor >= n) sourceMenuCursor = max(0, n - 1);
 
-drawMiniWiFi(254, 8, false);
+drawMiniWiFi(254, 7, false);
 canvas.setTextDatum(MR_DATUM);
 canvas.setFont(&fonts::DejaVu12);
 canvas.setTextColor(0x9DFB);
-canvas.drawString(String(sourceMenuCursor + 1) + "/" + String(n), 310, 16);
+canvas.drawString(String(sourceMenuCursor + 1) + "/" + String(n), 310, 14);
 canvas.setTextDatum(TL_DATUM);
-setRussianFont(16);
-canvas.drawFastHLine(8, 32, 304, COL_DIVIDER);
 
-const int cols = 3, tileW = 94, tileH = 64, gapX = 9, gapY = 8, startX = 10, startY = 38;
-for (int idx = 0; idx < n && idx < 6; ++idx) {
-int x = startX + (idx % cols) * (tileW + gapX);
-int y = startY + (idx / cols) * (tileH + gapY);
+// Вертикальный список источников: крупная иконка слева + название справа.
+const int rowH = 28, startY = 38;
+for (int idx = 0; idx < n; ++idx) {
+int y = startY + idx * rowH;
 int mode = visible[idx];
 bool sel = idx == sourceMenuCursor;
-canvas.fillRoundRect(x, y, tileW, tileH, 8, sel ? 0x26BF : 0x10EC);
-canvas.drawRoundRect(x, y, tileW, tileH, 8, sel ? TFT_WHITE : 0x2A72);
-if (sel) canvas.drawRoundRect(x + 1, y + 1, tileW - 2, tileH - 2, 7, 0x77FF);
-drawSourceTileIcon(mode, x + tileW / 2, y + tileH / 2, sel);
-
-if (mode == MODE_USB || mode == MODE_MP3) {
-bool mounted = mode == MODE_USB ? usbMounted : sdMounted;
-canvas.fillRoundRect(x + tileW - 25, y + 4, 21, 12, 3, mounted ? 0x1B86 : 0x48E3);
-canvas.setTextDatum(MC_DATUM);
-setRussianFont(12);
-canvas.setTextColor(mounted ? 0x67F0 : 0xFBC0);
-canvas.drawString(mounted ? "OK" : "нет", x + tileW - 15, y + 10);
-canvas.setTextDatum(TL_DATUM);
-setRussianFont(16);
+if (sel) {
+  canvas.fillRoundRect(7, y, 306, rowH - 2, 6, 0x2C77);
+  canvas.drawRoundRect(7, y, 306, rowH - 2, 6, 0x67F0);
 }
+drawSourceListIcon(mode, 13, y + 1, sel);
+const char* name = mode == 6 ? "Настройки" : sourceNames[mode];
+canvas.setTextDatum(ML_DATUM);
+setSkinFont(canvas, 16);
+canvas.setTextColor(sel ? TFT_WHITE : COL_ICE);
+canvas.drawString(name, 48, y + rowH / 2);
+canvas.setTextDatum(TL_DATUM);
 }
 
-int selectedMode = visible[sourceMenuCursor];
-const char* selectedName = selectedMode == 5 ? "Настройки" : sourceNames[selectedMode];
-canvas.fillRoundRect(10, 182, 300, 32, 7, 0x114E);
-canvas.drawRoundRect(10, 182, 300, 32, 7, 0x3C97);
-canvas.setTextDatum(MC_DATUM);
-setRussianFont(16);
-canvas.setTextColor(TFT_WHITE);
-canvas.drawString(selectedName, 160, 198);
-
-canvas.setTextDatum(TL_DATUM);
 setRussianFont(12);
 canvas.setTextColor(0x7BEF);
-canvas.drawString("Вращение: выбор   Нажатие: открыть", 10, 223);
+canvas.drawString("Вращение: выбор   Нажатие: открыть", 10, 222);
 }
 void drawToggleSwitch(int x, int y, bool enabled, bool selected) {
 uint16_t track = enabled ? 0x2E8A : 0x632C;
@@ -9161,8 +9503,8 @@ canvas.drawString("Источники", 160, 17);
 canvas.setTextDatum(TL_DATUM);
 
 canvas.drawFastHLine(8, 40, 304, COL_DIVIDER);
-sourceToggleCursor = constrain(sourceToggleCursor, 0, 4);
-for (int i = 0; i < 5; ++i) {
+sourceToggleCursor = constrain(sourceToggleCursor, 0, 5);
+for (int i = 0; i < 6; ++i) {
 int y = 48 + i * 34;
 bool sel = i == sourceToggleCursor;
 if (sel) {
@@ -9610,7 +9952,7 @@ if (startupMode == 0 && lastPlaybackValid) {
   }
   if (activeMode == MODE_USB || activeMode == MODE_MP3) activeLocalUsb = (activeMode == MODE_USB);
 }
-if (!sourceEnabled[(int)activeMode]) { for(int i=0;i<5;i++) if(sourceEnabled[i]) { activeMode=(AppMode)i; break; } }
+if (!sourceEnabled[(int)activeMode]) { for(int i=0;i<6;i++) if(sourceEnabled[i]) { activeMode=(AppMode)i; break; } }
 #if ENABLE_IR_REMOTE
 loadIrBindings();
 IrReceiver.begin(IR_RECEIVE_PIN, DISABLE_LED_FEEDBACK);
@@ -9625,6 +9967,7 @@ loadWeatherConfig();
 loadWifiCreds();
 ym.init();
 mr.init();
+bookSource.begin();
 mountAndScanSD();
 loadAllFavorites();
 #if ENABLE_USB_HOST
@@ -9814,6 +10157,23 @@ if (activeMode == MODE_USB && audio.isRunning() && audio.inBufferFree() > 16384)
 }
 }
 }
+// Возобновление позиции внутри главы аудиокниги после старта потока
+if (bookResumePos > 0 && activeMode == MODE_BOOK) {
+if (audio.isRunning() && audio.getBitRate() > 0) {
+  if (audio.setAudioFilePosition(bookResumePos)) {
+    Serial.printf("[Book] resumed at %u bytes\n", bookResumePos);
+  }
+  bookResumePos = 0;
+}
+}
+// Периодическое сохранение позиции внутри главы аудиокниги
+if (activeMode == MODE_BOOK && uiState != STATE_STANDBY && !audioPaused && audio.isRunning()) {
+static unsigned long lastBookSaveMs = 0;
+if (millis() - lastBookSaveMs > 20000) {
+  lastBookSaveMs = millis();
+  bookSource.saveProgress(audio.getAudioFilePosition());
+}
+}
 // Автопереход к следующему треку по окончании MP3
 if (mp3EofPending) {
 mp3EofPending = false;
@@ -9837,6 +10197,22 @@ if (activeMode == MODE_MAILRU && uiState != STATE_STANDBY && !mrBusy && mrConsec
 audio.stopSong();
 cancelCoverArt();
 queueMailruCmd(MR_CMD_NEXT);
+}
+}
+// Автопереход к следующей главе аудиокниги
+if (bookEofPending) {
+bookEofPending = false;
+if (activeMode == MODE_BOOK && uiState != STATE_STANDBY) {
+audio.stopSong();
+cancelCoverArt();
+if (bookSource.nextChapter()) {
+  bookSource.saveProgress(0);
+  bookPlayCurrentChapter(0);
+} else {
+  // Книга закончена
+  audioPaused = true;
+  needFullRedraw = true;
+}
 }
 }
 processYandexStreamReady();
@@ -9913,7 +10289,7 @@ if (uiState != STATE_STANDBY && encDelta != 0) {
 static unsigned long lastEncMenuMs = 0;
 unsigned long nowEnc = millis();
 if (uiState == STATE_SOURCE_MENU) {
-int total=1; for(int i=0;i<5;i++) if(sourceEnabled[i]) total++;
+int total=1; for(int i=0;i<6;i++) if(sourceEnabled[i]) total++;
 sourceMenuCursor=((sourceMenuCursor+encDelta)%total+total)%total;
 needFullRedraw=true;
 } else if (uiState == STATE_SETTINGS) {
@@ -9958,8 +10334,21 @@ sourceToggleCursor=((sourceToggleCursor+encDelta)%5+5)%5; needFullRedraw=true;
 if(!irLearning) { int n = IR_ACTION_COUNT + 1; irLearnCursor=((irLearnCursor+encDelta)%n+n)%n; }
 #endif
 needFullRedraw=true;
+} else if (uiState == STATE_BOOK_MENU || uiState == STATE_BOOK_CHAPTERS) {
+// Навигация курсора в книжных списках (разделы/жанры/книги/полка/оглавление)
+int bCount = 0;
+if (bookScreen == BOOK_SCR_ROOT) bCount = 2;
+else if (bookScreen == BOOK_SCR_SHELF) bCount = (int)bookSource.getBookshelf().size();
+else if (bookScreen == BOOK_SCR_GENRES) { size_t c = 0; KnigaVUhSource::getGenres(c); bCount = (int)c; }
+else if (bookScreen == BOOK_SCR_GENRE_BOOKS) bCount = (int)bookList.size();
+else bCount = (int)bookSource.getChapterCount();
+if (bCount > 0) {
+  bookMenuCursor = ((bookMenuCursor + encDelta) % bCount + bCount) % bCount;
+  menuLastActivity = nowEnc;
+  needFullRedraw = true;
+}
 } else if (uiState == STATE_RADIO || uiState == STATE_MP3 ||
-uiState == STATE_YANDEX || uiState == STATE_MAILRU) {
+uiState == STATE_YANDEX || uiState == STATE_MAILRU || uiState == STATE_BOOK) {
 // На экранах воспроизведения вращение энкодера плавно регулирует громкость (1 щелчок = 1 шаг)
 int newVol = constrain(volume + encDelta, 0, 21);
 if (newVol != volume) {
@@ -9999,7 +10388,7 @@ lastEncMenuMs = nowEnc;
 }
 if (uiState != STATE_STANDBY) {
 bool isPlaybackScreen = (uiState == STATE_RADIO || uiState == STATE_MP3 ||
-uiState == STATE_YANDEX || uiState == STATE_MAILRU);
+uiState == STATE_YANDEX || uiState == STATE_MAILRU || uiState == STATE_BOOK);
 bool isTrackCtxPopup  = (uiState == STATE_YANDEX_ACTION || uiState == STATE_MAILRU_ACTION || uiState == STATE_MP3_ACTION);
 if (isPlaybackScreen) {
 BtnEvent upEv = btnUp.pollEvent(TRACK_LONG_PRESS_MS);
@@ -10139,6 +10528,7 @@ if (startupSourceMenuActive) { needFullRedraw = true; }
 else if(activeMode==MODE_RADIO) uiState=STATE_RADIO;
 else if(activeMode==MODE_YANDEX) uiState=STATE_YANDEX;
 else if(activeMode==MODE_MAILRU) uiState=STATE_MAILRU;
+else if(activeMode==MODE_BOOK) uiState=STATE_BOOK;
 else uiState=STATE_MP3;
 needFullRedraw=true;
 } else if (uiState == STATE_EQUALIZER) {
@@ -10266,12 +10656,20 @@ needFullRedraw = true;
 uiState = STATE_MP3_MENU;
 menuLastActivity = millis();
 needFullRedraw = true;
+} else if (uiState == STATE_BOOK_MENU || uiState == STATE_BOOK_CHAPTERS) {
+// Долгое нажатие в книжном списке = назад (или к плееру)
+if (bookScreen == BOOK_SCR_GENRE_BOOKS) { bookScreen = BOOK_SCR_GENRES; }
+else if (bookScreen == BOOK_SCR_SHELF || bookScreen == BOOK_SCR_GENRES) { bookScreen = BOOK_SCR_ROOT; }
+else { bookScreen = BOOK_SCR_PLAYER; uiState = STATE_BOOK; }
+bookMenuCursor = 0;
+menuLastActivity = millis();
+needFullRedraw = true;
 } else {
 cycleNextMode();
 }
 } else if (okEv == BTN_SHORT) {
 if (uiState == STATE_SOURCE_MENU) {
-int visible[5], n=0; for(int i=0;i<5;i++) if(sourceEnabled[i]) visible[n++]=i;
+int visible[7], n=0; for(int i=0;i<6;i++) if(sourceEnabled[i]) visible[n++]=i;
 int total=n+1;
 if(sourceMenuCursor==n) { uiState=STATE_SETTINGS; settingsCursor=0; settingsScrollOffset=0; }
 else if(n>0) {
@@ -10400,7 +10798,7 @@ needFullRedraw=true;
 } else if (uiState == STATE_SOURCE_TOGGLE) {
 bool was=sourceEnabled[sourceToggleCursor];
 sourceEnabled[sourceToggleCursor]=!was;
-bool any=false; for(int i=0;i<5;i++) any|=sourceEnabled[i];
+bool any=false; for(int i=0;i<6;i++) any|=sourceEnabled[i];
 if(!any) sourceEnabled[sourceToggleCursor]=true;
 saveSourceSettings();
 if(was && !sourceEnabled[sourceToggleCursor] && (int)activeMode==sourceToggleCursor) {
@@ -10444,6 +10842,48 @@ uiState = STATE_RADIO_MENU;
 menuLastActivity = millis();
 needFullRedraw = true;
 }
+} else if (uiState == STATE_BOOK) {
+// На экране плеера книги: короткое нажатие = открыть меню разделов (Полка / Жанры)
+bookScreen = BOOK_SCR_ROOT;
+bookMenuCursor = 0;
+uiState = STATE_BOOK_MENU;
+menuLastActivity = millis();
+needFullRedraw = true;
+} else if (uiState == STATE_BOOK_MENU || uiState == STATE_BOOK_CHAPTERS) {
+// Выбор пункта в книжном списке
+if (bookScreen == BOOK_SCR_ROOT) {
+  if (bookMenuCursor == 0) { bookScreen = BOOK_SCR_SHELF; bookMenuCursor = 0; }
+  else { bookScreen = BOOK_SCR_GENRES; bookMenuCursor = 0; }
+  needFullRedraw = true;
+} else if (bookScreen == BOOK_SCR_SHELF) {
+  const auto& shelf = bookSource.getBookshelf();
+  if (bookMenuCursor >= 0 && bookMenuCursor < (int)shelf.size()) {
+    String url = shelf[bookMenuCursor].url;
+    if (bookOpenByUrl(url)) { bookScreen = BOOK_SCR_PLAYER; uiState = STATE_BOOK; }
+  }
+  needFullRedraw = true;
+} else if (bookScreen == BOOK_SCR_GENRES) {
+  size_t count = 0;
+  const GenreItem* genres = KnigaVUhSource::getGenres(count);
+  if (bookMenuCursor >= 0 && bookMenuCursor < (int)count) {
+    bookGenreIdx = bookMenuCursor;
+    audio.stopSong(); cancelCoverArt(); delay(150);
+    if (bookSource.loadGenre(genres[bookGenreIdx].slug, bookList, 1, true, 20)) {
+      bookScreen = BOOK_SCR_GENRE_BOOKS;
+      bookMenuCursor = 0;
+    } else {
+      showToast("Ошибка загрузки", false);
+    }
+  }
+  needFullRedraw = true;
+} else if (bookScreen == BOOK_SCR_GENRE_BOOKS) {
+  if (bookMenuCursor >= 0 && bookMenuCursor < (int)bookList.size()) {
+    String url = bookList[bookMenuCursor].url;
+    if (bookOpenByUrl(url)) { bookScreen = BOOK_SCR_PLAYER; uiState = STATE_BOOK; }
+  }
+  needFullRedraw = true;
+}
+menuLastActivity = millis();
 } else if (uiState == STATE_YANDEX) {
 if (ym.hasToken()) {
 if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
