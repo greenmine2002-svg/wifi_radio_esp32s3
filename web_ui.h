@@ -1023,27 +1023,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <p class="card-desc">Все параметры собраны здесь независимо от выбранного источника.</p>
     </div>
 
-    <!-- 1. ЭКВАЛАЙЗЕР -->
-    <div class="card" id="eqWebCard">
-      <h2>Эквалайзер</h2>
-      <div class="eq-control">
-        <label class="eq-label" for="eqBass"><span>НЧ (бас)</span><b id="eqBassVal">0&nbsp;дБ</b></label>
-        <input type="range" id="eqBass" min="-12" max="12" step="1" value="0" oninput="syncEqFrom(this.value,'bass')" onchange="saveEq()">
-        <div class="eq-scale"><span>-12</span><span>0</span><span>+12</span></div>
-      </div>
-      <div class="eq-control">
-        <label class="eq-label" for="eqTreble"><span>ВЧ (высокие)</span><b id="eqTrebleVal">0&nbsp;дБ</b></label>
-        <input type="range" id="eqTreble" min="-12" max="12" step="1" value="0" oninput="syncEqFrom(this.value,'treble')" onchange="saveEq()">
-        <div class="eq-scale"><span>-12</span><span>0</span><span>+12</span></div>
-      </div>
-      <div class="eq-control eq-loudness">
-        <label class="eq-label" for="eqLoud"><span>Тонкомпенсация</span><b id="eqLoudVal">0 / 10</b></label>
-        <input type="range" id="eqLoud" min="0" max="10" step="1" value="0" oninput="syncEqFrom(this.value,'loud')" onchange="saveEq()">
-        <div class="eq-scale"><span>0 (выкл)</span><span>5</span><span>10 (макс)</span></div>
-      </div>
-      <div class="eq-note">Тонкомпенсация автоматически сильнее действует на небольшой громкости.</div>
-      <button class="sec-btn" style="width:100%;" onclick="resetEq()">Сбросить эквалайзер</button>
-    </div>
+    <!-- Эквалайзер доступен через кнопку EQ под регулятором громкости -->
 
     <!-- 2. ИСТОЧНИКИ -->
     <div class="card" id="sourcesCard">
@@ -1061,11 +1041,20 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     <div class="card" id="skinsCard">
       <h2>Скины источников</h2>
       <div class="setting-list">
-        <div class="setting-row"><span>Радио</span><select id="skinRadio" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="255">Текущий вид</option></select></div>
-        <div class="setting-row"><span>Яндекс Музыка</span><select id="skinYandex" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="255">Текущий вид</option></select></div>
-        <div class="setting-row"><span>Облако Mail.ru</span><select id="skinMailru" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="255">Текущий вид</option></select></div>
-        <div class="setting-row"><span>microSD</span><select id="skinSd" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="255">Текущий вид</option></select></div>
-        <div class="setting-row"><span>USB</span><select id="skinUsb" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="255">Текущий вид</option></select></div>
+        <div class="setting-row"><span>Радио</span><select id="skinRadio" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="21">Ретро-радио (зелёный)</option><option value="22">Ретро-радио (янтарный)</option><option value="255">Текущий вид</option></select></div>
+        <div class="setting-row"><span>Яндекс Музыка</span><select id="skinYandex" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="255">Текущий вид</option></select></div>
+        <div class="setting-row"><span>Облако Mail.ru</span><select id="skinMailru" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="255">Текущий вид</option></select></div>
+        <div class="setting-row"><span>microSD</span><select id="skinSd" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="255">Текущий вид</option></select></div>
+        <div class="setting-row"><span>USB</span><select id="skinUsb" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="255">Текущий вид</option></select></div>
+      </div>
+    </div>
+
+    <!-- 3.5. ВОСПРОИЗВЕДЕНИЕ ПАПОК (SD/USB) -->
+    <div class="card">
+      <h2>Воспроизведение папок</h2>
+      <div class="setting-list">
+        <div class="setting-row"><span>Автопереход к следующей папке</span><label class="switch"><input id="advFolder" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
+        <p class="card-desc" style="margin:8px 12px 4px;">Выкл — треки текущей папки повторяются по кругу. Вкл — по окончании папки автоматически запускается следующая соседняя папка.</p>
       </div>
     </div>
 
@@ -1717,16 +1706,13 @@ async function fetchState() {
       $('volSlider').value = data.volume;
     }
 
-    if (document.activeElement !== $('eqBass') && document.activeElement !== $('dropEqBass')) {
-      $('eqBass').value = data.eqBass ?? 0;
+    if (document.activeElement !== $('dropEqBass')) {
       $('dropEqBass').value = data.eqBass ?? 0;
     }
-    if (document.activeElement !== $('eqTreble') && document.activeElement !== $('dropEqTreble')) {
-      $('eqTreble').value = data.eqTreble ?? 0;
+    if (document.activeElement !== $('dropEqTreble')) {
       $('dropEqTreble').value = data.eqTreble ?? 0;
     }
-    if (document.activeElement !== $('eqLoud') && document.activeElement !== $('dropEqLoud')) {
-      $('eqLoud').value = data.eqLoud ?? 0;
+    if (document.activeElement !== $('dropEqLoud')) {
       $('dropEqLoud').value = data.eqLoud ?? 0;
     }
     updateEqLabels();
@@ -1750,6 +1736,9 @@ async function fetchState() {
     if (document.activeElement !== $('saverSeconds')) $('saverSeconds').value = String(data.screensaverSeconds || 10);
     if (document.activeElement !== $('autoMinutes')) $('autoMinutes').value = data.autoOffMinutes || 30;
     $('autoMinutesVal').textContent = (data.autoOffMinutes || 30) + ' мин';
+
+    const advEl = $('advFolder');
+    if (document.activeElement !== advEl) advEl.checked = !!data.advFolder;
 
     $('pwrBtn').textContent = data.standby ? 'Вкл' : 'Сон';
     const cfBtn = $('curFavBtn');
@@ -1969,13 +1958,9 @@ function fmtDb(v) {
   return (n > 0 ? '+' + n : String(n)) + '\u00a0дБ';
 }
 function updateEqLabels() {
-  const b = Number($('eqBass').value) || 0;
-  const t = Number($('eqTreble').value) || 0;
-  const l = Number($('eqLoud').value) || 0;
-
-  $('eqBassVal').textContent = fmtDb(b);
-  $('eqTrebleVal').textContent = fmtDb(t);
-  $('eqLoudVal').textContent = `${l} / 10`;
+  const b = Number($('dropEqBass').value) || 0;
+  const t = Number($('dropEqTreble').value) || 0;
+  const l = Number($('dropEqLoud').value) || 0;
 
   $('dropEqBassVal').textContent = fmtDb(b);
   $('dropEqTrebleVal').textContent = fmtDb(t);
@@ -1986,13 +1971,10 @@ function updateEqLabels() {
 }
 function syncEqFrom(value, which) {
   if (which === 'bass') {
-    $('eqBass').value = value;
     $('dropEqBass').value = value;
   } else if (which === 'treble') {
-    $('eqTreble').value = value;
     $('dropEqTreble').value = value;
   } else if (which === 'loud') {
-    $('eqLoud').value = value;
     $('dropEqLoud').value = value;
   }
   updateEqLabels();
@@ -2020,15 +2002,16 @@ async function saveDeviceSettings() {
   body.set('saverSeconds', $('saverSeconds').value);
   body.set('autoEnabled', $('autoEnabled').checked ? '1' : '0');
   body.set('autoMinutes', $('autoMinutes').value);
+  body.set('advFolder', $('advFolder').checked ? '1' : '0');
   await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body.toString() });
   fetchState();
 }
 async function saveEq() {
   updateEqLabels();
   const body = new URLSearchParams({
-    bass: $('eqBass').value,
-    treble: $('eqTreble').value,
-    loud: $('eqLoud').value
+    bass: $('dropEqBass').value,
+    treble: $('dropEqTreble').value,
+    loud: $('dropEqLoud').value
   });
   await fetch('/api/eq', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body.toString() });
 }

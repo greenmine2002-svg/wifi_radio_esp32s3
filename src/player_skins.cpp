@@ -2,6 +2,8 @@
 #include <LovyanGFX.hpp>
 #include <math.h>
 #include "../player_skins.h"
+#include "../cassette_skin.h"
+#include "../radio_skin.h"
 
 // ============================================================================
 // 1. СКИН 0: «СТУДИЙНЫЙ КОНТРОЛЛЕР» (ID: 0)
@@ -39,7 +41,7 @@ static void drawAnalogVUMeter0(LovyanGFX &gfx, int x, int y, int w, int h, int l
 
   gfx.setTextDatum(lgfx::middle_center);
   gfx.setTextColor(INK, DIAL_BG);
-  gfx.setTextSize(1);
+  setSkinFont(gfx, 12);
   gfx.drawString("VU", cx, y + h / 2 + 4);
 
   float needleAngle = map(constrain(level, 0, 100), 0, 100, -42, 42) * DEG_TO_RAD;
@@ -69,7 +71,7 @@ void renderSkin0_Studio(LovyanGFX &gfx, const PlayerState &st) {
 
   gfx.setTextDatum(lgfx::top_right);
   gfx.setTextColor(TFT_WHITE, BG);
-  gfx.setTextSize(1);
+  setSkinFont(gfx, 12);
   String weather = st.weatherValid ? (fmtTemp(st.tempC) + "  ") : "";
   gfx.drawString(weather + st.timeStr + "  VOL " + String(st.volume) + "%", 310, 7);
   gfx.drawFastHLine(8, 22, 304, GRID);
@@ -78,28 +80,25 @@ void renderSkin0_Studio(LovyanGFX &gfx, const PlayerState &st) {
   gfx.drawRect(10, 30, 96, 96, GRID);
 
   gfx.setTextDatum(lgfx::top_left);
-  gfx.setTextSize(1);
+  setSkinFont(gfx, 12);
   gfx.setTextColor(0x6B4DU, BG);
-  gfx.drawString("TRACK DETAILS", 10, 134);
-
-  gfx.setTextColor(MUTED, BG);
   String codecLine = st.codecInfo.length() > 0 ? st.codecInfo : "FLAC 16-bit";
-  gfx.drawString("Codec: " + codecLine.substring(0, 11), 10, 146);
-  gfx.drawString("Ch: Stereo 2.0", 10, 156);
-  gfx.drawString("Trk: " + String(st.trackIndex) + "/" + String(st.totalTracks), 10, 166);
+  gfx.drawString(codecLine.substring(0, 11) + "  " + String(st.trackIndex) + "/" + String(st.totalTracks), 10, 134);
 
   gfx.drawFastVLine(114, 30, 146, GRID);
 
   gfx.setTextDatum(lgfx::top_left);
   gfx.setTextColor(ACCENT, BG);
-  gfx.setTextSize(1);
+  setSkinFont(gfx, 12);
   gfx.drawString(st.artist.substring(0, 30), 122, 30);
 
   gfx.setTextColor(TFT_WHITE, BG);
-  gfx.setTextSize(2);
-  gfx.drawString(st.title.substring(0, 15), 122, 43);
+  gfx.setClipRect(122, 43, 188, 24);
+  drawSkinMarquee(gfx, st.title, 20, 122, 53, 185);
+  gfx.clearClipRect();
 
-  gfx.setTextSize(1);
+  gfx.setTextDatum(lgfx::top_left);
+  setSkinFont(gfx, 12);
   gfx.setTextColor(MUTED, BG);
   gfx.drawString(st.album.substring(0, 30), 122, 63);
 
@@ -163,7 +162,7 @@ void renderSkin0_Playlist(LovyanGFX &gfx, const PlayerState &st) {
 
   gfx.setTextDatum(lgfx::top_left);
   gfx.setTextColor(ACCENT, BG);
-  gfx.setTextSize(1);
+  setSkinFont(gfx, 12);
   char hdr[28];
   snprintf(hdr, sizeof(hdr), "TRACK INDEX  [%02d/%02d]", st.selectedIndex + 1, st.playlistCount);
   gfx.drawString(hdr, 10, 7);
@@ -218,7 +217,7 @@ void renderSkin1_Player(LovyanGFX &gfx, const PlayerState &st) {
   gfx.fillRect(0, 0, 320, 24, CARD);
   gfx.setTextDatum(lgfx::top_left);
   gfx.setTextColor(TFT_LIGHTGREY, CARD);
-  gfx.setTextSize(1);
+  setSkinFont(gfx, 12);
   gfx.drawString("WiFi:" + String(st.wifiRssi) + "  " + st.codecInfo, 8, 8);
 
   gfx.setTextDatum(lgfx::top_right);
@@ -229,10 +228,10 @@ void renderSkin1_Player(LovyanGFX &gfx, const PlayerState &st) {
 
   gfx.setTextDatum(lgfx::top_left);
   gfx.setTextColor(TFT_WHITE, BG);
-  gfx.setTextSize(2);
+  setSkinFont(gfx, 20);
   gfx.drawString(st.title.substring(0, 14), 140, 36);
 
-  gfx.setTextSize(1);
+  setSkinFont(gfx, 12);
   gfx.setTextColor(TFT_LIGHTGREY, BG);
   gfx.drawString(st.artist.substring(0, 28), 140, 60);
   gfx.drawString("Альбом: " + st.album.substring(0, 20), 140, 74);
@@ -259,7 +258,7 @@ void renderSkin1_Playlist(LovyanGFX &gfx, const PlayerState &st) {
   gfx.fillRect(0, 0, 320, 24, CARD);
   gfx.setTextDatum(lgfx::top_left);
   gfx.setTextColor(CYAN, CARD);
-  gfx.setTextSize(1);
+  setSkinFont(gfx, 12);
   gfx.drawString("PLAYLIST [" + String(st.selectedIndex + 1) + "/" +
                  String(st.playlistCount) + "]", 8, 8);
 
@@ -336,7 +335,7 @@ namespace WA23 {
 
   inline void drawCenteredTitlebar(LovyanGFX &gfx, int y, const char* title, const String &rightText) {
     gfx.fillRect(0, y, 320, 14, BG_DARK);
-    gfx.setTextSize(1);
+    setSkinFont(gfx, 12);
     gfx.setTextDatum(lgfx::middle_center);
     gfx.setTextColor(GOLD_HI, BG_DARK);
     gfx.drawString(title, 160, y + 7);
@@ -370,12 +369,10 @@ namespace WA23 {
       gfx.fillRect(15, 23, 2, 9, GOLD_HI);
     }
 
-    gfx.setTextSize(1);
-    gfx.setFont(&fonts::DejaVu12);
     gfx.setTextDatum(lgfx::middle_right);
     gfx.setTextColor(LCD_GRN, LCD_BG);
+    setSkinFont(gfx, 12);
     gfx.drawString(fmtTime(st.elapsedSec), 97, 29);
-    gfx.setFont(nullptr);
 
     const int sx0 = 11, syBot = 70, maxH = 18;
     for (int i = 0; i < 16; i++) {
@@ -462,7 +459,7 @@ namespace WA23 {
       { 1.00f, "+3",  true,  true  }
     };
 
-    gfx.setTextSize(1);
+    setSkinFont(gfx, 12);
     gfx.setTextDatum(lgfx::middle_center);
     for (const auto &tk : ticks) {
       float a = startAng + (endAng - startAng) * tk.pos;
@@ -524,12 +521,10 @@ namespace WA23 {
 
     drawBevelBox(gfx, 108, 18, 206, 22, LCD_BG, true);
     gfx.setClipRect(111, 20, 200, 18);
-    gfx.setTextSize(1);
-    gfx.setTextDatum(lgfx::middle_left);
     gfx.setTextColor(LCD_GRN, LCD_BG);
     String marquee = (st.trackIndex > 0 ? (String(st.trackIndex) + ". ") : "") +
                      (st.artist.length() > 0 ? (st.artist + " - ") : "") + st.title;
-    gfx.drawString(marquee, 113, 29);
+    drawSkinMarquee(gfx, marquee, 12, 113, 29, 198);
     gfx.clearClipRect();
 
     drawBevelBox(gfx, 108, 46, 30, 14, LCD_BG, true);
@@ -541,7 +536,7 @@ namespace WA23 {
 
     gfx.setTextDatum(lgfx::middle_left);
     gfx.setTextColor(TEXT_DIM, BG_MID);
-    gfx.drawString("kbps", 141, 53);
+    gfx.drawString("kb", 141, 53);
     gfx.drawString("kHz", 197, 53);
 
     gfx.setTextDatum(lgfx::middle_right);
@@ -612,7 +607,7 @@ namespace WA23 {
 
     const int visibleRows = 10;
     int startIdx = (st.selectedIndex / visibleRows) * visibleRows;
-    gfx.setTextSize(1);
+    setSkinFont(gfx, 12);
 
     for (int i = 0; i < visibleRows; i++) {
       int idx = startIdx + i;
@@ -679,7 +674,22 @@ void renderSkin12_Winamp3(LovyanGFX &gfx, const PlayerState &st) {
 }
 
 // ============================================================================
-// ГЛАВНЫЙ ДИСПЕТЧЕР ДОСТУПНЫХ СКИНОВ (ID 0, 1, 11, 12)
+// СКИН 20 (кассета) И СКИНЫ 21/22 (ретро-радио) — новые ретро-скины
+// ============================================================================
+void renderSkin20_Cassette(LovyanGFX &gfx, const PlayerState &st) {
+  Cassette::renderCassette(gfx, st);
+}
+
+void renderSkin21_RadioGreen(LovyanGFX &gfx, const PlayerState &st) {
+  RadioSkin::renderRadio(gfx, st, RadioSkin::THEME_GREEN);
+}
+
+void renderSkin22_RadioAmber(LovyanGFX &gfx, const PlayerState &st) {
+  RadioSkin::renderRadio(gfx, st, RadioSkin::THEME_AMBER);
+}
+
+// ============================================================================
+// ГЛАВНЫЙ ДИСПЕТЧЕР ДОСТУПНЫХ СКИНОВ (ID 0, 1, 11, 12, 20, 21, 22)
 // ============================================================================
 void renderPlayerSkin(LovyanGFX &gfx, const PlayerState &st) {
   switch (st.skinId) {
@@ -692,6 +702,15 @@ void renderPlayerSkin(LovyanGFX &gfx, const PlayerState &st) {
       break;
     case 12:
       renderSkin12_Winamp3(gfx, st);
+      break;
+    case 20:
+      renderSkin20_Cassette(gfx, st);
+      break;
+    case 21:
+      renderSkin21_RadioGreen(gfx, st);
+      break;
+    case 22:
+      renderSkin22_RadioAmber(gfx, st);
       break;
     case 0:
     default:

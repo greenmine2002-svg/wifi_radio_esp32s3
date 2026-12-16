@@ -3,6 +3,34 @@
 #include <Arduino.h>
 #include <LovyanGFX.hpp>
 
+// Устанавливает сглаженный шрифт на переданный LovyanGFX (спрайт или TFT).
+// size: 12/16/20 — при ENABLE_VLW_RU_FONTS=1 загружает VLW grayscale (Noto Sans,
+// латиница + кириллица), при неудаче/выключенном флаге откатывается на U8g2.
+// Реализация находится в wifi_radio.ino (там объявлены данные шрифтов).
+void setSkinFont(LovyanGFX& gfx, uint8_t size);
+
+// Глобальное состояние бегущей строки скинов плеера (обновляется в wifi_radio.ino).
+extern int playerMarqueeOffset;
+extern int playerMarqueeDir;
+extern unsigned long playerMarqueePauseUntil;
+extern int playerMarqueeRange;
+
+// Рисует текст с бегущей строкой (marquee), если он шире maxWidth.
+// centerX — центр строки; текст плавно прокручивается вправо/влево.
+inline void drawSkinMarquee(LovyanGFX& gfx, const String& text, int fontSize,
+                            int centerX, int centerY, int maxWidth) {
+  if (text.length() == 0) return;
+  setSkinFont(gfx, fontSize);
+  const int textW = gfx.textWidth(text);
+  int offset = 0;
+  if (textW > maxWidth) {
+    if (textW - maxWidth > playerMarqueeRange) playerMarqueeRange = textW - maxWidth;
+    offset = playerMarqueeOffset;
+  }
+  gfx.setTextDatum(lgfx::middle_left);
+  gfx.drawString(text, centerX - offset, centerY);
+}
+
 struct PlayerState {
   int skinId;
   bool isPlaylistMode;
@@ -11,6 +39,10 @@ struct PlayerState {
   String title;
   String artist;
   String album;
+  String stationName;   // Название радиостанции (для радио-скинов)
+  String* stationNames; // Массив имён станций плейлиста (радио-скины)
+  int stationCount;     // Количество станций в плейлисте
+  int activeStationIndex; // Индекс текущей станции
   String codecInfo;
   int trackIndex;
   int totalTracks;

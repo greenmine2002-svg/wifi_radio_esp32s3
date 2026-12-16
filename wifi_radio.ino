@@ -19,10 +19,13 @@
 #include <algorithm>
 #include <time.h>
 #include <math.h>
+#include <dirent.h>
+#include <sys/stat.h>
 #include <LovyanGFX.hpp>
 #include <U8g2lib.h>
 #include "Audio.h"
 #include "config.h"
+#include "usb_audio_fs.h"
 #if ENABLE_VLW_RU_FONTS
 #include "font_aa_vlw.h"
 #endif
@@ -391,6 +394,7 @@ void serviceMusicScreensaver();
 void loadSourceSettings();
 void saveSourceSettings();
 bool   isSourceSkinSupported(int skinId);
+bool   isSourceSkinAllowed(int skinId, int mode);
 uint8_t activeSourceSkin();
 void   drawConfiguredPlayerSkin(const char* hmBuf);
 void loadIrBindings();
@@ -499,7 +503,7 @@ LGFX(void) {
 auto cfg = _bus_instance.config();
 cfg.spi_host    = SPI2_HOST;
 cfg.spi_mode    = 0;
-cfg.freq_write  = 40000000;
+cfg.freq_write  = 80000000;
 cfg.freq_read   = 16000000;
 cfg.spi_3wire   = !TFT_CONTROLLER_ILI9341;
 cfg.use_lock    = true;
@@ -573,6 +577,43 @@ return;
 if (size == 12) canvas.setFont(&fontRu12);
 else if (size == 20) canvas.setFont(&fontRu20);
 else canvas.setFont(&fontRu16);
+}
+
+// То же, что setRussianFont, но для произвольного LovyanGFX (скины плеера
+// получают ссылку на спрайт canvas через renderPlayerSkin). Используется в
+// player_skins.cpp для сглаженных шрифтов во всех скинах плеера.
+void setSkinFont(LovyanGFX& gfx, uint8_t size)
+{
+#if ENABLE_VLW_RU_FONTS
+  static LovyanGFX* cachedGfx = nullptr;
+  static uint8_t cachedSize = 0;
+  static const lgfx::IFont* cachedFont = nullptr;
+
+  // Если шрифт canvas изменился снаружи (например, setRussianFont загрузил
+  // другой VLW-шрифт и освободил наш _runtime_font), кэш невалиден — сбрасываем.
+  if (cachedFont && gfx.getFont() != cachedFont) {
+    cachedFont = nullptr;
+    cachedSize = 0;
+    cachedGfx = nullptr;
+  }
+
+  if (cachedGfx != &gfx || cachedSize != size || cachedFont == nullptr) {
+    const uint8_t* data = size == 12 ? fontVlwRu12 :
+                          size == 20 ? fontVlwRu20 : fontVlwRu16;
+    if (gfx.loadFont(data)) {
+      cachedGfx = &gfx;
+      cachedSize = size;
+      cachedFont = gfx.getFont();
+    }
+  }
+  if (cachedFont != nullptr && cachedGfx == &gfx && cachedSize == size) {
+    gfx.setFont(cachedFont);
+    return;
+  }
+#endif
+  if (size == 12) gfx.setFont(&fontRu12);
+  else if (size == 20) gfx.setFont(&fontRu20);
+  else gfx.setFont(&fontRu16);
 }
 
 SPIClass sdSPI(HSPI);
@@ -891,6 +932,9 @@ uint32_t usbBrowseVer = 0;
 Preferences prefs;
 bool sourceEnabled[5] = {SOURCE_RADIO_DEFAULT, SOURCE_YANDEX_DEFAULT, SOURCE_MAILRU_DEFAULT, SOURCE_SD_DEFAULT, SOURCE_USB_DEFAULT};
 uint8_t sourceSkinId[5] = {0, 0, 0, 0, 0};
+// Буфер имён радиостанций для передачи в радио-скины (PlayerState).
+String radioSkinStationNames[64];
+int radioSkinStationCount = 0;
 uint8_t sourceScreensaverMode[5] = {
   SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART,
   SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART
@@ -956,6 +1000,11 @@ unsigned long screensaverWakeGuardUntilMs = 0;
 unsigned long lastScreensaverFrameMs = 0;
 unsigned long lastUserActivityMs = 0;
 int settingsScrollOffset = 0;
+// Прокрутка (marquee) для длинных названий треков в скринсейверах
+int           screensaverMarqueeOffset      = 0;
+int           screensaverMarqueeDir         = 1;
+unsigned long screensaverMarqueePauseUntil  = 0;
+int           screensaverMarqueeRange       = 0;   // максимальный перелив текста (px) за кадр
 int sourceToggleCursor = 0;
 int irLearnCursor = 0;
 bool irLearning = false;
@@ -1018,6 +1067,8 @@ bool     sdPlayIsMix      = false;
 bool     sdShuffle        = false;
 String   sdCurTrackFolder = "";
 uint32_t sdBrowseVer      = 0;
+// Режим автоперехода: true = зациклить текущую папку, false = перейти к следующей папке
+bool     sdAutoAdvanceFolder = false;
 // Режим точки доступа Wi-Fi (AP Setup Portal)
 bool     apPortalActive        = false;
 bool     apConnectRequested    = false;
@@ -1080,6 +1131,11 @@ String        mrReadyTrackFolder = "";
 int           marqueeOffset     = 0;
 int           marqueeDir        = 1;
 unsigned long marqueePauseUntil = 0;
+// Бегущая строка для скинов плеера (0/1/11/12)
+int           playerMarqueeOffset     = 0;
+int           playerMarqueeDir        = 1;
+unsigned long playerMarqueePauseUntil = 0;
+int           playerMarqueeRange      = 0;
 // Реальный стерео VU-метр (из Audio::evt_vu)
 float         vuTargetL     = 0.0f;
 float         vuTargetR     = 0.0f;
@@ -1913,7 +1969,7 @@ coverRequestInFlight = false;
 hasCoverArt      = false;
 updateScreensaverCoverFromJpg(nullptr, 0);
 currentCoverUrl  = "";
-coverNotBeforeMs = millis() + 1100;
+coverNotBeforeMs = millis() + ((activeMode == MODE_MP3 || activeMode == MODE_USB) ? 450UL : 1100UL);
 xSemaphoreGive(netMutex);
 }
 void requestDirectCoverUrl(const String& url, const String& artist, const String& track) {
@@ -2110,13 +2166,19 @@ return false;
 }
 String searchItunesArtworkUrl(const String& query, const char* country = nullptr) {
 if (query.length() < 2) return "";
+bool hasCyr = false;
+for (size_t i = 0; i < query.length(); i++) {
+  if ((uint8_t)query[i] >= 0xD0) { hasCyr = true; break; }
+}
 String url = "https://itunes.apple.com/search?term=" + urlEncodeUtf8(query) +
-"&media=music&entity=song&limit=3";
+"&media=music&entity=song&limit=1";
 if (country && country[0] != '\0') {
 url += "&country=";
 url += country;
+} else if (hasCyr) {
+url += "&country=RU";
 }
-String body = httpGetShort(url, 6144, "100x100bb.jpg\"");
+String body = httpGetShort(url, 3072, "100x100bb.jpg\"");
 String artworkUrl = extractJsonString(body, "artworkUrl100");
 artworkUrl.replace("100x100bb", "600x600bb");
 return artworkUrl;
@@ -2843,9 +2905,6 @@ String query = (artist.length() > 0 && track.length() > 0)
 ? (artist + " " + track)
 : (track.length() > 0 ? track : artist);
 artUrl = searchItunesArtworkUrl(query);
-if (artUrl.length() == 0 && gen == coverReqGen) {
-artUrl = searchItunesArtworkUrl(query, "RU");
-}
 if (artUrl.length() == 0 && artist.length() >= 3 && track.length() > 0 && gen == coverReqGen) {
 artUrl = searchItunesArtworkUrl(artist);
 }
@@ -2859,9 +2918,6 @@ String query = (artist.length() > 0 && track.length() > 0)
 ? (artist + " " + track)
 : (track.length() > 0 ? track : artist);
 String fallbackUrl = searchItunesArtworkUrl(query);
-if (fallbackUrl.length() == 0 && gen == coverReqGen) {
-fallbackUrl = searchItunesArtworkUrl(query, "RU");
-}
 if (fallbackUrl.length() > 0 && gen == coverReqGen) {
 size_t fallbackSize = downloadJpgToBuffer(fallbackUrl, localBuf, COVER_MAX_BYTES);
 if (fallbackSize > 0) {
@@ -2872,8 +2928,8 @@ jpgSize = fallbackSize;
 }
 if (jpgSize > 0) {
 xSemaphoreTake(netMutex, portMAX_DELAY);
-if (gen == coverReqGen) {
-memcpy(coverJpgBuf, localBuf, jpgSize);
+if (gen == coverReqGen && coverJpgBuf && jpgSize <= COVER_MAX_BYTES) {
+    memcpy(coverJpgBuf, localBuf, jpgSize);
 coverJpgLen     = jpgSize;
 pendingCoverUrl = artUrl;
 coverJpgReady   = true;
@@ -2904,6 +2960,86 @@ bool loadLocalMp3Cover(const String& mp3Path) {
 return false;
 #endif
 if (!localMounted() || !coverJpgBuf) return false;
+// Быстрый путь для USB: читаем ID3v2-заголовок одним крупным read() через USBMSCFS
+// (отдельный дескриптор localOpen, не конфликтует с буферизованной обёрткой аудио),
+// а не множеством мелких read/seek (каждое = отдельная USB-транзакция, FatFs кэширует 1 сектор).
+if (activeLocalUsb) {
+  static uint8_t* id3ScanBuf = nullptr;
+  if (!id3ScanBuf) id3ScanBuf = (uint8_t*)ps_malloc(64 * 1024);
+  if (id3ScanBuf) {
+    File uf = localOpen(mp3Path.c_str(), FILE_READ);
+    if (uf) {
+      uint8_t hdr[10];
+      size_t hrd = uf.read(hdr, 10);
+      if (hrd == 10 && hdr[0] == 'I' && hdr[1] == 'D' && hdr[2] == '3') {
+        uint8_t ver = hdr[3];
+        uint32_t tagSize = ((uint32_t)(hdr[6] & 0x7F) << 21) |
+                           ((uint32_t)(hdr[7] & 0x7F) << 14) |
+                           ((uint32_t)(hdr[8] & 0x7F) << 7)  |
+                           ((uint32_t)(hdr[9] & 0x7F));
+        // Обложка почти всегда в начале тега — читаем не более 64 КБ.
+        if (tagSize > 64 * 1024) tagSize = 64 * 1024;
+        size_t got = uf.read(id3ScanBuf, tagSize);
+        uf.close();
+        // Парсим APIC/PIC в памяти
+        uint32_t pos = 0;
+        uint32_t tagEnd = got;
+        if (hdr[5] & 0x40 && pos + 4 <= tagEnd) {
+          uint32_t extSize = (ver == 4)
+            ? (((uint32_t)(id3ScanBuf[pos] & 0x7F) << 21) | ((uint32_t)(id3ScanBuf[pos+1] & 0x7F) << 14) |
+               ((uint32_t)(id3ScanBuf[pos+2] & 0x7F) << 7) | (uint32_t)(id3ScanBuf[pos+3] & 0x7F))
+            : (((uint32_t)id3ScanBuf[pos] << 24) | ((uint32_t)id3ScanBuf[pos+1] << 16) |
+               ((uint32_t)id3ScanBuf[pos+2] << 8) | id3ScanBuf[pos+3]);
+          if (extSize >= 4 && pos + extSize <= tagEnd) pos += extSize;
+        }
+        while (pos < tagEnd) {
+          uint32_t fsize;
+          bool isPic;
+          if (ver == 2) {
+            if (pos + 6 > tagEnd) break;
+            const uint8_t* fhdr = id3ScanBuf + pos;
+            if (fhdr[0] == 0) break;
+            fsize = ((uint32_t)fhdr[3] << 16) | ((uint32_t)fhdr[4] << 8) | (uint32_t)fhdr[5];
+            isPic = (memcmp(fhdr, "PIC", 3) == 0);
+            pos += 6;
+          } else {
+            if (pos + 10 > tagEnd) break;
+            const uint8_t* fhdr = id3ScanBuf + pos;
+            if (fhdr[0] == 0) break;
+            fsize = (ver == 4)
+              ? (((uint32_t)(fhdr[4] & 0x7F) << 21) | ((uint32_t)(fhdr[5] & 0x7F) << 14) |
+                 ((uint32_t)(fhdr[6] & 0x7F) << 7) | (uint32_t)(fhdr[7] & 0x7F))
+              : (((uint32_t)fhdr[4] << 24) | ((uint32_t)fhdr[5] << 16) | ((uint32_t)fhdr[6] << 8) | fhdr[7]);
+            isPic = (memcmp(fhdr, "APIC", 4) == 0);
+            pos += 10;
+          }
+          if (fsize == 0 || pos + fsize > tagEnd) break;
+          if (isPic && fsize > 32 && fsize <= COVER_MAX_BYTES) {
+            const uint8_t* payload = id3ScanBuf + pos;
+            size_t len = fsize;
+            size_t scanLimit = min(len, (size_t)256);
+            for (size_t i = 0; i + 3 < scanLimit; i++) {
+              if (payload[i] == 0xFF && payload[i+1] == 0xD8 && payload[i+2] == 0xFF) {
+                if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
+                bool ok = decodeJpgToCoverSprite(payload + i, len - i);
+                if (netMutex) xSemaphoreGive(netMutex);
+                if (ok) { hasCoverArt = true; return true; }
+                break;
+              }
+            }
+          }
+          pos += fsize;
+        }
+      } else {
+        uf.close();
+      }
+    }
+  }
+  // Для USB после быстрого пути (ID3-обложка не найдена) НЕ спускаемся в медленный
+  // поиск cover.jpg/folder.jpg через USBMSCFS (каждый localExists/localOpen = USB-транзакция).
+  // Обложка из файла на USB почти всегда внутри ID3v2, а не отдельным файлом.
+  return false;
+}
 File f = localOpen(mp3Path.c_str(), FILE_READ);
 if (f) {
 uint8_t hdr[10];
@@ -2925,6 +3061,38 @@ if (extSize > 4 && extSize < tagSize) f.seek(f.position() + extSize - 4);
 }
 }
 uint32_t tagEnd = 10 + tagSize;
+if (ver == 2) {
+while (f.position() + 6 <= tagEnd && f.available()) {
+uint8_t fhdr[6];
+if (f.read(fhdr, 6) != 6) break;
+if (fhdr[0] == 0) break;
+uint32_t fsize = ((uint32_t)fhdr[3] << 16) |
+                 ((uint32_t)fhdr[4] << 8) |
+                 (uint32_t)fhdr[5];
+if (fsize == 0 || f.position() + fsize > tagEnd) break;
+if (memcmp(fhdr, "PIC", 3) == 0 && fsize > 32 && fsize <= COVER_MAX_BYTES) {
+bool ok = false;
+if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
+size_t rd = f.read(coverJpgBuf, fsize);
+f.close();
+size_t scanLimit = min(rd, (size_t)256);
+for (size_t i = 0; i + 3 < scanLimit; i++) {
+if (coverJpgBuf[i] == 0xFF && coverJpgBuf[i + 1] == 0xD8 && coverJpgBuf[i + 2] == 0xFF) {
+if (decodeJpgToCoverSprite(coverJpgBuf + i, rd - i)) {
+hasCoverArt = true;
+ok = true;
+}
+break;
+}
+}
+if (netMutex) xSemaphoreGive(netMutex);
+if (ok) return true;
+break;
+} else {
+f.seek(f.position() + fsize);
+}
+}
+} else {
 while (f.position() + 10 <= tagEnd && f.available()) {
 uint8_t fhdr[10];
 if (f.read(fhdr, 10) != 10) break;
@@ -2957,15 +3125,72 @@ f.seek(f.position() + fsize);
 }
 }
 }
+}
 if (f) f.close();
 }
 int slash = mp3Path.lastIndexOf('/');
 String dir = (slash > 0) ? mp3Path.substring(0, slash) : "";
+static String cachedCoverDir = "";
+static String cachedCoverFile = "";
+static bool   cachedCoverIsUsb = false;
+static bool   cachedCoverNone = false;
+static unsigned long cachedCoverRetryMs = 0;
+String dirKey = (dir.length() > 0) ? dir : "/";
+if (cachedCoverIsUsb == activeLocalUsb && cachedCoverDir == dirKey) {
+  if (cachedCoverNone) {
+    if ((long)(millis() - cachedCoverRetryMs) < 0) return false;
+  }
+  if (cachedCoverFile.length() > 0 && localExists(cachedCoverFile.c_str())) {
+    File cf = localOpen(cachedCoverFile.c_str(), FILE_READ);
+    if (cf && cf.size() > 128 && cf.size() <= COVER_MAX_BYTES) {
+      bool ok = false;
+      if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
+      size_t sz = cf.read(coverJpgBuf, cf.size());
+      cf.close();
+      if (decodeJpgToCoverSprite(coverJpgBuf, sz)) {
+        hasCoverArt = true;
+        ok = true;
+      }
+      if (netMutex) xSemaphoreGive(netMutex);
+      if (ok) return true;
+    } else if (cf) {
+      cf.close();
+    }
+  }
+}
+cachedCoverIsUsb = activeLocalUsb;
+cachedCoverDir = dirKey;
+cachedCoverFile = "";
+cachedCoverNone = true;
+cachedCoverRetryMs = millis() + 60000UL;
 static const char* coverNames[] = {
   "/cover.jpg", "/folder.jpg", "/Cover.jpg", "/Folder.jpg",
   "/cover.jpeg", "/folder.jpeg", "/Cover.jpeg", "/Folder.jpeg",
   "/album.jpg", "/Album.jpg", "/artwork.jpg", "/Artwork.jpg"
 };
+if (activeLocalUsb) {
+  static const char* usbCoverNames[] = { "/cover.jpg", "/folder.jpg", "/Cover.jpg", "/Folder.jpg" };
+  for (const char* cname : usbCoverNames) {
+    String cpath = (dir.length() > 1) ? (dir + cname) : cname;
+    if (!localExists(cpath.c_str())) continue;
+    File cf = localOpen(cpath.c_str(), FILE_READ);
+    if (cf && cf.size() > 128 && cf.size() <= COVER_MAX_BYTES) {
+      bool ok = false;
+      if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
+      size_t sz = cf.read(coverJpgBuf, cf.size());
+      cf.close();
+      if (decodeJpgToCoverSprite(coverJpgBuf, sz)) {
+        hasCoverArt = true;
+        ok = true;
+      }
+      if (netMutex) xSemaphoreGive(netMutex);
+      if (ok) { cachedCoverFile = cpath; cachedCoverNone = false; return true; }
+    } else if (cf) {
+      cf.close();
+    }
+  }
+  return false;
+}
 String dirsToCheck[3];
 dirsToCheck[0] = dir;
 dirsToCheck[1] = (dir.length() > 1) ? sdParentPath(dir) : "";
@@ -2985,7 +3210,7 @@ for (const String& coverDir : dirsToCheck) {
         ok = true;
       }
       if (netMutex) xSemaphoreGive(netMutex);
-      if (ok) return true;
+      if (ok) { cachedCoverFile = cpath; cachedCoverNone = false; return true; }
     } else if (cf) {
       cf.close();
     }
@@ -3017,12 +3242,13 @@ return activeLocalUsb ? "/usb_favs.txt" : "/sd_favs.txt";
 }
 // --- Работа с microSD ---
 bool isAudioFilename(const String& name) {
-if (name.startsWith(".") || name.startsWith("._")) return false;
-String low = name;
-low.toLowerCase();
-return low.endsWith(".mp3") || low.endsWith(".wav") ||
-low.endsWith(".flac") || low.endsWith(".aac") ||
-low.endsWith(".ogg") || low.endsWith(".m4a");
+const char* s = name.c_str();
+if (!s || s[0] == '.') return false;
+const char* dot = strrchr(s, '.');
+if (!dot || dot == s) return false;
+return strcasecmp(dot, ".mp3") == 0 || strcasecmp(dot, ".wav") == 0 ||
+       strcasecmp(dot, ".flac") == 0 || strcasecmp(dot, ".aac") == 0 ||
+       strcasecmp(dot, ".ogg") == 0 || strcasecmp(dot, ".m4a") == 0;
 }
 String stripExtension(const String& filename) {
 int dot = filename.lastIndexOf('.');
@@ -3082,42 +3308,106 @@ int hasShuf = sdMenuHasShuffle();
 int hasFav  = sdMenuHasFavFolder();
 return hasUp + hasShuf + hasFav + (int)sdBrowseFolders.size() + (int)sdBrowseTracks.size();
 }
+struct UsbDirCacheEntry {
+  String path;
+  std::vector<SdFolderItem> folders;
+  std::vector<Mp3Track> tracks;
+  uint32_t lastUseMs = 0;
+};
+static std::vector<UsbDirCacheEntry> usbDirCache;
+void clearUsbDirCache() {
+  usbDirCache.clear();
+}
 bool openSdDirectory(const String& dirPath) {
 if (!localMounted()) return false;
 String target = (dirPath.length() > 0) ? dirPath : "/";
+if (activeLocalUsb) {
+  for (auto& ce : usbDirCache) {
+    if (ce.path == target) {
+      ce.lastUseMs = millis();
+      sdBrowsePath    = target;
+      sdBrowseFolders = ce.folders;
+      sdBrowseTracks  = ce.tracks;
+      sdBrowseVer++;
+      return true;
+    }
+  }
+}
 const size_t folderLimit = activeLocalUsb ? 100UL : (size_t)SD_MAX_FOLDERS;
 const size_t trackLimit = activeLocalUsb ? 600UL : (size_t)SD_MAX_TRACKS;
-File root = localOpen(target.c_str());
-if (!root || !root.isDirectory()) {
-if (root) root.close();
-return false;
-}
 std::vector<SdFolderItem> newFolders;
 std::vector<Mp3Track>     newTracks;
-File entry = root.openNextFile();
-while (entry) {
-String name = String(entry.name());
-int lastSlash = name.lastIndexOf('/');
-String baseName = (lastSlash >= 0) ? name.substring(lastSlash + 1) : name;
-if (entry.isDirectory()) {
-if (!baseName.startsWith(".") &&
-!baseName.equalsIgnoreCase("System Volume Information") &&
-newFolders.size() < folderLimit) {
-String subPath = (target == "/") ? ("/" + baseName) : (target + "/" + baseName);
-newFolders.push_back({baseName, subPath});
+newFolders.reserve(32);
+newTracks.reserve(128);
+if (activeLocalUsb) {
+  g_usbScanActive = true;
+  String vfsPath = (target == "/") ? String(USB_MOUNT_PATH) : (String(USB_MOUNT_PATH) + target);
+  DIR* dir = opendir(vfsPath.c_str());
+  if (!dir) { g_usbScanActive = false; return false; }
+  struct dirent* ent;
+  uint16_t iter = 0;
+  while ((ent = readdir(dir)) != nullptr) {
+    if (newFolders.size() >= folderLimit && newTracks.size() >= trackLimit) break;
+    const char* dname = ent->d_name;
+    if (!dname || dname[0] == '\0' || dname[0] == '.') continue;
+    String baseName(dname);
+    bool isDir = (ent->d_type == DT_DIR);
+    if (ent->d_type == DT_UNKNOWN) {
+      struct stat st;
+      String fullVfs = (vfsPath == "/") ? ("/" + baseName) : (vfsPath + "/" + baseName);
+      if (stat(fullVfs.c_str(), &st) == 0) isDir = S_ISDIR(st.st_mode);
+    }
+    if (isDir) {
+      if (!baseName.equalsIgnoreCase("System Volume Information") &&
+          newFolders.size() < folderLimit) {
+        String subPath = (target == "/") ? ("/" + baseName) : (target + "/" + baseName);
+        newFolders.push_back({baseName, subPath});
+      }
+    } else if (isAudioFilename(baseName) &&
+               !baseName.equalsIgnoreCase("xp_boot.mp3") &&
+               !baseName.equalsIgnoreCase("xp_boot.wav") &&
+               newTracks.size() < trackLimit) {
+      String fullPath = (target == "/") ? ("/" + baseName) : (target + "/" + baseName);
+      newTracks.push_back({fullPath, stripExtension(baseName)});
+    }
+    if ((++iter & 15) == 0) {
+      if (activeMode == MODE_USB && audio.isRunning()) audio.loop();
+      yield();
+    }
+  }
+  closedir(dir);
+  g_usbScanActive = false;
+} else {
+  File root = localOpen(target.c_str());
+  if (!root || !root.isDirectory()) {
+    if (root) root.close();
+    return false;
+  }
+  File entry = root.openNextFile();
+  while (entry) {
+    String name = String(entry.name());
+    int lastSlash = name.lastIndexOf('/');
+    String baseName = (lastSlash >= 0) ? name.substring(lastSlash + 1) : name;
+    if (entry.isDirectory()) {
+      if (!baseName.startsWith(".") &&
+          !baseName.equalsIgnoreCase("System Volume Information") &&
+          newFolders.size() < folderLimit) {
+        String subPath = (target == "/") ? ("/" + baseName) : (target + "/" + baseName);
+        newFolders.push_back({baseName, subPath});
+      }
+    } else if (isAudioFilename(baseName) &&
+               !baseName.equalsIgnoreCase("xp_boot.mp3") &&
+               !baseName.equalsIgnoreCase("xp_boot.wav") &&
+               newTracks.size() < trackLimit) {
+      String fullPath = (target == "/") ? ("/" + baseName) : (target + "/" + baseName);
+      newTracks.push_back({fullPath, stripExtension(baseName)});
+    }
+    entry.close();
+    entry = root.openNextFile();
+    yield();
+  }
+  root.close();
 }
-} else if (isAudioFilename(baseName) &&
-!baseName.equalsIgnoreCase("xp_boot.mp3") &&
-!baseName.equalsIgnoreCase("xp_boot.wav") &&
-newTracks.size() < trackLimit) {
-String fullPath = (target == "/") ? ("/" + baseName) : (target + "/" + baseName);
-newTracks.push_back({fullPath, stripExtension(baseName)});
-}
-entry.close();
-entry = root.openNextFile();
-yield();
-}
-root.close();
 std::sort(newFolders.begin(), newFolders.end(), [](const SdFolderItem& a, const SdFolderItem& b) {
 return a.name < b.name;
 });
@@ -3128,43 +3418,88 @@ sdBrowsePath    = target;
 sdBrowseFolders = std::move(newFolders);
 sdBrowseTracks  = std::move(newTracks);
 sdBrowseVer++;
+if (activeLocalUsb) {
+  if (usbDirCache.size() >= 16) {
+    size_t oldest = 0;
+    for (size_t i = 1; i < usbDirCache.size(); i++) {
+      if (usbDirCache[i].lastUseMs < usbDirCache[oldest].lastUseMs) oldest = i;
+    }
+    usbDirCache.erase(usbDirCache.begin() + oldest);
+  }
+  usbDirCache.push_back({target, sdBrowseFolders, sdBrowseTracks, millis()});
+}
 Serial.printf("[SD] Открыта \"%s\": папок=%u, треков=%u\n",
 sdBrowsePath.c_str(), (unsigned)sdBrowseFolders.size(), (unsigned)sdBrowseTracks.size());
 return true;
 }
 void collectSdRecursive(const String& dirPath, int depth, std::vector<Mp3Track>& outTracks, bool& hadSubfolders) {
 if (depth > SD_MAX_SCAN_DEPTH || outTracks.size() >= SD_MAX_TRACKS) return;
-File root = localOpen(dirPath.c_str());
-if (!root || !root.isDirectory()) {
-if (root) root.close();
-return;
-}
 std::vector<String> subDirs;
-File entry = root.openNextFile();
-while (entry && outTracks.size() < SD_MAX_TRACKS) {
-String name = String(entry.name());
-int lastSlash = name.lastIndexOf('/');
-String baseName = (lastSlash >= 0) ? name.substring(lastSlash + 1) : name;
-if (entry.isDirectory()) {
-if (!baseName.startsWith(".") && !baseName.equalsIgnoreCase("System Volume Information")) {
-hadSubfolders = true;
-if (depth < SD_MAX_SCAN_DEPTH && subDirs.size() < SD_MAX_FOLDERS) {
-String subPath = (dirPath == "/") ? ("/" + baseName) : (dirPath + "/" + baseName);
-subDirs.push_back(subPath);
+if (activeLocalUsb) {
+  String vfsPath = (dirPath == "/") ? String(USB_MOUNT_PATH) : (String(USB_MOUNT_PATH) + dirPath);
+  DIR* dir = opendir(vfsPath.c_str());
+  if (!dir) return;
+  struct dirent* ent;
+  while ((ent = readdir(dir)) != nullptr && outTracks.size() < SD_MAX_TRACKS) {
+    const char* dname = ent->d_name;
+    if (!dname || dname[0] == '\0') continue;
+    if (strcmp(dname, ".") == 0 || strcmp(dname, "..") == 0) continue;
+    String baseName(dname);
+    bool isDir = (ent->d_type == DT_DIR);
+    if (ent->d_type == DT_UNKNOWN) {
+      struct stat st;
+      String fullVfs = (vfsPath == "/") ? ("/" + baseName) : (vfsPath + "/" + baseName);
+      if (stat(fullVfs.c_str(), &st) == 0) isDir = S_ISDIR(st.st_mode);
+    }
+    if (isDir) {
+      if (!baseName.startsWith(".") && !baseName.equalsIgnoreCase("System Volume Information")) {
+        hadSubfolders = true;
+        if (depth < SD_MAX_SCAN_DEPTH && subDirs.size() < SD_MAX_FOLDERS) {
+          String subPath = (dirPath == "/") ? ("/" + baseName) : (dirPath + "/" + baseName);
+          subDirs.push_back(subPath);
+        }
+      }
+    } else if (isAudioFilename(baseName) &&
+               !baseName.equalsIgnoreCase("xp_boot.mp3") &&
+               !baseName.equalsIgnoreCase("xp_boot.wav")) {
+      String fullPath = (dirPath == "/") ? ("/" + baseName) : (dirPath + "/" + baseName);
+      outTracks.push_back({fullPath, stripExtension(baseName)});
+    }
+    yield();
+  }
+  closedir(dir);
+} else {
+  File root = localOpen(dirPath.c_str());
+  if (!root || !root.isDirectory()) {
+    if (root) root.close();
+    return;
+  }
+  File entry = root.openNextFile();
+  while (entry && outTracks.size() < SD_MAX_TRACKS) {
+    String name = String(entry.name());
+    int lastSlash = name.lastIndexOf('/');
+    String baseName = (lastSlash >= 0) ? name.substring(lastSlash + 1) : name;
+    if (entry.isDirectory()) {
+      if (!baseName.startsWith(".") && !baseName.equalsIgnoreCase("System Volume Information")) {
+        hadSubfolders = true;
+        if (depth < SD_MAX_SCAN_DEPTH && subDirs.size() < SD_MAX_FOLDERS) {
+          String subPath = (dirPath == "/") ? ("/" + baseName) : (dirPath + "/" + baseName);
+          subDirs.push_back(subPath);
+        }
+      }
+    } else if (isAudioFilename(baseName) &&
+               !baseName.equalsIgnoreCase("xp_boot.mp3") &&
+               !baseName.equalsIgnoreCase("xp_boot.wav")) {
+      String fullPath = (dirPath == "/") ? ("/" + baseName) : (dirPath + "/" + baseName);
+      outTracks.push_back({fullPath, stripExtension(baseName)});
+    }
+    entry.close();
+    entry = root.openNextFile();
+    yield();
+  }
+  if (entry) entry.close(); // FIX: закрываем "хвост", если цикл прерван по лимиту треков (утечка дескриптора)
+  root.close();
 }
-}
-} else if (isAudioFilename(baseName) &&
-!baseName.equalsIgnoreCase("xp_boot.mp3") &&
-!baseName.equalsIgnoreCase("xp_boot.wav")) {
-String fullPath = (dirPath == "/") ? ("/" + baseName) : (dirPath + "/" + baseName);
-outTracks.push_back({fullPath, stripExtension(baseName)});
-}
-entry.close();
-entry = root.openNextFile();
-yield();
-}
-if (entry) entry.close(); // FIX: закрываем "хвост", если цикл прерван по лимиту треков (утечка дескриптора)
-root.close();
 for (const String& sub : subDirs) {
 if (outTracks.size() >= SD_MAX_TRACKS) break;
 collectSdRecursive(sub, depth + 1, outTracks, hadSubfolders);
@@ -3234,6 +3569,7 @@ usbMounted=true;
 return true;
 }
 bool mountAndScanUSB() {
+clearUsbDirCache();
 activeLocalUsb=true;
 browseIsUsb=true;
 mp3Tracks.clear(); sdBrowseFolders.clear(); sdBrowseTracks.clear();
@@ -3248,13 +3584,13 @@ Serial.printf("[USB] Флешка смонтирована: папок=%u, тр�
 return true;
 }
 void serviceUsbHost() {
-static uint32_t lastUsbServiceMs = 0;
-const uint32_t now = millis();
-if ((uint32_t)(now - lastUsbServiceMs) < 10UL) return;
-lastUsbServiceMs = now;
 if (!USBHost.tuhBackgroundActive()) {
   USBHost.task();
 }
+static uint32_t lastUsbServiceMs = 0;
+const uint32_t now = millis();
+if ((uint32_t)(now - lastUsbServiceMs) < 100UL) return;
+lastUsbServiceMs = now;
 if (USBHostMSC.mounted()) {
 const bool wasMounted=usbMounted;
 if (ensureUSBFilesystemMounted() && !wasMounted) {
@@ -3272,6 +3608,7 @@ needFullRedraw = true;
 }
 } else {
 if (usbMounted) {
+clearUsbDirCache();
 USBMSCFS.end();
 usbMounted = false;
 usbMountAttempted = false;
@@ -3380,6 +3717,7 @@ state.isPlaying = !audioPaused && uiState != STATE_STANDBY;
 state.isFavorite = isCurrentItemFav();
 state.title = trackName.length() > 0 ? trackName : streamStationName;
 state.artist = trackArtist;
+state.stationName = streamStationName;
 state.album = trackAlbum;
 state.codecInfo = formatStreamInfoLine();
 state.bitrateKbps = streamBitrateKbps;
@@ -3420,10 +3758,22 @@ state.playlistDurations = nullptr;
 state.playlistCount = 0;
 state.playingIndex = -1;
 state.selectedIndex = 0;
+state.stationNames = nullptr;
+state.stationCount = 0;
+state.activeStationIndex = 0;
 
 if (activeMode == MODE_RADIO) {
   state.trackIndex = currentStation + 1;
   state.totalTracks = (int)stations.size();
+  // Передаём имена станций плейлиста в радио-скин (окно из 7 станций).
+  radioSkinStationCount = (int)stations.size();
+  if (radioSkinStationCount > 64) radioSkinStationCount = 64;
+  for (int i = 0; i < radioSkinStationCount; ++i) {
+    radioSkinStationNames[i] = stations[i].name;
+  }
+  state.stationNames = radioSkinStationNames;
+  state.stationCount = radioSkinStationCount;
+  state.activeStationIndex = currentStation;
 } else if (activeMode == MODE_YANDEX) {
   if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
   state.trackIndex = ymTrackIdx + 1;
@@ -3442,6 +3792,24 @@ if (activeMode == MODE_RADIO) {
   state.trackIndex = currentMp3 + 1;
   state.totalTracks = (int)mp3Tracks.size();
 }
+
+// Обновление бегущей строки скинов плеера (ping-pong).
+if (playerMarqueeRange > 0 && millis() >= playerMarqueePauseUntil) {
+  playerMarqueeOffset += playerMarqueeDir * 2;
+  if (playerMarqueeOffset >= playerMarqueeRange) {
+    playerMarqueeOffset = playerMarqueeRange;
+    playerMarqueeDir = -1;
+    playerMarqueePauseUntil = millis() + 1400;
+  } else if (playerMarqueeOffset <= 0) {
+    playerMarqueeOffset = 0;
+    playerMarqueeDir = 1;
+    playerMarqueePauseUntil = millis() + 1800;
+  }
+} else if (playerMarqueeRange <= 0) {
+  playerMarqueeOffset = 0;
+  playerMarqueeDir = 1;
+}
+playerMarqueeRange = 0;  // renderPlayerSkin пересчитает заново
 
 canvas.startWrite();
 renderPlayerSkin(canvas, state);
@@ -5253,10 +5621,31 @@ const Mp3Track& tr = mp3Tracks[currentMp3];
 sdCurTrackFolder = sdExtractTrackFolder(tr.path);
 streamRawTitle = tr.displayName;
 splitArtistAndTrack(tr.displayName, trackArtist, trackName);
-audio.connecttoFS(localFS(), tr.path.c_str());
 bool localArt = loadLocalMp3Cover(tr.path);
+audio.connecttoFS(activeLocalUsb ? usbAudioFS() : localFS(), tr.path.c_str());
 if (!localArt && WiFi.status() == WL_CONNECTED) requestCoverArt(trackArtist, trackName);
 needFullRedraw = true;
+}
+// Переход к следующей сестринской папке (для режима "Автоматический переход к следующей папке").
+// Открывает родительскую папку текущей, находит следующую и воспроизводит её.
+// Возвращает true, если переход выполнен.
+bool playNextFolder() {
+  if (!localMounted() || sdPlayIsMix || sdPlayPath.length() == 0) return false;
+  String parent = sdParentPath(sdPlayPath);
+  if (parent.length() == 0) parent = "/";
+  // Открываем родительскую папку, чтобы получить список сестринских папок
+  openSdDirectory(parent);
+  const int n = (int)sdBrowseFolders.size();
+  if (n == 0) return false;
+  // Находим текущую папку в списке
+  int cur = -1;
+  for (int i = 0; i < n; ++i) {
+    if (sdBrowseFolders[i].fullPath == sdPlayPath) { cur = i; break; }
+  }
+  int next = (cur >= 0) ? (cur + 1) : 0;
+  if (next >= n) return false; // это была последняя папка — зацикливаем на первую
+  playSdDir(sdBrowseFolders[next].fullPath);
+  return true;
 }
 void playNextMp3Track() {
 if (!localMounted() || mp3Tracks.empty()) return;
@@ -5271,6 +5660,11 @@ if (r == currentMp3) r = (r + 1) % total;
 nextIdx = r;
 } else {
 nextIdx = (currentMp3 + 1) % total;
+// Если дошли до начала списка (трек последний) и включён режим перехода к следующей папке —
+// пытаемся перейти к следующей сестринской папке вместо зацикливания текущей.
+if (nextIdx == 0 && sdAutoAdvanceFolder && !sdPlayIsMix && sdPlayPath.length() > 0 && sdPlayPath != "/") {
+  if (playNextFolder()) return;
+}
 }
 playMp3Track(nextIdx);
 }
@@ -5746,6 +6140,7 @@ json += "\"sdPlayFolder\":\"" + jsonEscape(sdPlayTitle) + "\",";
 json += "\"sdPlayIsMix\":" + String(sdPlayIsMix ? "true" : "false") + ",";
 json += "\"sdCurFolder\":\"" + jsonEscape(sdCurTrackFolder) + "\",";
 json += "\"sdShuffle\":" + String(sdShuffle ? "true" : "false") + ",";
+json += "\"advFolder\":" + String(sdAutoAdvanceFolder ? "true" : "false") + ",";
 json += "\"volume\":" + String(volume) + ",";
 json += "\"eqBass\":" + String(equalizerBassDb) + ",";
 json += "\"eqTreble\":" + String(equalizerTrebleDb) + ",";
@@ -6478,7 +6873,7 @@ for (int i = 0; i < 5; ++i) {
 for (int i = 0; i < 5; ++i) {
   if (server.hasArg(skinKeys[i])) {
     const int skinId = server.arg(skinKeys[i]).toInt();
-    if (!isSourceSkinSupported(skinId)) {
+    if (!isSourceSkinAllowed(skinId, i)) {
       server.send(400, "text/plain", "Invalid source skin");
       return;
     }
@@ -6508,6 +6903,7 @@ if (server.hasArg("saverEnabled")) screensaverEnabled = (server.arg("saverEnable
 if (server.hasArg("saverSeconds")) screensaverSeconds = normalizeScreensaverSeconds(server.arg("saverSeconds").toInt());
 if (server.hasArg("autoEnabled")) autoOffEnabled = (server.arg("autoEnabled") == "1");
 if (server.hasArg("autoMinutes")) autoOffMinutes = constrain(server.arg("autoMinutes").toInt(), 10, 180);
+if (server.hasArg("advFolder")) { sdAutoAdvanceFolder = (server.arg("advFolder") == "1"); saveSourceSettings(); }
 saveScreenDimSettings(); saveAutoOffSettings();
 noteUserActivity(); needFullRedraw = true;
 server.send(200, "text/plain", "OK");
@@ -6813,22 +7209,25 @@ static void drawScreensaverCaption() {
     cachedArtist = trackArtist; cachedTrack = trackName; cachedStation = streamStationName;
     cachedSdTitle = sdPlayTitle; cachedStationIndex = currentStation; cachedMode = activeMode;
   }
-  setRussianFont(12);
-  canvas.setTextDatum(MC_DATUM);
-  while (cachedCaption.length() > 0 && canvas.textWidth(cachedCaption) > 284) {
-    int cut = cachedCaption.length() - 1;
-    while (cut > 0 && (((uint8_t)cachedCaption[cut] & 0xC0) == 0x80)) --cut;
-    cachedCaption.remove(cut);
+  // Красивый сглаженный шрифт (20 px) с прокруткой, если текст шире экрана.
+  setRussianFont(20);
+  const int textW = canvas.textWidth(cachedCaption);
+  const int maxW = 284;
+  int offset = 0;
+  if (textW > maxW) {
+    if (textW - maxW > screensaverMarqueeRange) screensaverMarqueeRange = textW - maxW;
+    offset = screensaverMarqueeOffset;
   }
+  canvas.setTextDatum(MC_DATUM);
   canvas.setTextColor(TFT_BLACK);
-  canvas.drawString(cachedCaption, 161, 215);
+  canvas.drawString(cachedCaption, 161 - offset, 215);
   canvas.setTextColor(TFT_WHITE);
-  canvas.drawString(cachedCaption, 160, 214);
+  canvas.drawString(cachedCaption, 160 - offset, 214);
   canvas.setTextDatum(TL_DATUM);
 }
 
-#include "screensaver_cover.h"
 #include "screensavers.h"
+#include "screensaver_cover.h"
 
 // Рендер выбранного стиля музыкальной заставки.
 void drawMusicScreensaver() {
@@ -6913,6 +7312,24 @@ vuSmoothR = 0.0f;
 vuPeakL = 0.0f;
 vuPeakR = 0.0f;
 }
+// Обновление прокрутки названий треков в скринсейверах (ping-pong).
+if (screensaverMarqueeRange > 0 && millis() >= screensaverMarqueePauseUntil) {
+  screensaverMarqueeOffset += screensaverMarqueeDir * 2;
+  if (screensaverMarqueeOffset >= screensaverMarqueeRange) {
+    screensaverMarqueeOffset = screensaverMarqueeRange;
+    screensaverMarqueeDir = -1;
+    screensaverMarqueePauseUntil = millis() + 1400;
+  } else if (screensaverMarqueeOffset <= 0) {
+    screensaverMarqueeOffset = 0;
+    screensaverMarqueeDir = 1;
+    screensaverMarqueePauseUntil = millis() + 1800;
+  }
+} else if (screensaverMarqueeRange <= 0) {
+  // Короткий текст — сброс прокрутки в начало.
+  screensaverMarqueeOffset = 0;
+  screensaverMarqueeDir = 1;
+}
+screensaverMarqueeRange = 0;  // drawMusicScreensaver пересчитает заново
 drawMusicScreensaver();
 canvas.pushSprite(0, 0);
 }
@@ -8082,8 +8499,9 @@ sourceScreensaverMode[1] = prefs.getUChar("ssYandex", legacyScreensaverMode);
 sourceScreensaverMode[2] = prefs.getUChar("ssMailru", legacyScreensaverMode);
 sourceScreensaverMode[3] = prefs.getUChar("ssSd", legacyScreensaverMode);
 sourceScreensaverMode[4] = prefs.getUChar("ssUsb", legacyScreensaverMode);
+sdAutoAdvanceFolder = prefs.getBool("advFolder", false);
 for (int i = 0; i < 5; ++i) {
-  if (!isSourceSkinSupported(sourceSkinId[i])) sourceSkinId[i] = 0;
+  if (!isSourceSkinAllowed(sourceSkinId[i], i)) sourceSkinId[i] = 0;
   if (!isScreensaverModeSupported(sourceScreensaverMode[i])) {
     sourceScreensaverMode[i] = legacyScreensaverMode;
   }
@@ -8110,11 +8528,19 @@ prefs.putUChar("ssYandex", sourceScreensaverMode[1]);
 prefs.putUChar("ssMailru", sourceScreensaverMode[2]);
 prefs.putUChar("ssSd", sourceScreensaverMode[3]);
 prefs.putUChar("ssUsb", sourceScreensaverMode[4]);
+prefs.putBool("advFolder", sdAutoAdvanceFolder);
 prefs.end();
 }
 bool isSourceSkinSupported(int skinId) {
 return skinId == 0 || skinId == 1 || skinId == 11 ||
-       skinId == 12 || skinId == SOURCE_SKIN_CURRENT;
+       skinId == 12 || skinId == 20 || skinId == 21 ||
+       skinId == 22 || skinId == SOURCE_SKIN_CURRENT;
+}
+// Скины 21/22 (ретро-радио) доступны только для интернет-радио.
+bool isSourceSkinAllowed(int skinId, int mode) {
+if (!isSourceSkinSupported(skinId)) return false;
+if ((skinId == 21 || skinId == 22) && mode != (int)MODE_RADIO) return false;
+return true;
 }
 uint8_t activeSourceSkin() {
 const int mode = constrain((int)activeMode, (int)MODE_RADIO, (int)MODE_USB);
@@ -9148,10 +9574,16 @@ tft.setRotation(1);
 tft.setBrightness(ACTIVE_BRIGHT);
 canvas.setPsram(true);
 canvas.setColorDepth(16);
-canvas.createSprite(320, 240);
+if (canvas.createSprite(320, 240) == nullptr) {
+  Serial.printf("[MEM] canvas sprite 320x240 allocation failed (freePSRAM=%u)\n",
+                (unsigned)ESP.getFreePsram());
+}
 coverSprite.setPsram(true);
 coverSprite.setColorDepth(16);
-coverSprite.createSprite(COVER_SIZE, COVER_SIZE);
+if (coverSprite.createSprite(COVER_SIZE, COVER_SIZE) == nullptr) {
+  Serial.printf("[MEM] coverSprite %dx%d allocation failed (freePSRAM=%u)\n",
+                COVER_SIZE, COVER_SIZE, (unsigned)ESP.getFreePsram());
+}
 if (!LittleFS.begin(true)) {
 Serial.println("[FS] LittleFS mount failed");
 }
@@ -9227,6 +9659,10 @@ audio.settings.SP_PEAK_ATTACK_STEP = 220;
 audio.settings.SP_PEAK_RELEASE_STEP = 12;
 audio.settings.SP_PEAK_HOLD_CYCLES = 3;
 audio.setConnectionTimeout(2500, 6000);
+// Аудио-декодер на ядре 0: loop() (ядро 1, ARDUINO_RUNNING_CORE=1) не конкурирует
+// с декодированием. Раньше оба были на ядре 1 — станции с битрейтом >120 кбит/с
+// заикались из-за нехватки CPU на одном ядре.
+audio.setAudioTaskCore(0);
 audio.setPinout(I2S_BCLK, I2S_LRC, I2S_DOUT);
 audio.setVolume(volume);
 applyEqualizerSettings();
@@ -9238,6 +9674,10 @@ Serial.printf("[SYS] ResetReason=%d, freeDRAM=%u, freePSRAM=%u\n",
 netMutex    = xSemaphoreCreateMutex();
 ym.setMutex(netMutex);
 coverJpgBuf = (uint8_t*)ps_malloc(COVER_MAX_BYTES);
+if (!coverJpgBuf) {
+  Serial.printf("[MEM] coverJpgBuf ps_malloc(%u) failed (freePSRAM=%u), обложки отключены\n",
+                (unsigned)COVER_MAX_BYTES, (unsigned)ESP.getFreePsram());
+}
 if (netMutex) {
 xTaskCreatePinnedToCore(netBackgroundTask, "netBgTask", 16384, nullptr, 1, nullptr, 1);
 }
@@ -9275,6 +9715,7 @@ if (standbyOnBoot) {
   // Для сетевых источников оставляем экран подключения Wi-Fi и ждём сеть.
   connectWiFi();
   if (WiFi.status() == WL_CONNECTED) {
+    MDNS.end(); // защита от двойной инициализации mDNS
     MDNS.begin(MDNS_NAME);
     configTzTime(TZ_INFO, NTP_SERVER_1, NTP_SERVER_2);
     setupWebServer();
@@ -9334,6 +9775,7 @@ WiFi.reconnect();
 } else if (!wasWifiConnected) {
 wasWifiConnected = true;
 wifiBackgroundConnect = false;
+MDNS.end(); // FIX: освобождаем прежнюю mDNS-задачу перед повторной инициализацией (иначе утечка стека и abort)
 MDNS.begin(MDNS_NAME);
 configTzTime(TZ_INFO, NTP_SERVER_1, NTP_SERVER_2);
 setupWebServer();
@@ -9367,6 +9809,9 @@ needFullRedraw = true;
 if (uiState != STATE_STANDBY) {
 if (activeMode == MODE_MP3 || activeMode == MODE_USB || wifiNow) {
 audio.loop();
+if (activeMode == MODE_USB && audio.isRunning() && audio.inBufferFree() > 16384) {
+  audio.loop();
+}
 }
 }
 // Автопереход к следующему треку по окончании MP3
@@ -10317,11 +10762,13 @@ else if (activeMode == MODE_MP3 || activeMode == MODE_USB) uiState = STATE_MP3;
 else uiState = STATE_RADIO;
 needFullRedraw = true;
 }
-// --- 4. Обновление часов / RSSI раз в секунду ---
+// --- 4. Обновление часов / RSSI (на экранах плеера часы обновляются в updateLiveElements) ---
 static unsigned long lastSecTick = 0;
-if (millis() - lastSecTick >= 1000) {
+if (millis() - lastSecTick >= 15000) {
 lastSecTick = millis();
-needFullRedraw = true;
+if (uiState != STATE_RADIO && uiState != STATE_YANDEX && uiState != STATE_MAILRU && uiState != STATE_MP3) {
+  needFullRedraw = true;
+}
 }
 // --- 5. Отрисовка экрана ---
 static unsigned long lastVuMs = 0;
@@ -10329,12 +10776,15 @@ if (needFullRedraw) {
 needFullRedraw = false;
 renderFullScreen();
 lastVuMs = millis();
+if (activeMode == MODE_USB && uiState != STATE_STANDBY) audio.loop();
 } else if (musicSaverActive) {
 serviceMusicScreensaver();
+if (activeMode == MODE_USB && uiState != STATE_STANDBY) audio.loop();
 } else if ((uiState == STATE_RADIO || uiState == STATE_YANDEX ||
 uiState == STATE_MAILRU || uiState == STATE_MP3) &&
-(millis() - lastVuMs >= ((activeMode == MODE_USB) ? 100UL : VU_REFRESH_MS))) {
+(millis() - lastVuMs >= VU_REFRESH_MS)) {
 lastVuMs = millis();
 updateLiveElements();
+if (activeMode == MODE_USB && uiState != STATE_STANDBY) audio.loop();
 }
 }
