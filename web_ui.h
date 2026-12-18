@@ -811,6 +811,62 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     .st-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 0.93rem; }
     .st-url { font-size: 0.8rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .st-actions { display: flex; gap: 6px; flex-shrink: 0; }
+    /* Книжная полка: карточки-кнопки */
+    .book-shelf-item { margin-bottom: 8px; }
+    .book-card-btn {
+      display: block;
+      width: 100%;
+      text-align: left;
+      background: #173052;
+      color: #e2e8f0;
+      border: 1px solid #2b4570;
+      border-radius: 10px;
+      padding: 10px 12px;
+      min-height: 52px;
+      font-size: 0.95rem;
+      line-height: 1.25;
+      cursor: pointer;
+    }
+    .book-card-btn .book-card-title { font-weight: 700; word-break: break-word; }
+    .book-card-btn .book-card-author { color: #9db4d6; font-size: 0.82rem; margin-top: 2px; word-break: break-word; }
+    .book-card-btn .book-card-progress { color: #e6c07b; font-size: 0.78rem; margin-top: 2px; }
+    .book-chapters-list {
+      margin: 6px 0 2px 0;
+      padding: 6px 8px;
+      background: #12233b;
+      border: 1px solid #2b4570;
+      border-radius: 10px;
+      max-height: 40vh;
+      overflow-y: auto;
+    }
+    .book-chapter-item {
+      display: block;
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      color: #cbd5e1;
+      border: none;
+      border-bottom: 1px solid #22385c;
+      padding: 9px 6px;
+      font-size: 0.88rem;
+      cursor: pointer;
+    }
+    .book-chapter-item:last-child { border-bottom: none; }
+    .book-chapter-item:active { background: #1e3252; }
+    .book-chapter-item.current { color: #facc15; font-weight: 700; }
+    .book-del-btn {
+      display: block;
+      width: 100%;
+      margin-top: 8px;
+      background: var(--danger, #b91c1c);
+      color: #fff;
+      border: none;
+      border-radius: 10px;
+      padding: 10px 12px;
+      min-height: 44px;
+      font-size: 0.9rem;
+      cursor: pointer;
+    }
     .active-badge { color: #34d399; font-size: 0.82rem; margin-left: 6px; }
     .ym-badge { color: var(--ym); font-size: 0.82rem; font-weight: 600; }
     .mr-badge { color: #60a5fa; font-size: 0.82rem; font-weight: 600; }
@@ -1257,30 +1313,33 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     </div>
   </div>
 
-  <!-- КНИГА В УХЕ: ПОИСК + СПИСОК + ДОБАВЛЕНИЕ ССЫЛКИ -->
+  <!-- КНИГА В УХЕ: УПРАВЛЕНИЕ + ССЫЛКА + КНИЖНАЯ ПОЛКА -->
   <div class="card" id="bookCard" style="display:none;">
-    <h2 style="color:#e6c07b">Книга в ухе</h2>
+    <h2 style="color:#e6c07b; display:flex; align-items:center; justify-content:space-between;">
+      <span>Книга в ухе</span>
+      <button class="activate-src-btn" id="btnActivateBook" style="display:none;" onclick="activateSource('book')">▶ Включить книги</button>
+    </h2>
 
-    <div class="row" style="margin-bottom:8px;">
-      <input type="text" id="bookSearchInput" placeholder="Поиск книги или автора...">
-      <button class="ok" onclick="bookSearch()">Поиск</button>
+    <!-- Управление плеером -->
+    <div class="row" style="margin-bottom:8px; flex-wrap:wrap; gap:6px;">
+      <button class="sec-btn" onclick="bookCmd('rw')">⏪ 30с</button>
+      <button class="sec-btn" onclick="bookCmd('prev')">⏮</button>
+      <button class="ok" onclick="bookCmd('pause')" id="bookPlayBtn">⏯</button>
+      <button class="sec-btn" onclick="bookCmd('next')">⏭</button>
+      <button class="sec-btn" onclick="bookCmd('ff')">30с ⏩</button>
     </div>
 
+    <!-- Добавление книги по ссылке -->
     <div class="row" style="margin-bottom:8px;">
       <input type="text" id="bookUrlInput" placeholder="Ссылка на книгу (https://knigavuhe.org/book/...)">
       <button class="ok" onclick="bookOpenUrl()">Открыть</button>
     </div>
 
-    <div class="row" style="margin-bottom:8px;">
-      <select id="bookGenreSelect" onchange="bookLoadGenre()"></select>
-      <button class="sec-btn" onclick="bookLoadGenre()">Жанр</button>
-    </div>
+    <div id="bookStatusMsg" class="card-desc" style="margin-bottom:8px;">Добавление аудиокниг с knigavuhe.org по ссылке</div>
 
-    <div id="bookStatusMsg" class="card-desc" style="margin-bottom:8px;">Поиск и добавление аудиокниг с knigavuhe.org</div>
-
-    <div id="bookList" class="scroll-list"></div>
-
-    <div id="bookChapters" class="scroll-list" style="margin-top:8px;"></div>
+    <!-- Книжная полка (с ESP) -->
+    <div class="sec-sep" style="margin-top:4px;">Книжная полка</div>
+    <div id="bookShelf" style="margin-bottom:10px;"></div>
   </div>
 </div>
 
@@ -1323,6 +1382,7 @@ let sdLastStandby = false;
 let sdMatchedTracks = 0;
 let sdSearchTimer = null;
 let localIsUsb = false;
+let bookShelfLastMs = 0;
 
 $('cityInput').addEventListener('input', () => { cityEdited = true; });
 $('mrLinkInput').addEventListener('input', () => { mrEdited = true; });
@@ -1813,9 +1873,13 @@ async function fetchState() {
     $('btnActivateRadio').style.display = (data.standby || activeMode !== 'radio')  ? 'inline-block' : 'none';
     $('btnActivateYm').style.display    = (data.standby || activeMode !== 'yandex') ? 'inline-block' : 'none';
     $('btnActivateMr').style.display    = (data.standby || activeMode !== 'mailru') ? 'inline-block' : 'none';
+    $('btnActivateBook').style.display  = (data.standby || activeMode !== 'book')   ? 'inline-block' : 'none';
     const actLocBtn = $('btnActivateLocal');
     actLocBtn.style.display = (data.standby || activeMode !== viewMode) ? 'inline-block' : 'none';
     actLocBtn.textContent = vUsb ? '▶ Включить USB' : '▶ Включить SD';
+
+    // Автозагрузка книжной полки при открытии вкладки «Книги»
+    if (vBook && !settingsView) loadBookChapters();
 
     $('localPlaylistTitle').textContent = vUsb ? 'WINAMP PLAYLIST (USB)' : 'WINAMP PLAYLIST (microSD)';
     $('sdSearchInput').placeholder = `Фильтр папок и MP3 на ${vUsb ? 'USB' : 'microSD'}...`;
@@ -2276,74 +2340,113 @@ async function addWifiNet(doConn) {
 async function delWifiNet(idx) { await fetch('/api/wifi/del?id=' + idx, { method: 'POST' }); loadWifiList(); }
 
 /* Книга в ухе */
-let bookGenresLoaded = false;
-async function bookLoadGenres() {
-  try {
-    const r = await fetch('/api/book/genres');
-    const d = await r.json();
-    const sel = $('bookGenreSelect');
-    sel.innerHTML = (d.genres || []).map(g => `<option value="${escapeHtml(g.slug)}">${escapeHtml(g.name)}</option>`).join('');
-    bookGenresLoaded = true;
-  } catch (e) {}
-}
-async function bookSearch() {
-  const q = $('bookSearchInput').value.trim();
-  if (!q) return alert('Введите запрос');
-  $('bookStatusMsg').textContent = 'Поиск...';
-  try {
-    const r = await fetch('/api/book/search?q=' + encodeURIComponent(q));
-    const d = await r.json();
-    renderBookResults(d.results || []);
-    $('bookStatusMsg').textContent = 'Найдено: ' + (d.results || []).length;
-  } catch (e) { $('bookStatusMsg').textContent = 'Ошибка поиска'; }
-}
-async function bookLoadGenre() {
-  const slug = $('bookGenreSelect').value;
-  $('bookStatusMsg').textContent = 'Загрузка книг...';
-  try {
-    const r = await fetch('/api/book/list?slug=' + encodeURIComponent(slug));
-    const d = await r.json();
-    renderBookResults(d.results || []);
-    $('bookStatusMsg').textContent = 'Книг: ' + (d.results || []).length;
-  } catch (e) { $('bookStatusMsg').textContent = 'Ошибка загрузки'; }
-}
-function renderBookResults(results) {
-  $('bookList').innerHTML = results.map(b => `
-    <div class="station-item">
-      <div class="st-info"><div class="st-name">${escapeHtml(b.title)}</div></div>
-      <div class="st-actions"><button class="ok" onclick="bookOpenUrl('${escapeHtml(b.url)}')">Открыть</button></div>
-    </div>`).join('');
-}
+let bookOpenShelfUrl = '';  // URL раскрытой карточки книги на полке
+let bookShelfData = [];      // кэш полки (для перерисовки раскрытых глав)
+let bookOpenChapters = [];   // главы раскрытой книги
+let bookOpenChaptersTitle = '';
+let bookShelfSig = '';       // сигнатура для избежания лишних перерисовок
+
 async function bookOpenUrl(url) {
-  const u = url || $('bookUrlInput').value.trim();
+  const u = url || ($('bookUrlInput') ? $('bookUrlInput').value.trim() : '');
   if (!u) return alert('Введите ссылку на книгу');
-  $('bookStatusMsg').textContent = 'Загрузка глав...';
+  $('bookStatusMsg').textContent = 'Загрузка книги...';
   try {
     await fetch('/api/mode?m=book', { method: 'POST' });
     const r = await fetch('/api/book/open?url=' + encodeURIComponent(u), { method: 'POST' });
     const d = await r.json();
-    $('bookStatusMsg').textContent = 'Книга: ' + (d.title || '') + ' · глав: ' + (d.chapters || 0);
-    await loadBookChapters();
+    const author = d.author ? (' · ' + d.author) : '';
+    $('bookStatusMsg').textContent = 'Книга: ' + (d.title || '') + author + ' · глав: ' + (d.chapters || 0);
+    await loadBookChapters(true);
   } catch (e) { $('bookStatusMsg').textContent = 'Ошибка открытия книги'; }
 }
-async function loadBookChapters() {
+async function bookCmd(c) {
+  try {
+    await fetch('/api/book/cmd?c=' + encodeURIComponent(c), { method: 'POST' });
+    if (c === 'pause') fetchState();
+    else setTimeout(fetchState, 400);
+  } catch (e) {}
+}
+async function bookDelShelf(url) {
+  if (!confirm('Удалить книгу с полки?')) return;
+  try {
+    await fetch('/api/book/del?url=' + encodeURIComponent(url), { method: 'POST' });
+    if (bookOpenShelfUrl === url) { bookOpenShelfUrl = ''; bookOpenChapters = []; }
+    await loadBookChapters(true);
+  } catch (e) {}
+}
+async function bookPlayChapter(idx) {
+  try {
+    await fetch('/api/book/play?idx=' + idx, { method: 'POST' });
+    setTimeout(fetchState, 400);
+  } catch (e) {}
+}
+async function loadBookChapters(force) {
+  const now = Date.now();
+  if (!force && now - bookShelfLastMs < 1500) return;
+  bookShelfLastMs = now;
   try {
     const r = await fetch('/api/book/shelf');
     const d = await r.json();
-    // Показываем полку (текущую книгу) — список глав доступен через state
-    renderBookShelf(d.books || []);
+    bookShelfData = d.books || [];
+    renderBookShelf(bookShelfData);
   } catch (e) {}
 }
+// Нажатие на карточку книги: раскрыть/свернуть список глав + кнопку удалить
+async function bookToggleShelfItem(url) {
+  if (bookOpenShelfUrl === url) {
+    bookOpenShelfUrl = '';
+    bookOpenChapters = [];
+    renderBookShelf(bookShelfData);
+    return;
+  }
+  bookOpenShelfUrl = url;
+  bookOpenChapters = [];
+  renderBookShelf(bookShelfData);
+  try {
+    const r = await fetch('/api/book/chapters?url=' + encodeURIComponent(url));
+    const d = await r.json();
+    if (bookOpenShelfUrl === url) {
+      bookOpenChapters = d.chapters || [];
+      renderBookShelf(bookShelfData);
+    }
+  } catch (e) {
+    bookOpenChapters = [];
+  }
+}
 function renderBookShelf(books) {
-  if (!books.length) { $('bookChapters').innerHTML = ''; return; }
-  $('bookChapters').innerHTML = `<div class="sec-sep">Книжная полка</div>` + books.map(b => `
-    <div class="station-item">
-      <div class="st-info"><div class="st-name">${escapeHtml(b.title)}</div><div class="st-url">${b.ch}/${b.total}</div></div>
-      <div class="st-actions"><button class="ok" onclick="bookOpenUrl('${escapeHtml(b.url)}')">▶</button></div>
-    </div>`).join('');
+  const sig = JSON.stringify([books, bookOpenShelfUrl, bookOpenChapters.map(c => c.title)]);
+  if (sig === bookShelfSig) return;
+  bookShelfSig = sig;
+  if (!books.length) {
+    $('bookShelf').innerHTML = `<div class="card-desc">Полка пуста — добавьте книгу по ссылке выше.</div>`;
+    return;
+  }
+  $('bookShelf').innerHTML = books.map(b => {
+    const opened = (bookOpenShelfUrl === b.url);
+    let html = `<div class="book-shelf-item">
+      <button class="book-card-btn" onclick="bookToggleShelfItem('${escapeHtml(b.url)}')">
+        <div class="book-card-title">${escapeHtml(b.title)}</div>
+        ${b.author ? `<div class="book-card-author">${escapeHtml(b.author)}</div>` : ''}
+        <div class="book-card-progress">${opened ? '▾' : '▸'} глава ${b.ch}/${b.total}</div>
+      </button>`;
+    if (opened) {
+      let chaptersHtml = '';
+      if (bookOpenChapters.length) {
+        chaptersHtml = bookOpenChapters.map(ch => {
+          const isCur = (b.ch - 1 === ch.idx);
+          return `<button class="book-chapter-item${isCur ? ' current' : ''}" onclick="bookPlayChapter(${ch.idx})">${ch.idx + 1}. ${escapeHtml(ch.title)}</button>`;
+        }).join('');
+      } else {
+        chaptersHtml = `<div class="card-desc" style="padding:8px 6px;">Загрузка глав…</div>`;
+      }
+      html += `<div class="book-chapters-list">${chaptersHtml}</div>
+        <button class="book-del-btn" onclick="bookDelShelf('${escapeHtml(b.url)}')">✕ Удалить книгу с полки</button>`;
+    }
+    html += `</div>`;
+    return html;
+  }).join('');
 }
 
-bookLoadGenres();
 fetchState();
 </script>
 </body>

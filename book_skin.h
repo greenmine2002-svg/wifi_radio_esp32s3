@@ -11,7 +11,10 @@
 struct BookSkinState {
     String sourceName = "КНИГА В УХЕ";
     String bookTitle = "Книга не выбрана";
+    String bookAuthor = "";
+    String bookReader = "";
     String chapterTitle = "Выберите книгу в веб-интерфейсе";
+    String description = "";
     int currentChapter = 0;
     int totalChapters = 0;
     uint32_t elapsedSec = 0;
@@ -19,6 +22,10 @@ struct BookSkinState {
     uint8_t volume = 14;
     bool isPlaying = false;
     bool wifiConnected = true;
+    // Обложка книги (RGB565) — ссылка на coverSprite проекта
+    const uint16_t* cover565 = nullptr;
+    int coverW = 0;
+    int coverH = 0;
 };
 
 namespace BookSkin {
@@ -77,72 +84,157 @@ inline void drawBookTopBar(LovyanGFX& gfx, const BookSkinState& st) {
     gfx.drawString("ГР:" + String(st.volume), 280, 12);
 }
 
-inline void drawBookCoverCard(LovyanGFX& gfx, const BookSkinState& st) {
-    const int x = 9, y = 32, w = 102, h = 142;
-    gfx.fillRoundRect(x, y, w, h, 4, COL_LEATHER_MID);
-    gfx.drawRoundRect(x, y, w, h, 4, COL_GOLD);
-    gfx.drawRoundRect(x + 3, y + 3, w - 6, h - 6, 2, COL_GOLD_DIM);
-
-    // Корешок
-    gfx.fillRect(x + 1, y + 2, 10, h - 4, COL_LEATHER_DARK);
-    gfx.drawFastVLine(x + 11, y + 2, h - 4, COL_GOLD_DIM);
-    for (int by = y + 22; by < y + h - 15; by += 26) {
-        gfx.fillRect(x + 2, by, 8, 3, COL_GOLD_DIM);
+// Рисует обложку книги на левой половине (масштабирование при необходимости).
+inline void drawBookCover(LovyanGFX& gfx, const BookSkinState& st, int x, int y, int size) {
+    if (st.cover565 && st.coverW > 0 && st.coverH > 0) {
+        if (st.coverW == size && st.coverH == size) {
+            gfx.pushImage(x, y, size, size, st.cover565);
+        } else {
+            uint16_t row[160];
+            if (size > (int)(sizeof(row) / sizeof(row[0]))) return;
+            for (int dy = 0; dy < size; ++dy) {
+                const int sourceY = dy * st.coverH / size;
+                for (int dx = 0; dx < size; ++dx) {
+                    const int sourceX = dx * st.coverW / size;
+                    row[dx] = st.cover565[sourceY * st.coverW + sourceX];
+                }
+                gfx.pushImage(x, y + dy, size, 1, row);
+            }
+        }
+    } else {
+        // Заглушка-обложка
+        gfx.fillRoundRect(x, y, size, size, 6, COL_LEATHER_MID);
+        gfx.drawRoundRect(x, y, size, size, 6, COL_GOLD_DIM);
+        const int cx = x + size / 2;
+        const int cy = y + size / 2;
+        gfx.fillRect(x + 3, y + 4, 10, size - 8, COL_LEATHER_DARK);
+        setSkinFont(gfx, 16);
+        gfx.setTextDatum(lgfx::middle_center);
+        gfx.setTextColor(COL_GOLD);
+        gfx.drawString("КНИГА", cx + 8, cy - 12);
+        setSkinFont(gfx, 12);
+        gfx.setTextColor(COL_GOLD_DIM);
+        gfx.drawString("В УХЕ", cx + 8, cy + 12);
     }
-
-    // Шёлковая закладка
-    int ribX = x + w - 22;
-    gfx.fillRect(ribX, y + 1, 11, 34, COL_RIBBON_RED);
-    gfx.fillTriangle(ribX, y + 35, ribX + 5, y + 29, ribX + 10, y + 35, COL_LEATHER_MID);
-
-    // «ГЛАВА»
-    setSkinFont(gfx, 12);
-    gfx.setTextDatum(lgfx::middle_center);
-    gfx.setTextColor(COL_GOLD_DIM);
-    gfx.drawString("ГЛАВА", x + 12 + (w - 12) / 2, y + 46);
-
-    // Номер главы
-    setSkinFont(gfx, 16);
-    gfx.setTextColor(COL_GOLD);
-    String chNum = st.totalChapters > 0 ? String(st.currentChapter) : "-";
-    gfx.drawString(chNum, x + 12 + (w - 12) / 2, y + 66);
-
-    gfx.drawFastHLine(x + 28, y + 90, w - 42, COL_GOLD_DIM);
-
-    // «из N»
-    setSkinFont(gfx, 12);
-    gfx.setTextColor(COL_PAPER);
-    String totStr = st.totalChapters > 0 ? ("из " + String(st.totalChapters)) : "пусто";
-    gfx.drawString(totStr, x + 12 + (w - 12) / 2, y + 100);
+    gfx.drawRoundRect(x, y, size, size, 6, COL_GOLD);
 }
 
-inline void drawBookPaperPage(LovyanGFX& gfx, const BookSkinState& st) {
-    const int x = 116, y = 32, w = 195, h = 142;
-    // Тень + корешок
-    gfx.fillRect(x + 3, y + 3, w, h, COL_PAPER_SHADOW);
-    gfx.drawFastVLine(x + w + 1, y + 2, h, COL_LEATHER_DARK);
-    // Страница
-    gfx.fillRect(x, y, w, h, COL_PAPER);
-    gfx.fillRect(x, y, 4, h, COL_PAPER_SHADOW);
-    // Линовка
-    for (int ly = y + 28; ly < y + h - 8; ly += 22) {
-        gfx.drawFastHLine(x + 10, ly, w - 18, COL_PAPER_LINE);
-    }
-
-    // Название книги (жирно, до 2 строк)
-    setSkinFont(gfx, 16);
-    gfx.setTextColor(COL_INK_DARK);
+// Перенос текста по словам в несколько строк. Возвращает количество отрисованных
+// строк. Если текст не помещается в maxLines/до yEnd — последняя строка
+// обрезается с «...». Шрифт должен быть уже установлен.
+inline int drawBookWrappedText(LovyanGFX& gfx, const String& text, int x, int y,
+                               int maxW, int lineH, int maxLines, uint16_t color,
+                               int yEnd) {
     gfx.setTextDatum(lgfx::top_left);
-    gfx.drawString(ellipsizeBook(gfx, st.bookTitle, w - 20), x + 12, y + 10);
+    gfx.setTextColor(color);
+    if (text.length() == 0 || maxLines <= 0) return 0;
 
-    int divY = y + 58;
-    gfx.drawFastHLine(x + 12, divY, w - 24, COL_GOLD_DIM);
-    gfx.fillCircle(x + w / 2, divY, 2, COL_RIBBON_RED);
+    int line = 0;
+    int pos = 0;
+    const int len = text.length();
+    while (pos < len && line < maxLines) {
+        // Проверяем, помещается ли остаток в одну строку
+        String rest = text.substring(pos);
+        if (gfx.textWidth(rest) <= maxW) {
+            gfx.drawString(rest, x, y + line * lineH);
+            line++;
+            break;
+        }
+        // Ищем последний пробел, который помещается
+        int fit = pos;
+        int lastSpace = -1;
+        int w = 0;
+        // Посимвольный UTF-8 не нужен: считаем словами
+        int scan = pos;
+        while (scan < len) {
+            // Найти конец слова
+            int nextSpace = text.indexOf(' ', scan);
+            int wordEnd = (nextSpace < 0) ? len : nextSpace;
+            String candidate = text.substring(pos, wordEnd);
+            if (gfx.textWidth(candidate) <= maxW) {
+                lastSpace = wordEnd;
+                scan = (nextSpace < 0) ? len : nextSpace + 1;
+            } else {
+                break;
+            }
+        }
+        if (lastSpace <= pos) {
+            // Слово слишком длинное — режем по символам
+            String cut = "";
+            for (int i = pos; i < len; i++) {
+                // Учитывать границы UTF-8: не отрезать середину символа
+                int cl = 0;
+                uint8_t c = (uint8_t)text[i];
+                if (c < 0x80) cl = 1;
+                else if ((c >> 5) == 0x6) cl = 2;
+                else if ((c >> 4) == 0xE) cl = 3;
+                else if ((c >> 3) == 0x1E) cl = 4;
+                else cl = 1;
+                String test = text.substring(pos, i + cl);
+                if (gfx.textWidth(test) > maxW) break;
+                cut = test;
+                i += cl - 1;
+            }
+            if (cut.length() == 0) { // хотя бы один символ
+                cut = text.substring(pos, pos + 1);
+                while (pos < len - 1 && (((uint8_t)text[pos + 1] & 0xC0) == 0x80)) break;
+            }
+            lastSpace = pos + cut.length();
+        }
+        bool isLast = (line == maxLines - 1);
+        String lineText = text.substring(pos, lastSpace);
+        lineText.trim();
+        if (isLast) lineText = ellipsizeBook(gfx, lineText, maxW);
+        if (yEnd > 0 && (y + line * lineH + lineH) > yEnd) break;
+        gfx.drawString(lineText, x, y + line * lineH);
+        line++;
+        pos = lastSpace;
+        while (pos < len && text[pos] == ' ') pos++;
+    }
+    // Если остались слова, а строки кончились — на последней добавлено «...»
+    return line;
+}
 
-    // Название главы (сепия, до 3 строк)
+// Правая половина: автор → название → номер главы.
+inline void drawBookInfo(LovyanGFX& gfx, const BookSkinState& st, int x, int y, int w, int h) {
+    gfx.fillRoundRect(x, y, w, h, 6, COL_PAPER);
+    gfx.drawRoundRect(x, y, w, h, 6, COL_GOLD_DIM);
+
+    const int maxW = w - 20;
+    const int tx = x + 10;
+    int ty = y + 8;
+
+    // 1) Автор (12px)
     setSkinFont(gfx, 12);
+    gfx.setTextDatum(lgfx::top_left);
     gfx.setTextColor(COL_INK_SEPIA);
-    gfx.drawString(ellipsizeBook(gfx, st.chapterTitle, w - 20), x + 12, y + 68);
+    if (st.bookAuthor.length() > 0) {
+        gfx.drawString(ellipsizeBook(gfx, st.bookAuthor, maxW), tx, ty);
+    }
+    ty += 18;
+
+    // 2) Название произведения (12px — как автор), многострочное, обрезка по странице
+    //    Строки: до 4. Линия разделителя и номер главы расположены ниже.
+    setSkinFont(gfx, 12);
+    const int titleLineH = 15;
+    const int maxTitleLines = 4;
+    // Ограничим область так, чтобы не налезать на номер главы внизу панели
+    int yEnd = y + h - 28; // оставляем место под разделитель + главу
+    int linesDrawn = drawBookWrappedText(gfx, st.bookTitle, tx, ty, maxW,
+                                         titleLineH, maxTitleLines, COL_INK_DARK, yEnd);
+    ty += linesDrawn * titleLineH + 4;
+
+    // Разделитель
+    gfx.drawFastHLine(tx, ty, maxW, COL_GOLD_DIM);
+    ty += 5;
+
+    // 3) Номер главы: «Глава 2 из 5» (12px)
+    setSkinFont(gfx, 12);
+    gfx.setTextDatum(lgfx::top_left);
+    gfx.setTextColor(COL_RIBBON_RED);
+    String chLine = "Глава " + String(st.currentChapter);
+    if (st.totalChapters > 0) chLine += " из " + String(st.totalChapters);
+    gfx.drawString(ellipsizeBook(gfx, chLine, maxW), tx, ty);
 }
 
 inline void drawBookBottomDeck(LovyanGFX& gfx, const BookSkinState& st) {
@@ -186,15 +278,15 @@ inline void drawBookBottomDeck(LovyanGFX& gfx, const BookSkinState& st) {
     // Подсказка
     setSkinFont(gfx, 12);
     gfx.setTextColor(COL_GOLD_DIM);
-    gfx.drawString("Главы: веб-интерфейс", 160, yTop + 44);
+    gfx.drawString("OK: полка и главы", 160, yTop + 44);
 }
 
 inline void renderBookSkin(LovyanGFX& gfx, const BookSkinState& st) {
     gfx.fillScreen(COL_LEATHER_DARK);
-    gfx.drawRect(3, 27, 314, 152, COL_GOLD_DIM);
     drawBookTopBar(gfx, st);
-    drawBookCoverCard(gfx, st);
-    drawBookPaperPage(gfx, st);
+    // Левая половина — обложка, правая — информация
+    drawBookCover(gfx, st, 9, 34, 144);
+    drawBookInfo(gfx, st, 162, 34, 150, 142);
     drawBookBottomDeck(gfx, st);
 }
 
@@ -217,8 +309,8 @@ inline void renderBookList(LovyanGFX& gfx, const String& header,
     gfx.fillRect(pageX, pageY, pageW, pageH, COL_PAPER);
     gfx.drawRect(pageX, pageY, pageW, pageH, COL_GOLD_DIM);
 
-    const int visibleRows = 6;
-    const int rowH = 29;
+    const int visibleRows = 5;
+    const int rowH = 34;
     int total = (int)items.size();
 
     if (total == 0) {
@@ -241,7 +333,7 @@ inline void renderBookList(LovyanGFX& gfx, const String& header,
                 gfx.fillRect(pageX + 3, ry, pageW - 12, rowH - 2, COL_PAPER_ACTIVE);
                 gfx.drawRect(pageX + 3, ry, pageW - 12, rowH - 2, COL_GOLD_DIM);
             }
-            setSkinFont(gfx, sel ? 16 : 12);
+            setSkinFont(gfx, sel ? 20 : 16);
             gfx.setTextDatum(lgfx::middle_left);
             gfx.setTextColor(sel ? COL_INK_DARK : COL_INK_SEPIA);
             gfx.drawString(ellipsizeBook(gfx, items[idx], pageW - 26), pageX + 13, ry + rowH / 2);

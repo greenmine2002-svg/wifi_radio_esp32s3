@@ -34,30 +34,12 @@ static bool updateScreensaverCoverFromJpg(const uint8_t* jpgData, size_t jpgLen)
   return hasValidCoverArt;
 }
 
-// Отрисовка названия трека поверх обложки
+// Отрисовка названия трека поверх обложки (красивая + прокрутка)
 static void drawCoverTrackOverlay(const char* trackTitle) {
   constexpr int textX = 160;
   constexpr int textY = 218;
   const char* text = (trackTitle && trackTitle[0]) ? trackTitle : "No Track Info";
-  setRussianFont(12);
-  canvas.setTextDatum(MC_DATUM);
-
-  String s(text);
-  const int maxTextW = kCoverSize - 16;
-  while (s.length() > 3 && canvas.textWidth(s) > maxTextW) {
-    int cut = s.length() - 1;
-    while (cut > 0 && (((uint8_t)s[cut] & 0xC0) == 0x80)) --cut;
-    s.remove(cut);
-  }
-  if (s.length() < strlen(text)) {
-    s += "...";
-  }
-
-  canvas.setTextColor(0x0000);
-  canvas.drawString(s, textX + 1, textY + 1);
-  canvas.setTextColor(0xFFFF);
-  canvas.drawString(s, textX, textY);
-  canvas.setTextDatum(TL_DATUM);
+  drawScreensaverMarquee(text, 16, textX, textY, kCoverSize - 16, 0xFFFF, 0x0000);
 }
 
 static void drawScreensaverCoverArt(float phase, float levelL, float levelR, const char* trackTitle) {
@@ -123,11 +105,13 @@ static void drawScreensaverCoverArt(float phase, float levelL, float levelR, con
     constexpr int boxY = 4;
     constexpr int boxW = 36;
     constexpr int boxH = 232;
-    constexpr int kSegs = 30;
+    // Зазор от рамки 1px, зазор между сегментами 4px, закруглённые углы.
+    constexpr int kSegs = 15;
     constexpr int segW = 28;
-    constexpr int segH = 4;
-    constexpr int segStep = 7;
-    constexpr int baseY = 236;
+    constexpr int segH = 11;
+    constexpr int segGap = 4;
+    constexpr int segRadius = 3;
+    constexpr int segTopY = boxY + 1; // зазор от верхней рамки 1px
 
     canvas.fillRoundRect(boxX, boxY, boxW, boxH, 5, 0x0821);
     canvas.drawRoundRect(boxX, boxY, boxW, boxH, 5, 0x2967);
@@ -144,16 +128,17 @@ static void drawScreensaverCoverArt(float phase, float levelL, float levelR, con
     const int segX = boxX + (boxW - segW) / 2;
 
     for (int s = 0; s < kSegs; ++s) {
-      const int sy = baseY - (s + 1) * segStep;
+      // Сегменты снизу вверх: y = segTopY + (kSegs-1-s)*(segH+segGap)
+      const int sy = segTopY + (kSegs - 1 - s) * (segH + segGap);
       // Более тёмные сегменты для комфортной ночной работы с экрана.
       uint16_t onCol = 0x04D3;
       uint16_t offCol = 0x0842;
-      if (s >= 26) { onCol = 0x7800; offCol = 0x0842; }
-      else if (s >= 20) { onCol = 0x7A40; offCol = 0x0842; }
-      else if (s >= 13) { onCol = 0x7813; offCol = 0x0842; }
+      if (s >= 13) { onCol = 0x7800; offCol = 0x0842; }
+      else if (s >= 11) { onCol = 0x7A40; offCol = 0x0842; }
+      else if (s >= 7) { onCol = 0x7813; offCol = 0x0842; }
 
       const bool isLit = (s < activeSegs) || (s == peakSeg - 1 && peakSeg > 0);
-      canvas.fillRoundRect(segX, sy, segW, segH, 1, isLit ? onCol : offCol);
+      canvas.fillRoundRect(segX, sy, segW, segH, segRadius, isLit ? onCol : offCol);
     }
 
   };
@@ -216,7 +201,7 @@ static void drawScreensaverFullCoverDimVU(
   if (targetR <= 0.001f) { smoothR = peakR = 0.0f; }
 
   constexpr int W = 320, H = 240;
-  constexpr int framePx = 4, vuW = 12, vuGap = 4;
+  constexpr int framePx = 4, vuW = 12, vuGap = 1;
   constexpr int leftVuX = framePx + vuGap;
   constexpr int rightVuX = W - framePx - vuGap - vuW;
   constexpr int coverX = leftVuX + vuW + vuGap;
@@ -241,13 +226,17 @@ static void drawScreensaverFullCoverDimVU(
     }
   }
 
-  constexpr int segments = 24;
-  constexpr int segH = 7, segGap = 2;
-  constexpr int totalVuH = segments * segH + (segments - 1) * segGap;
-  constexpr int vuTopY = (H - totalVuH) / 2;
+  // Индикаторы: зазор от рамки 1px, зазор между сегментами 1px, закруглённые углы.
+  // Рабочая высота = H - 2*framePx - 2 (по 1px от рамки сверху и снизу) = 230.
+  // segments*(segH+1)-1 = 230 → 21 * 11 = 231 (точное заполнение).
+  constexpr int segments = 21;
+  constexpr int segH = 10, segGap = 1;
+  constexpr int segRadius = 3;
+  constexpr int totalVuH = segments * segH + (segments - 1) * segGap; // 230
+  constexpr int vuTopY = framePx + 1;
 
   auto drawDimVu = [&](int x, float level, float peak) {
-    canvas.fillRect(x - 1, vuTopY - 2, vuW + 2, totalVuH + 4, 0x0000);
+    canvas.fillRect(x - 1, vuTopY - 1, vuW + 2, totalVuH + 2, 0x0000);
     int activeSegs = constrain((int)(level * segments + 0.5f), 0, segments);
     int peakSeg = constrain((int)(peak * segments), 0, segments - 1);
     for (int i = 0; i < segments; ++i) {
@@ -257,9 +246,9 @@ static void drawScreensaverFullCoverDimVU(
         ? canvas.color565(24, 115, 58)
         : (ratio < 0.85f ? canvas.color565(125, 100, 24) : canvas.color565(128, 30, 26));
       uint16_t dimCol = canvas.color565(14, 16, 20);
-      canvas.fillRect(x, y, vuW, segH, i < activeSegs ? activeCol : dimCol);
+      canvas.fillRoundRect(x, y, vuW, segH, segRadius, i < activeSegs ? activeCol : dimCol);
       if (i == peakSeg && peak > 0.04f) {
-        canvas.fillRect(x, y, vuW, 2, canvas.color565(145, 145, 150));
+        canvas.fillRoundRect(x, y, vuW, 2, segRadius, canvas.color565(145, 145, 150));
       }
     }
   };
@@ -273,21 +262,8 @@ static void drawScreensaverFullCoverDimVU(
   canvas.fillRect(W - framePx, 0, framePx, H, 0x0000);
 
   if (trackTitle && trackTitle[0]) {
-    setRussianFont(12);
-    canvas.setTextDatum(MC_DATUM);
-    String s(trackTitle);
-    while (s.length() > 3 && canvas.textWidth(s) > coverW - 12) {
-      int cut = s.length() - 1;
-      while (cut > 0 && (((uint8_t)s[cut] & 0xC0) == 0x80)) --cut;
-      s.remove(cut);
-    }
-    if (s.length() < strlen(trackTitle)) s += "...";
-    canvas.setTextColor(0x0000);
-    canvas.drawString(s, coverX + coverW / 2 + 1, H - framePx - 11 + 1);
-    canvas.drawString(s, coverX + coverW / 2 - 1, H - framePx - 11 + 1);
-    canvas.setTextColor(canvas.color565(235, 238, 242));
-    canvas.drawString(s, coverX + coverW / 2, H - framePx - 11);
-    canvas.setTextDatum(TL_DATUM);
+    drawScreensaverMarquee(trackTitle, 20, coverX + coverW / 2, H - framePx - 12,
+                           coverW - 12, canvas.color565(235, 238, 242), 0x0000);
   }
 }
 
@@ -365,20 +341,7 @@ static void drawScreensaverFullCoverSideVU(
   drawSideVu(284, smoothR, peakR);
 
   if (trackTitle && trackTitle[0]) {
-    setRussianFont(12);
-    String s(trackTitle);
-    while (s.length() > 3 && canvas.textWidth(s) > coverSize - 16) {
-      int cut = s.length() - 1;
-      while (cut > 0 && (((uint8_t)s[cut] & 0xC0) == 0x80)) --cut;
-      s.remove(cut);
-    }
-    if (s.length() < strlen(trackTitle)) s += "...";
-    canvas.setTextDatum(MC_DATUM);
-    canvas.setTextColor(0x0000);
-    canvas.drawString(s, 160 + 1, 224 + 1);
-    canvas.drawString(s, 160 - 1, 224 + 1);
-    canvas.setTextColor(canvas.color565(235, 238, 242));
-    canvas.drawString(s, 160, 224);
-    canvas.setTextDatum(TL_DATUM);
+    drawScreensaverMarquee(trackTitle, 16, 160, 224, coverSize - 16,
+                           canvas.color565(235, 238, 242), 0x0000);
   }
 }

@@ -357,7 +357,7 @@ void enterYandexMode();
 void enterMailruMode();
 void enterBookMode();
 void bookPlayCurrentChapter(uint32_t resumeBytePos = 0);
-bool bookOpenByUrl(const String& url);
+bool bookOpenByUrl(const String& url, bool autoPlay = true);
 void drawBookListScreen();
 void playMp3Track(int index);
 void playNextMp3Track();
@@ -1073,19 +1073,20 @@ bool    ymEofPending   = false;
 bool    mrEofPending   = false;
 bool    bookEofPending = false;
 uint32_t bookResumePos = 0; // отложенная позиция возобновления (байты), 0 = нет
+unsigned long bookResumeWaitStartMs = 0; // когда начали ждать готовности файла для resume
 // Книжный UI: под-экран и курсоры
 enum BookScreen {
   BOOK_SCR_PLAYER = 0,
-  BOOK_SCR_ROOT,      // выбор: Полка / Жанры
   BOOK_SCR_SHELF,     // книжная полка
-  BOOK_SCR_GENRES,    // список жанров
-  BOOK_SCR_GENRE_BOOKS // список книг жанра
+  BOOK_SCR_CARD       // карточка книги: главы + кнопка «Удалить»
 };
 BookScreen bookScreen = BOOK_SCR_PLAYER;
 int bookMenuCursor = 0;
 int bookGenreIdx = 0;
-std::vector<BookSearchItem> bookList; // текущий список книг
+std::vector<BookSearchItem> bookList; // текущий список книг (ветка веб/каталог)
 String bookStatusText = "";
+String bookCardUrl = "";      // URL книги, открытой в карточке
+int bookCardChapterCursor = 0; // курсор списка глав в карточке
 // Файловый менеджер microSD (Winamp)
 String   sdBrowsePath     = "/";
 String   sdPlayPath       = "";
@@ -3850,15 +3851,24 @@ canvas.startWrite();
 if (activeMode == MODE_BOOK) {
   BookSkinState bs;
   bs.bookTitle = bookSource.getBookTitle();
+  bs.bookAuthor = bookSource.getBookAuthor();
+  bs.bookReader = bookSource.getBookReader();
+  bs.description = bookSource.getBookDescription();
   const BookChapter* bch = bookSource.getCurrentChapter();
   bs.chapterTitle = bch ? bch->title : "";
   bs.currentChapter = bookSource.getCurrentIndex() + 1;
   bs.totalChapters = (int)bookSource.getChapterCount();
   bs.elapsedSec = (uint32_t)audio.getAudioCurrentTime();
-  bs.totalSec = bch ? bch->duration : 0;
+  uint32_t fileDur = audio.getAudioFileDuration();
+  bs.totalSec = fileDur > 0 ? fileDur : (bch ? bch->duration : 0);
   bs.volume = (volume * 100 + 10) / 21;
   bs.isPlaying = !audioPaused && audio.isRunning();
   bs.wifiConnected = (WiFi.status() == WL_CONNECTED);
+  if (hasCoverArt && coverSprite.width() > 0 && coverSprite.height() > 0) {
+    bs.cover565 = static_cast<const uint16_t*>(coverSprite.getBuffer());
+    bs.coverW = coverSprite.width();
+    bs.coverH = coverSprite.height();
+  }
   BookSkin::renderBookSkin(canvas, bs);
 } else {
   renderPlayerSkin(canvas, state);
@@ -3867,40 +3877,36 @@ canvas.endWrite();
 drawToastOverlay();
 canvas.pushSprite(0, 0);
 }
-// --- Отрисовка книжных экранов-списков (меню разделов, жанры, книги, полка, оглавление) ---
+// --- Отрисовка книжных экранов-списков (книжная полка, карточка книги) ---
 void drawBookListScreen() {
 canvas.startWrite();
 std::vector<String> items;
 String header, footer;
 
-if (bookScreen == BOOK_SCR_ROOT) {
-  header = "АУДИОКНИГИ: РАЗДЕЛЫ";
-  items.push_back("Книжная полка (" + String(bookSource.getBookshelf().size()) + ")");
-  items.push_back("Каталог по жанрам");
-  footer = "OK: открыть   УДЕРЖ.: к плееру";
-} else if (bookScreen == BOOK_SCR_SHELF) {
+if (bookScreen == BOOK_SCR_SHELF) {
   header = "КНИЖНАЯ ПОЛКА";
+  items.push_back("◀ К плееру");
   const auto& shelf = bookSource.getBookshelf();
   for (const auto& b : shelf) {
-    items.push_back(b.title + "  [" + String(b.chapterIndex + 1) + "/" + String(b.totalChapters) + "]");
-  }
-  footer = "OK: продолжить   УДЕРЖ.: назад";
-} else if (bookScreen == BOOK_SCR_GENRES) {
-  header = "ВЫБОР ЖАНРА";
-  size_t count = 0;
-  const GenreItem* genres = KnigaVUhSource::getGenres(count);
-  for (size_t i = 0; i < count; ++i) items.push_back(String(genres[i].name));
-  footer = "OK: открыть   УДЕРЖ.: назад";
-} else if (bookScreen == BOOK_SCR_GENRE_BOOKS) {
-  size_t count = 0;
-  const GenreItem* genres = KnigaVUhSource::getGenres(count);
-  header = String(genres[bookGenreIdx].name);
-  for (const auto& b : bookList) {
     String label = b.title;
     if (b.author.length() > 0) label += " — " + b.author;
+    label += "  [" + String(b.chapterIndex + 1) + "/" + String(b.totalChapters) + "]";
     items.push_back(label);
   }
-  footer = "OK: открыть книгу   УДЕРЖ.: назад";
+  footer = "OK: открыть книгу   УДЕРЖ.: к плееру";
+} else if (bookScreen == BOOK_SCR_CARD) {
+  // Карточка книги: список глав (с номерами) + кнопка «Удалить» внизу.
+  header = bookSource.getBookTitle();
+  if (bookSource.getBookAuthor().length() > 0) header += " — " + bookSource.getBookAuthor();
+  size_t chCount = bookSource.getChapterCount();
+  for (size_t i = 0; i < chCount; ++i) {
+    const BookChapter* ch = bookSource.getChapter(i);
+    String title = ch ? ch->title : "";
+    if (title.length() == 0) title = "Глава";
+    items.push_back(String(i + 1) + ". " + title);
+  }
+  items.push_back("✕ Удалить книгу");
+  footer = "OK: играть / удалить   УДЕРЖ.: назад";
 } else { // BOOK_SCR_PLAYER (не список) — рисуем плеер
   canvas.endWrite();
   return;
@@ -5724,17 +5730,36 @@ trackName = ch->title;
 trackArtist = bookSource.getBookTitle();
 streamRawTitle = bookSource.getBookTitle();
 streamStationName = "Книга в ухе";
-requestCoverArt("", "");
+String coverUrl = bookSource.getBookCoverUrl();
+if (coverUrl.length() > 10) {
+  requestDirectCoverUrl(coverUrl, bookSource.getBookAuthor(), bookSource.getBookTitle());
+} else {
+  requestCoverArt("", "");
+}
 Serial.printf("[Book] play ch#%d/%d: %s\n  url=%s\n",
   bookSource.getCurrentIndex() + 1,
   (int)bookSource.getChapterCount(),
   ch->title.c_str(), ch->url.c_str());
 audio.connecttohost(ch->url.c_str(), "", "");
 bookResumePos = resumeBytePos; // применим setAudioFilePosition после старта потока
+bookResumeWaitStartMs = (resumeBytePos > 0) ? millis() : 0;
 needFullRedraw = true;
 }
+// Нормализация ссылки на книгу: мобильный домен m.knigavuhe.org и www.
+// приводятся к основному https://knigavuhe.org/...
+String normalizeBookUrl(String url) {
+  url.trim();
+  url.replace("://m.knigavuhe.org", "://knigavuhe.org");
+  url.replace("://www.knigavuhe.org", "://knigavuhe.org");
+  // Если пользователь вставил ссылку без схемы — добавим https://
+  if (url.length() > 0 && url.startsWith("knigavuhe.")) url = "https://" + url;
+  if (url.length() > 0 && url.startsWith("/book/")) url = "https://knigavuhe.org" + url;
+  return url;
+}
 // Открыть книгу по URL (загружает список глав). Возвращает true при успехе.
-bool bookOpenByUrl(const String& url) {
+// При autoPlay=false книга только загружается (для карточки), не начинает играть.
+bool bookOpenByUrl(const String& rawUrl, bool autoPlay) {
+String url = normalizeBookUrl(rawUrl);
 audio.stopSong();
 cancelCoverArt();
 audioPaused = false;
@@ -5747,7 +5772,15 @@ if (!bookSource.loadBook(url, true)) {
   needFullRedraw = true;
   return false;
 }
-bookPlayCurrentChapter(bookSource.getSavedBytePos());
+if (autoPlay) {
+  bookPlayCurrentChapter(bookSource.getSavedBytePos());
+} else {
+  // Загружаем обложку книги для карточки
+  String coverUrl = bookSource.getBookCoverUrl();
+  if (coverUrl.length() > 10) {
+    requestDirectCoverUrl(coverUrl, bookSource.getBookAuthor(), bookSource.getBookTitle());
+  }
+}
 return true;
 }
 void playMp3Track(int index) {
@@ -6343,6 +6376,7 @@ json += "\"station\":\"" + jsonEscape(stName) + "\",";
 json += "\"title\":\"" + jsonEscape(streamRawTitle) + "\",";
 json += "\"meta\":\"" + jsonEscape(formatStreamInfoLine()) + "\",";
 json += "\"bookTitle\":\"" + jsonEscape(bookSource.getBookTitle()) + "\",";
+json += "\"bookAuthor\":\"" + jsonEscape(bookSource.getBookAuthor()) + "\",";
 json += "\"bookChapter\":" + String(bookSource.getCurrentIndex() + 1) + ",";
 json += "\"bookChapterCount\":" + String(bookSource.getChapterCount()) + ",";
 json += "\"cover\":\"" + jsonEscape(currentCoverUrl) + "\",";
@@ -6744,7 +6778,7 @@ if (!server.hasArg("url")) { server.send(400, "text/plain", "No url"); return; }
 String url = server.arg("url");
 activeMode = MODE_BOOK;
 if (bookOpenByUrl(url)) {
-  server.send(200, "application/json", "{\"ok\":true,\"chapters\":" + String(bookSource.getChapterCount()) + ",\"title\":\"" + jsonEscape(bookSource.getBookTitle()) + "\"}");
+  server.send(200, "application/json", "{\"ok\":true,\"chapters\":" + String(bookSource.getChapterCount()) + ",\"title\":\"" + jsonEscape(bookSource.getBookTitle()) + "\",\"author\":\"" + jsonEscape(bookSource.getBookAuthor()) + "\",\"cover\":\"" + jsonEscape(bookSource.getBookCoverUrl()) + "\",\"description\":\"" + jsonEscape(bookSource.getBookDescription()) + "\"}");
 } else {
   server.send(500, "text/plain", "Failed to load book");
 }
@@ -6769,16 +6803,52 @@ if (c == "next") {
   audio.pauseResume();
   audioPaused = !audioPaused;
   if (audioPaused) bookSource.saveProgress(audio.getAudioFilePosition());
+} else if (c == "ff") {
+  // Перемотка вперёд на 30 секунд внутри главы
+  audio.setTimeOffset(30);
+  bookSource.saveProgress(audio.getAudioFilePosition());
+} else if (c == "rw") {
+  // Перемотка назад на 30 секунд внутри главы
+  audio.setTimeOffset(-30);
+  bookSource.saveProgress(audio.getAudioFilePosition());
 }
 needFullRedraw = true;
 server.send(200, "text/plain", "OK");
+});
+server.on("/api/book/add", HTTP_POST, []() {
+// Добавить текущую открытую книгу на полку
+bookSource.addCurrentToShelf();
+server.send(200, "text/plain", "OK");
+});
+server.on("/api/book/del", HTTP_POST, []() {
+String url = server.hasArg("url") ? server.arg("url") : "";
+if (url.length() == 0) { server.send(400, "text/plain", "No url"); return; }
+bool ok = bookSource.removeFromShelf(url);
+server.send(200, "text/plain", ok ? "OK" : "NOT_FOUND");
 });
 server.on("/api/book/shelf", HTTP_GET, []() {
 const auto& shelf = bookSource.getBookshelf();
 String json = "{\"books\":[";
 for (size_t i = 0; i < shelf.size(); ++i) {
   if (i) json += ",";
-  json += "{\"title\":\"" + jsonEscape(shelf[i].title) + "\",\"url\":\"" + jsonEscape(shelf[i].url) + "\",\"ch\":" + String(shelf[i].chapterIndex + 1) + ",\"total\":" + String(shelf[i].totalChapters) + "}";
+  json += "{\"title\":\"" + jsonEscape(shelf[i].title) + "\",\"author\":\"" + jsonEscape(shelf[i].author) + "\",\"url\":\"" + jsonEscape(shelf[i].url) + "\",\"ch\":" + String(shelf[i].chapterIndex + 1) + ",\"total\":" + String(shelf[i].totalChapters) + "}";
+}
+json += "]}";
+server.send(200, "application/json", json);
+});
+server.on("/api/book/chapters", HTTP_GET, []() {
+String url = server.hasArg("url") ? server.arg("url") : "";
+if (url.length() == 0) { server.send(400, "text/plain", "No url"); return; }
+url = normalizeBookUrl(url);
+std::vector<BookChapter> chapters;
+String title;
+String json = "{\"ok\":false,\"title\":\"\",\"chapters\":[";
+if (bookSource.fetchChaptersList(url, chapters, title)) {
+  json = "{\"ok\":true,\"title\":\"" + jsonEscape(title) + "\",\"chapters\":[";
+  for (size_t i = 0; i < chapters.size(); ++i) {
+    if (i) json += ",";
+    json += "{\"title\":\"" + jsonEscape(chapters[i].title) + "\",\"idx\":" + String(i) + ",\"dur\":" + String(chapters[i].duration) + "}";
+  }
 }
 json += "]}";
 server.send(200, "application/json", json);
@@ -10157,14 +10227,30 @@ if (activeMode == MODE_USB && audio.isRunning() && audio.inBufferFree() > 16384)
 }
 }
 }
-// Возобновление позиции внутри главы аудиокниги после старта потока
+// Возобновление позиции внутри главы аудиокниги после старта потока.
+// ПРИМЕНЯЕМ только когда файл полностью распознан (есть размер файла, длительность
+// и битрейт). Если применить слишком рано (пока m_audioDataSize == 0), библиотека
+// считает m_samples_since_start с делением на 0 → время прыгает/сбрасывается.
 if (bookResumePos > 0 && activeMode == MODE_BOOK) {
-if (audio.isRunning() && audio.getBitRate() > 0) {
-  if (audio.setAudioFilePosition(bookResumePos)) {
-    Serial.printf("[Book] resumed at %u bytes\n", bookResumePos);
+  if (audio.isRunning() && audio.getBitRate() > 0 &&
+      audio.getFileSize() > 0 && audio.getAudioFileDuration() > 0) {
+    uint32_t fsize = audio.getFileSize();
+    uint32_t pos = bookResumePos;
+    if (pos >= fsize) {
+      // Сохранённая позиция вне файла → начинаем с начала
+      Serial.printf("[Book] resume pos %u >= fileSize %u -> start from 0\n", pos, fsize);
+      bookResumePos = 0;
+    } else {
+      if (audio.setAudioFilePosition(pos)) {
+        Serial.printf("[Book] resumed at %u bytes\n", pos);
+      }
+      bookResumePos = 0;
+    }
+  } else if (bookResumeWaitStartMs > 0 && millis() - bookResumeWaitStartMs > 8000) {
+    // Долго не готово (нет размера/длительности) — начинаем с начала, чтобы не залипнуть
+    Serial.printf("[Book] resume timeout -> start from 0\n");
+    bookResumePos = 0;
   }
-  bookResumePos = 0;
-}
 }
 // Периодическое сохранение позиции внутри главы аудиокниги
 if (activeMode == MODE_BOOK && uiState != STATE_STANDBY && !audioPaused && audio.isRunning()) {
@@ -10203,13 +10289,20 @@ queueMailruCmd(MR_CMD_NEXT);
 if (bookEofPending) {
 bookEofPending = false;
 if (activeMode == MODE_BOOK && uiState != STATE_STANDBY) {
+int curCh = bookSource.getCurrentIndex();
+int totCh = (int)bookSource.getChapterCount();
 audio.stopSong();
 cancelCoverArt();
+bookResumePos = 0; // сброс отложенной позиции, чтобы не применить её к новой главе
+bookResumeWaitStartMs = 0;
 if (bookSource.nextChapter()) {
   bookSource.saveProgress(0);
+  Serial.printf("[Book] EOF ch#%d/%d -> next ch#%d\n", curCh + 1, totCh, bookSource.getCurrentIndex() + 1);
   bookPlayCurrentChapter(0);
 } else {
   // Книга закончена
+  Serial.printf("[Book] EOF ch#%d/%d -> end of book\n", curCh + 1, totCh);
+  bookSource.saveProgress(0); // сбросить позицию, чтобы следующее открытие началось с начала
   audioPaused = true;
   needFullRedraw = true;
 }
@@ -10335,13 +10428,10 @@ if(!irLearning) { int n = IR_ACTION_COUNT + 1; irLearnCursor=((irLearnCursor+enc
 #endif
 needFullRedraw=true;
 } else if (uiState == STATE_BOOK_MENU || uiState == STATE_BOOK_CHAPTERS) {
-// Навигация курсора в книжных списках (разделы/жанры/книги/полка/оглавление)
+// Навигация курсора в книжных списках (полка / карточка с главами)
 int bCount = 0;
-if (bookScreen == BOOK_SCR_ROOT) bCount = 2;
-else if (bookScreen == BOOK_SCR_SHELF) bCount = (int)bookSource.getBookshelf().size();
-else if (bookScreen == BOOK_SCR_GENRES) { size_t c = 0; KnigaVUhSource::getGenres(c); bCount = (int)c; }
-else if (bookScreen == BOOK_SCR_GENRE_BOOKS) bCount = (int)bookList.size();
-else bCount = (int)bookSource.getChapterCount();
+if (bookScreen == BOOK_SCR_SHELF) bCount = (int)bookSource.getBookshelf().size() + 1; // +1 пункт «К плееру»
+else if (bookScreen == BOOK_SCR_CARD) bCount = (int)bookSource.getChapterCount() + 1; // +1 кнопка «Удалить»
 if (bCount > 0) {
   bookMenuCursor = ((bookMenuCursor + encDelta) % bCount + bCount) % bCount;
   menuLastActivity = nowEnc;
@@ -10657,13 +10747,18 @@ uiState = STATE_MP3_MENU;
 menuLastActivity = millis();
 needFullRedraw = true;
 } else if (uiState == STATE_BOOK_MENU || uiState == STATE_BOOK_CHAPTERS) {
-// Долгое нажатие в книжном списке = назад (или к плееру)
-if (bookScreen == BOOK_SCR_GENRE_BOOKS) { bookScreen = BOOK_SCR_GENRES; }
-else if (bookScreen == BOOK_SCR_SHELF || bookScreen == BOOK_SCR_GENRES) { bookScreen = BOOK_SCR_ROOT; }
-else { bookScreen = BOOK_SCR_PLAYER; uiState = STATE_BOOK; }
-bookMenuCursor = 0;
+// Долгое нажатие в книжном списке = назад
+if (bookScreen == BOOK_SCR_CARD) {
+  bookScreen = BOOK_SCR_SHELF;
+  bookMenuCursor = 1;
+  needFullRedraw = true;
+} else { // BOOK_SCR_SHELF → к плееру
+  bookScreen = BOOK_SCR_PLAYER;
+  uiState = STATE_BOOK;
+  bookMenuCursor = 0;
+  needFullRedraw = true;
+}
 menuLastActivity = millis();
-needFullRedraw = true;
 } else {
 cycleNextMode();
 }
@@ -10843,43 +10938,52 @@ menuLastActivity = millis();
 needFullRedraw = true;
 }
 } else if (uiState == STATE_BOOK) {
-// На экране плеера книги: короткое нажатие = открыть меню разделов (Полка / Жанры)
-bookScreen = BOOK_SCR_ROOT;
+// На экране плеера книги: короткое нажатие = сразу книжная полка
+bookScreen = BOOK_SCR_SHELF;
 bookMenuCursor = 0;
 uiState = STATE_BOOK_MENU;
 menuLastActivity = millis();
 needFullRedraw = true;
 } else if (uiState == STATE_BOOK_MENU || uiState == STATE_BOOK_CHAPTERS) {
 // Выбор пункта в книжном списке
-if (bookScreen == BOOK_SCR_ROOT) {
-  if (bookMenuCursor == 0) { bookScreen = BOOK_SCR_SHELF; bookMenuCursor = 0; }
-  else { bookScreen = BOOK_SCR_GENRES; bookMenuCursor = 0; }
-  needFullRedraw = true;
-} else if (bookScreen == BOOK_SCR_SHELF) {
+if (bookScreen == BOOK_SCR_SHELF) {
   const auto& shelf = bookSource.getBookshelf();
-  if (bookMenuCursor >= 0 && bookMenuCursor < (int)shelf.size()) {
-    String url = shelf[bookMenuCursor].url;
-    if (bookOpenByUrl(url)) { bookScreen = BOOK_SCR_PLAYER; uiState = STATE_BOOK; }
-  }
-  needFullRedraw = true;
-} else if (bookScreen == BOOK_SCR_GENRES) {
-  size_t count = 0;
-  const GenreItem* genres = KnigaVUhSource::getGenres(count);
-  if (bookMenuCursor >= 0 && bookMenuCursor < (int)count) {
-    bookGenreIdx = bookMenuCursor;
-    audio.stopSong(); cancelCoverArt(); delay(150);
-    if (bookSource.loadGenre(genres[bookGenreIdx].slug, bookList, 1, true, 20)) {
-      bookScreen = BOOK_SCR_GENRE_BOOKS;
-      bookMenuCursor = 0;
-    } else {
-      showToast("Ошибка загрузки", false);
+  if (bookMenuCursor == 0) {
+    // Пункт «К плееру» — вернуться к плееру
+    bookScreen = BOOK_SCR_PLAYER;
+    uiState = STATE_BOOK;
+    needFullRedraw = true;
+  } else {
+    int sIdx = bookMenuCursor - 1;
+    if (sIdx >= 0 && sIdx < (int)shelf.size()) {
+      String url = shelf[sIdx].url;
+      // Открываем книгу (главы) без автовоспроизведения → показываем карточку
+      if (bookOpenByUrl(url, false)) {
+        bookCardUrl = url;
+        bookCardChapterCursor = bookSource.getCurrentIndex();
+        bookScreen = BOOK_SCR_CARD;
+        bookMenuCursor = bookSource.getCurrentIndex();
+        uiState = STATE_BOOK_CHAPTERS;
+      }
     }
+    needFullRedraw = true;
   }
-  needFullRedraw = true;
-} else if (bookScreen == BOOK_SCR_GENRE_BOOKS) {
-  if (bookMenuCursor >= 0 && bookMenuCursor < (int)bookList.size()) {
-    String url = bookList[bookMenuCursor].url;
-    if (bookOpenByUrl(url)) { bookScreen = BOOK_SCR_PLAYER; uiState = STATE_BOOK; }
+} else if (bookScreen == BOOK_SCR_CARD) {
+  int chCount = (int)bookSource.getChapterCount();
+  if (bookMenuCursor >= chCount) {
+    // Кнопка «Удалить книгу» внизу списка глав
+    String url = bookCardUrl.length() > 0 ? bookCardUrl : bookSource.getBookUrl();
+    if (url.length() > 0 && bookSource.removeFromShelf(url)) {
+      showToast("Книга удалена с полки", true);
+    }
+    bookScreen = BOOK_SCR_SHELF;
+    bookMenuCursor = 0;
+    uiState = STATE_BOOK_MENU;
+  } else if (bookSource.setChapter((size_t)bookMenuCursor)) {
+    // Выбор главы = запустить воспроизведение и перейти в плеер
+    bookPlayCurrentChapter(0);
+    bookScreen = BOOK_SCR_PLAYER;
+    uiState = STATE_BOOK;
   }
   needFullRedraw = true;
 }

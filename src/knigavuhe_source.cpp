@@ -205,6 +205,40 @@ bool KnigaVUhSource::parseBookListFromHtml(const char* html,
             }
         }
 
+        // Обложка: <img class="bookitem_cover_img" src="...">
+        String coverUrl = "";
+        const char* coverImg = strstr(itemStart, "bookitem_cover_img");
+        if (coverImg && coverImg < htmlEnd) {
+            const char* srcPos = strstr(coverImg, "src=\"");
+            if (srcPos && srcPos < htmlEnd) {
+                srcPos += 5; // после src="
+                const char* srcEnd = strchr(srcPos, '"');
+                if (srcEnd && srcEnd < htmlEnd) {
+                    coverUrl = String(srcPos, srcEnd - srcPos);
+                    coverUrl = decodeHtmlEntities(coverUrl);
+                }
+            }
+        }
+
+        // Аннотация: <div class="bookitem_about">...</div>
+        String about = "";
+        const char* aboutDiv = strstr(itemStart, "bookitem_about");
+        if (aboutDiv && aboutDiv < htmlEnd) {
+            const char* aboutOpen = strchr(aboutDiv, '>');
+            const char* aboutClose = aboutOpen ? strstr(aboutOpen, "</div>") : nullptr;
+            if (aboutOpen && aboutClose && aboutClose < aboutOpen + 1200) {
+                about = String(aboutOpen + 1, aboutClose - (aboutOpen + 1));
+                int lt;
+                while ((lt = about.indexOf('<')) != -1) {
+                    int gt = about.indexOf('>', lt);
+                    if (gt == -1) break;
+                    about.remove(lt, gt - lt + 1);
+                }
+                about = decodeHtmlEntities(about);
+                about.trim();
+            }
+        }
+
         if (title.length() > 1) {
             bool duplicate = false;
             for (const auto& item : results) {
@@ -215,6 +249,8 @@ bool KnigaVUhSource::parseBookListFromHtml(const char* html,
                 bi.title = title;
                 bi.author = author;
                 bi.url = fullUrl;
+                bi.coverUrl = coverUrl;
+                bi.about = about;
                 results.push_back(bi);
             }
         }
@@ -268,6 +304,8 @@ bool KnigaVUhSource::loadBook(const String& bookUrl, bool resumeFromShelf) {
 
     _bookUrl = bookUrl;
     _bookTitle = extractTitleFromHtml(html);
+    _bookCoverUrl = extractMetaTag(html, "og:image");
+    _bookDescription = extractMetaTag(html, "og:description");
     bool ok = parsePlaylistFromHtml(html, len);
     free(html);
 
@@ -337,6 +375,43 @@ static String jsonUnescape(const String& s) {
 bool KnigaVUhSource::parsePlaylistFromHtml(const char* html, size_t len) {
     _chapters.clear();
 
+    // Обложка книги и автор берутся из player_data первой главы:
+    // "player_data":{"title":"...","cover":"https://.../covers/...jpg","authors":"...",...}
+    if (_bookCoverUrl.isEmpty()) {
+        const char* pdCover = strstr(html, "\"cover\":\"http");
+        if (pdCover) {
+            const char* cv = pdCover + 9; // после "cover":"
+            const char* cvEnd = strchr(cv, '"');
+            if (cvEnd) {
+                _bookCoverUrl = jsonUnescape(String(cv, cvEnd - cv));
+            }
+        }
+    }
+    if (_bookAuthor.isEmpty()) {
+        const char* pdAuthor = strstr(html, "\"authors\":\"");
+        if (pdAuthor) {
+            const char* av = pdAuthor + 11; // после "authors":"
+            const char* avEnd = strchr(av, '"');
+            if (avEnd) {
+                _bookAuthor = jsonUnescape(String(av, avEnd - av));
+                _bookAuthor = decodeHtmlEntities(_bookAuthor);
+                _bookAuthor.trim();
+            }
+        }
+    }
+    if (_bookReader.isEmpty()) {
+        const char* pdReader = strstr(html, "\"readers\":\"");
+        if (pdReader) {
+            const char* rv = pdReader + 11; // после "readers":"
+            const char* rvEnd = strchr(rv, '"');
+            if (rvEnd) {
+                _bookReader = jsonUnescape(String(rv, rvEnd - rv));
+                _bookReader = decodeHtmlEntities(_bookReader);
+                _bookReader.trim();
+            }
+        }
+    }
+
     const char* cursor = html;
     const char* htmlEnd = html + len;
     int index = 0;
@@ -390,6 +465,104 @@ bool KnigaVUhSource::parsePlaylistFromHtml(const char* html, size_t len) {
     return !_chapters.empty();
 }
 
+// Загрузить список глав книги по URL без изменения текущего состояния плеера.
+bool KnigaVUhSource::fetchChaptersList(const String& bookUrl,
+                                       std::vector<BookChapter>& outChapters,
+                                       String& outTitle) {
+    outChapters.clear();
+    outTitle = "";
+
+    // 1) Если эта книга уже загружена в RAM — используем её главы.
+    if (_bookUrl == bookUrl && !_chapters.empty()) {
+        outChapters = _chapters;
+        outTitle = _bookTitle;
+        return true;
+    }
+
+    // 2) Дисковый кэш глав — если совпадает URL.
+    if (LittleFS.exists("/bookcache.txt")) {
+        File f = LittleFS.open("/bookcache.txt", "r");
+        if (f) {
+            String header = f.readStringUntil('\n');
+            header.trim();
+            int htab = header.indexOf('\t');
+            if (htab >= 0) {
+                String cTitle = header.substring(0, htab);
+                String cUrl = header.substring(htab + 1);
+                if (cUrl == bookUrl) {
+                    outTitle = cTitle;
+                    while (f.available()) {
+                        String line = f.readStringUntil('\n');
+                        line.trim();
+                        if (line.length() == 0) continue;
+                        int p1 = line.indexOf('\t'); if (p1 < 0) continue;
+                        String t = line.substring(0, p1);
+                        int p2 = line.indexOf('\t', p1 + 1); if (p2 < 0) continue;
+                        String u = line.substring(p1 + 1, p2);
+                        uint32_t d = (uint32_t)line.substring(p2 + 1).toInt();
+                        BookChapter ch;
+                        ch.title = t; ch.url = u; ch.duration = d;
+                        outChapters.push_back(ch);
+                    }
+                    f.close();
+                    if (!outChapters.empty()) return true;
+                } else {
+                    f.close();
+                }
+            } else {
+                f.close();
+            }
+        }
+    }
+
+    // 3) Скачиваем страницу книги и парсим плейлист во временный вектор.
+    char* html = nullptr;
+    size_t len = 0;
+    if (!fetchHtml(bookUrl, html, len)) return false;
+
+    outTitle = extractTitleFromHtml(html);
+
+    const char* cursor = html;
+    const char* htmlEnd = html + len;
+    int index = 0;
+    while (cursor < htmlEnd) {
+        const char* urlPos = strstr(cursor, "\"url\":\"http");
+        if (!urlPos || urlPos >= htmlEnd) break;
+        const char* urlVal = urlPos + 7;
+        const char* urlEnd = strchr(urlVal, '"');
+        if (!urlEnd || urlEnd >= htmlEnd) break;
+        String chUrl(urlVal, urlEnd - urlVal);
+        chUrl = jsonUnescape(chUrl);
+        String chTitle = "Глава " + String(index + 1);
+        uint32_t chDuration = 0;
+        const char* probeEnd = min(urlEnd + 512, htmlEnd);
+        const char* titlePos = strstr(urlEnd, "\"title\":\"");
+        if (titlePos && titlePos < probeEnd) {
+            const char* titleVal = titlePos + 9;
+            const char* titleEnd = strchr(titleVal, '"');
+            if (titleEnd && titleEnd < probeEnd) {
+                String raw(titleVal, titleEnd - titleVal);
+                raw = jsonUnescape(raw);
+                raw = decodeHtmlEntities(raw);
+                raw.trim();
+                if (raw.length() > 0) chTitle = raw;
+            }
+        }
+        const char* durPos = strstr(urlEnd, "\"duration\":");
+        if (durPos && durPos < probeEnd) {
+            chDuration = (uint32_t)atol(durPos + 11);
+        }
+        BookChapter ch;
+        ch.url = chUrl; ch.title = chTitle; ch.duration = chDuration;
+        outChapters.push_back(ch);
+        index++;
+        cursor = urlEnd + 1;
+        if (outChapters.size() >= 300) break;
+    }
+    free(html);
+    return !outChapters.empty();
+}
+
 String KnigaVUhSource::extractTitleFromHtml(const char* html) {
     const char* h1Start = strstr(html, "<h1");
     if (!h1Start) return "Аудиокнига";
@@ -407,6 +580,25 @@ String KnigaVUhSource::extractTitleFromHtml(const char* html) {
     title = decodeHtmlEntities(title);
     title.trim();
     return title.length() > 0 ? title : "Аудиокнига";
+}
+
+// Извлекает значение meta-тега вида:
+//   <meta property="og:description" content="...">
+//   <meta property="og:image" content="https://...jpg">
+String KnigaVUhSource::extractMetaTag(const char* html, const char* propName) {
+    // Собираем искомую подстроку property="<propName>"
+    String needle = String("property=\"") + propName + "\"";
+    const char* propPos = strstr(html, needle.c_str());
+    if (!propPos) return "";
+    const char* contentPos = strstr(propPos, "content=\"");
+    if (!contentPos) return "";
+    contentPos += 9; // после content="
+    const char* contentEnd = strchr(contentPos, '"');
+    if (!contentEnd) return "";
+    String val(contentPos, contentEnd - contentPos);
+    val = decodeHtmlEntities(val);
+    val.trim();
+    return val;
 }
 
 const BookChapter* KnigaVUhSource::getCurrentChapter() const {
@@ -457,7 +649,9 @@ void KnigaVUhSource::upsertCurrentBookToShelf(uint32_t bytePos) {
     }
     BookshelfEntry entry;
     entry.title = _bookTitle;
+    entry.author = _bookAuthor;
     entry.url = _bookUrl;
+    entry.coverUrl = _bookCoverUrl;
     entry.chapterIndex = _currentIndex;
     entry.totalChapters = (int)_chapters.size();
     entry.bytePos = bytePos;
@@ -466,8 +660,31 @@ void KnigaVUhSource::upsertCurrentBookToShelf(uint32_t bytePos) {
     saveBookshelfToFS();
 }
 
-// «Книжная полка» хранится в TAB-формате (как sd_favs.txt / usb_favs.txt):
-//   title<TAB>url<TAB>chapterIndex<TAB>totalChapters<TAB>bytePos
+// Добавить текущую книгу на полку (используется кнопкой «на полку» из веб-UI,
+// когда книга уже загружена, но прогресс ещё не сохранялся).
+void KnigaVUhSource::addCurrentToShelf() {
+    if (_bookUrl.isEmpty()) return;
+    for (const auto& e : _bookshelf) {
+        if (e.url == _bookUrl) return; // уже на полке
+    }
+    upsertCurrentBookToShelf(_savedBytePos);
+}
+
+// Удалить книгу с полки по URL.
+bool KnigaVUhSource::removeFromShelf(const String& url) {
+    for (auto it = _bookshelf.begin(); it != _bookshelf.end(); ++it) {
+        if (it->url == url) {
+            _bookshelf.erase(it);
+            saveBookshelfToFS();
+            return true;
+        }
+    }
+    return false;
+}
+
+// «Книжная полка» хранится в TAB-формате:
+//   title<TAB>url<TAB>chapterIndex<TAB>totalChapters<TAB>bytePos<TAB>author<TAB>coverUrl
+// (последние два поля опциональны для совместимости со старым форматом из 5 полей).
 void KnigaVUhSource::loadBookshelfFromFS() {
     _bookshelf.clear();
     if (!LittleFS.exists("/bookshelf.txt")) return;
@@ -488,7 +705,19 @@ void KnigaVUhSource::loadBookshelfFromFS() {
         e.chapterIndex = line.substring(p2 + 1, p3).toInt();
         int p4 = line.indexOf('\t', p3 + 1); if (p4 < 0) continue;
         e.totalChapters = line.substring(p3 + 1, p4).toInt();
-        e.bytePos = (uint32_t)line.substring(p4 + 1).toInt();
+        int p5 = line.indexOf('\t', p4 + 1);
+        if (p5 < 0) {
+            e.bytePos = (uint32_t)line.substring(p4 + 1).toInt();
+        } else {
+            e.bytePos = (uint32_t)line.substring(p4 + 1, p5).toInt();
+            int p6 = line.indexOf('\t', p5 + 1);
+            if (p6 < 0) {
+                e.author = line.substring(p5 + 1);
+            } else {
+                e.author = line.substring(p5 + 1, p6);
+                e.coverUrl = line.substring(p6 + 1);
+            }
+        }
         if (!e.url.isEmpty()) _bookshelf.push_back(e);
     }
     f.close();
@@ -501,7 +730,8 @@ void KnigaVUhSource::saveBookshelfToFS() {
         String line = e.title + "\t" + e.url + "\t" +
                       String(e.chapterIndex) + "\t" +
                       String(e.totalChapters) + "\t" +
-                      String((int)e.bytePos) + "\n";
+                      String((int)e.bytePos) + "\t" +
+                      e.author + "\t" + e.coverUrl + "\n";
         f.print(line);
     }
     f.close();

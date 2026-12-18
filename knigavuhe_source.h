@@ -16,6 +16,8 @@ struct BookSearchItem {
     String title;
     String author;
     String url;
+    String coverUrl; // обложка карточки (bookitem_cover_img src)
+    String about;    // краткая аннотация (bookitem_about)
 };
 
 struct BookChapter {
@@ -26,7 +28,9 @@ struct BookChapter {
 
 struct BookshelfEntry {
     String title;
+    String author;
     String url;
+    String coverUrl;
     int chapterIndex = 0;
     int totalChapters = 0;
     uint32_t bytePos = 0;
@@ -60,6 +64,12 @@ public:
     // Загрузка страницы книги и извлечение глав (MP3 URL)
     bool loadBook(const String& bookUrl, bool resumeFromShelf = true);
 
+    // Загрузить список глав книги по URL БЕЗ изменения текущего состояния плеера
+    // и без остановки воспроизведения (для веб-UI). Возвращает true при успехе.
+    bool fetchChaptersList(const String& bookUrl,
+                           std::vector<BookChapter>& outChapters,
+                           String& outTitle);
+
     // Навигация по главам
     bool hasChapters() const { return !_chapters.empty(); }
     size_t getChapterCount() const { return _chapters.size(); }
@@ -68,6 +78,10 @@ public:
     const BookChapter* getChapter(size_t index) const;
     const String& getBookTitle() const { return _bookTitle; }
     const String& getBookUrl() const { return _bookUrl; }
+    const String& getBookAuthor() const { return _bookAuthor; }
+    const String& getBookReader() const { return _bookReader; }
+    const String& getBookCoverUrl() const { return _bookCoverUrl; }
+    const String& getBookDescription() const { return _bookDescription; }
     uint32_t getSavedBytePos() const { return _savedBytePos; }
 
     bool setChapter(size_t index);
@@ -78,16 +92,24 @@ public:
     const std::vector<BookshelfEntry>& getBookshelf() const { return _bookshelf; }
     void saveProgress(uint32_t bytePos);
     bool resumeLastBook();
+    // Добавить текущую книгу на полку (если её ещё нет)
+    void addCurrentToShelf();
+    // Удалить книгу с полки по URL; возвращает true, если была найдена
+    bool removeFromShelf(const String& url);
 
 private:
     String _bookTitle;
+    String _bookAuthor;
+    String _bookReader;
     String _bookUrl;
+    String _bookCoverUrl;
+    String _bookDescription;
     std::vector<BookChapter> _chapters;
     int _currentIndex = -1;
     uint32_t _savedBytePos = 0;
 
     std::vector<BookshelfEntry> _bookshelf;
-    static constexpr size_t MAX_BOOKSHELF_ITEMS = 12;
+    static constexpr size_t MAX_BOOKSHELF_ITEMS = 20;
     static constexpr const char* BOOKSHELF_PATH = "/bookshelf.json";
 
     static constexpr const char* BASE_URL = "https://knigavuhe.org";
@@ -97,6 +119,7 @@ private:
     bool parseBookListFromHtml(const char* html, std::vector<BookSearchItem>& results, size_t maxResults);
     bool parsePlaylistFromHtml(const char* html, size_t len);
     String extractTitleFromHtml(const char* html);
+    String extractMetaTag(const char* html, const char* propName);
     String urlEncode(const String& str);
     String decodeHtmlEntities(String str);
 

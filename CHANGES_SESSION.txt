@@ -159,3 +159,87 @@
 - Точная позиция внутри главы сохраняется раз в 20 сек (не каждую секунду).
 
 ============================================================
+СЕССИЯ (17.12.2026) — ДОРАБОТКА ИСТОЧНИКА «КНИГА В УХЕ»
+============================================================
+
+Плата: COM18, esp32s3 (ST7789). Собрано и залито.
+
+1. ИСТОЧНИК KnigaVUhSource (knigavuhe_source.h / src/knigavuhe_source.cpp):
+- BookSearchItem: + coverUrl (обложка карточки bookitem_cover_img), + about.
+- BookshelfEntry: + author, + coverUrl.
+- Парсинг в parseBookListFromHtml: обложка (bookitem_cover_img src) и
+  аннотация (bookitem_about).
+- Парсинг в loadBook/parsePlaylistFromHtml: обложка (og:image / player_data.cover),
+  автор (player_data.authors), НЕ используется чтец (readers) в скине.
+- Описание (og:description) через extractMetaTag().
+- Полка: лимит увеличен с 12 до 20 (MAX_BOOKSHELF_ITEMS = 20).
+- Формат /bookshelf.txt расширен: title,url,ch,total,bytePos,author,coverUrl
+  (обратная совместимость со старым 5-польным форматом).
+- Новые методы: addCurrentToShelf(), removeFromShelf(url),
+  getBookAuthor(), getBookReader(), getBookCoverUrl(), getBookDescription(),
+  fetchChaptersList(url, outChapters, outTitle) — чтение глав без смены
+  текущего состояния плеера (RAM → дисковый кэш → сеть) для веб-UI.
+
+2. ЭКРАНЫ ESP (wifi_radio.ino):
+- BookScreen упрощён: PLAYER, SHELF, CARD (ROOT/GENRES/GENRE_BOOKS убраны).
+- Нажатие энкодера в плеере → сразу книжная полка.
+- Полка: первая строка «◀ К плееру», далее книги (последняя слушаемая сверху).
+- Нажатие на книгу → карточка: список глав (с номерами «N. Название») +
+  кнопка «✕ Удалить книгу» внизу.
+- Нажатие на главу → скин плеера + воспроизведение.
+- Нажатие «Удалить» → книга удаляется с полки, возврат к полке.
+- Долгое нажатие: карточка → полка → плеер.
+- Нормализация ссылок normalizeBookUrl(): m.knigavuhe.org и www →
+  knigavuhe.org; поддержка ссылок без схемы и /book/...
+
+3. СКИН ПЛЕЕРА КНИГИ (book_skin.h):
+- Слева обложка (coverSprite), справа: автор (12px) → название книги
+  (12px, перенос по словам до 4 строк, обрезка «...» если не влезло) →
+  разделитель → «Глава N из M» (12px).
+- Бегущая строка УБРАНА (drawBookTitleMarquee удалена), чтец НЕ выводится,
+  название главы в плеере НЕ выводится.
+- Список (renderBookList): видимая строка 20px сглаженная (было 16), 5 строк.
+
+4. ВРЕМЯ/ДЛИТЕЛЬНОСТЬ ГЛАВЫ:
+- totalSec берётся из audio.getAudioFileDuration() (из файла), fallback на
+  bch->duration из плейлиста. Раньше показывалось --:-- если в плейлисте 0.
+
+5. ИСПРАВЛЕНИЕ «СБРОС НА НАЧАЛО / ПРЫЖКИ ВРЕМЕНИ»:
+- setAudioFilePosition (resume) теперь применяется ТОЛЬКО когда файл
+  полностью распознан: isRunning() && getBitRate()>0 && getFileSize()>0 &&
+  getAudioFileDuration()>0. Раньше вызывалось слишком рано (m_audioDataSize==0
+  → деление на 0 → m_samples_since_start/время NaN → сброс/прыжки).
+- Если resume pos >= fileSize → старт с начала.
+- Защита от зависания: таймаут ожидания готовности 8 сек (bookResumeWaitStartMs).
+- bookResumePos/таймер сбрасываются при переходе к следующей главе.
+- Диагностика в Serial: [Book] resumed / resume pos>=fileSize / resume timeout /
+  EOF ch#X/Y -> next ch#Z.
+
+6. ВЕБ-ИНТЕРФЕЙС (web_ui.h):
+- Убраны поиск по сайту и выбор жанров из вкладки «Книга в ухе».
+- Оставлены: управление плеером (⏪30/⏮/⏯/⏭/30⏩), добавление по ссылке,
+  книжная полка.
+- Полка — карточки-кнопки (название + автор в 2 строки при невместимости,
+  прогресс «глава N/M»). Нажатие на карточку → раскрывается список глав
+  (с номерами) + кнопка «Удалить книгу с полки». Нажатие на главу →
+  воспроизведение.
+- Кнопка «▶ Включить книги» в заголовке карточки (по образцу других источников).
+- CSS: .book-card-btn, .book-chapters-list, .book-chapter-item, .book-del-btn.
+
+7. НОВЫЕ API (wifi_radio.ino):
+- GET /api/book/chapters?url=... — список глав книги (без остановки аудио).
+- POST /api/book/add — добавить текущую книгу на полку.
+- POST /api/book/del?url=... — удалить с полки.
+- /api/book/cmd: добавлены ff/rw (перемотка ±30 сек через audio.setTimeOffset).
+- /api/book/open: ответ дополнен author/cover/description.
+- /api/state: добавлено bookAuthor.
+- /api/book/shelf: + author в JSON.
+
+Замечания:
+- Обработчики /api/book/search, /genres, /list оставлены на ESP (веб их не
+  использует) — не ломают сборку.
+- Обложка книги грузится с сайта (requestDirectCoverUrl) в coverSprite.
+- Ссылки на mp3 на knigavuhe временные (url_refresh), но для текущей сессии
+  воспроизведения работают.
+
+============================================================
