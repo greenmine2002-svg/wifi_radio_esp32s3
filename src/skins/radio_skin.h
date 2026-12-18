@@ -8,7 +8,7 @@
 #include <LovyanGFX.hpp>
 #include <math.h>
 #include <stdio.h>
-#include "../player_skins.h"
+#include "player_skins.h"
 
 namespace RadioSkin {
 

@@ -19,12 +19,19 @@
 
 ## 2. Структура файлов
 - `wifi_radio.ino` (~7972 строки) — основной скетч: типы, прототипы, UI/рендеринг, FreeRTOS-задача `netBackgroundTask`, веб-API, кнопки/энкодер/ИК, `setup()`/`loop()`.
-- `config.h` — пины, тайминги, флаги `ENABLE_*`, лимиты треков/папок, дефолты Wi-Fi/AP/NTP/погоды.
-- `web_ui.h` — `AP_PORTAL_HTML` (портал Wi-Fi) и `INDEX_HTML` (веб-интерфейс в `PROGMEM`).
-- `yandex_music.h` — автономный клиент неофициального API Яндекс Музыки (`YandexMusicClient`) с собственным потоковым JSON-парсером в PSRAM.
-- `mailru_cloud.h` — автономный файловый менеджер публичных папок Облака Mail.ru (`MailruCloudClient`) и компактный PSRAM-контейнер `MailruTrackList`.
-- `default_stations.h` — встроенный стартовый список радиостанций (`DEFAULT_STATIONS`).
-- `boot_xp.h` — стартовая анимация: ЭЛТ-развёртка → Award BIOS POST → Windows XP (3 с) + синтез `xp_boot_v1.wav` в LittleFS (или чтение `/xp_boot.mp3` / `/xp_boot.wav` с SD).
+- `src/config.h` — пины, тайминги, флаги `ENABLE_*`, лимиты треков/папок, дефолты Wi-Fi/AP/NTP/погоды.
+- `src/web_ui.h` — `AP_PORTAL_HTML` (портал Wi-Fi) и `INDEX_HTML` (веб-интерфейс в `PROGMEM`).
+- `src/net/yandex_music.h` — автономный клиент неофициального API Яндекс Музыки (`YandexMusicClient`) с собственным потоковым JSON-парсером в PSRAM.
+- `src/net/mailru_cloud.h` — автономный файловый менеджер публичных папок Облака Mail.ru (`MailruCloudClient`) и компактный PSRAM-контейнер `MailruTrackList`.
+- `src/net/knigavuhe_source.h` + `.cpp` — клиент аудиокниг KnigaVUhe (`KnigaVUhSource`).
+- `src/net/usb_audio_fs.h` — буферизованная файловая обёртка USB MSC (`UsbBufferedFile`).
+- `src/ui/default_stations.h` — встроенный стартовый список радиостанций (`DEFAULT_STATIONS`).
+- `src/ui/boot_xp.h` — стартовая анимация: ЭЛТ-развёртка → Award BIOS POST → Windows XP (3 с) + синтез `xp_boot_v1.wav` в LittleFS (или чтение `/xp_boot.mp3` / `/xp_boot.wav` с SD).
+- `src/ui/screensavers.h`, `src/ui/screensaver_cover.h` — экранные заставки и полноэкранная обложка + VU.
+- `src/ui/font_aa_vlw.h` — встроенные VLW-шрифты Noto Sans (кириллица + латиница).
+- `src/skins/` — скины плеера: `player_skins.h/.cpp` (реестр и `renderPlayerSkin`), `book_skin.h`, `cassette_skin.h`, `radio_skin.h`.
+- `docs/` — отчёты и заметки (`AUDIT.md`, `CHANGES_SESSION.txt`, `USB_AND_FPS_CHANGES.md`, `BOOK_SOURCE_PLAN.md`).
+- `scripts/` — вспомогательные скрипты (`_read_serial.py`).
 
 ## 3. Основные фичи и архитектура
 - **5 режимов (`AppMode`)**: `MODE_RADIO`, `MODE_YANDEX`, `MODE_MAILRU`, `MODE_MP3` (microSD), `MODE_USB` (USB-флешка).

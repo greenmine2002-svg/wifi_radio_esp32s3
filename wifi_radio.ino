@@ -24,19 +24,19 @@
 #include <LovyanGFX.hpp>
 #include <U8g2lib.h>
 #include "Audio.h"
-#include "config.h"
-#include "usb_audio_fs.h"
+#include "src/config.h"
+#include "src/net/usb_audio_fs.h"
 #if ENABLE_VLW_RU_FONTS
-#include "font_aa_vlw.h"
+#include "src/ui/font_aa_vlw.h"
 #endif
-#include "web_ui.h"
-#include "yandex_music.h"
-#include "mailru_cloud.h"
-#include "knigavuhe_source.h"
-#include "book_skin.h"
-#include "default_stations.h"
-#include "boot_xp.h"
-#include "player_skins.h"
+#include "src/web_ui.h"
+#include "src/net/yandex_music.h"
+#include "src/net/mailru_cloud.h"
+#include "src/net/knigavuhe_source.h"
+#include "src/skins/book_skin.h"
+#include "src/ui/default_stations.h"
+#include "src/ui/boot_xp.h"
+#include "src/skins/player_skins.h"
 
 // MbedTLS defaults to internal RAM; fall back to PSRAM for large TLS buffers.
 static void* tlsMbedtlsCalloc(size_t count, size_t size) {
@@ -7564,8 +7564,8 @@ static void drawScreensaverCaption() {
   canvas.setTextDatum(TL_DATUM);
 }
 
-#include "screensavers.h"
-#include "screensaver_cover.h"
+#include "src/ui/screensavers.h"
+#include "src/ui/screensaver_cover.h"
 
 // Рендер выбранного стиля музыкальной заставки.
 void drawMusicScreensaver() {

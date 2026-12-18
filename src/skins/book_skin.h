@@ -6,7 +6,7 @@
 // ============================================================================
 #include <LovyanGFX.hpp>
 #include <stdio.h>
-#include "../player_skins.h"
+#include "player_skins.h"
 
 struct BookSkinState {
     String sourceName = "КНИГА В УХЕ";

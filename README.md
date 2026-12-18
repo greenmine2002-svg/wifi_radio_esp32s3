@@ -265,12 +265,31 @@
 ```
 wifi_radio/
 ├── wifi_radio.ino        — основной скетч
-├── config.h              — пины, тайминги, флаги ENABLE_*, лимиты, Wi-Fi/AP, NTP
-├── web_ui.h              — INDEX_HTML и AP_PORTAL_HTML
-├── yandex_music.h        — клиент Яндекс Музыки
-├── mailru_cloud.h        — клиент Облака Mail.ru
-├── default_stations.h    — станции по умолчанию
-└── boot_xp.h             — стартовая анимация и звук
+├── platformio.ini        — конфигурация PlatformIO (env: esp32s3, esp32s3_ili9341)
+├── partitions_16MB.csv   — схема разделов 16 МБ flash
+├── platformio_extra.py   — pre-скрипт сборки (patch TinyUSB host priority, include paths)
+├── src/
+│   ├── main.cpp          — точка входа PlatformIO (#include "../wifi_radio.ino")
+│   ├── config.h          — пины, тайминги, флаги ENABLE_*, лимиты, Wi-Fi/AP, NTP
+│   ├── web_ui.h          — INDEX_HTML и AP_PORTAL_HTML
+│   ├── net/
+│   │   ├── yandex_music.h        — клиент Яндекс Музыки
+│   │   ├── mailru_cloud.h        — клиент Облака Mail.ru
+│   │   ├── knigavuhe_source.h/.cpp — клиент аудиокниг KnigaVUhe
+│   │   └── usb_audio_fs.h        — буферизованная файловая обёртка USB MSC
+│   ├── ui/
+│   │   ├── boot_xp.h             — стартовая анимация и звук
+│   │   ├── font_aa_vlw.h         — встроенные VLW-шрифты Noto Sans
+│   │   ├── screensavers.h        — экранные заставки
+│   │   ├── screensaver_cover.h   — полноэкранная обложка + VU
+│   │   └── default_stations.h    — станции по умолчанию
+│   └── skins/
+│       ├── player_skins.h/.cpp   — реестр скинов плеера и отрисовка
+│       ├── book_skin.h           — скин «Книга в ухе»
+│       ├── cassette_skin.h       — скин «Аудиокассета»
+│       └── radio_skin.h          — скин «Ретро-радио»
+├── docs/                 — отчёты и заметки (AUDIT, CHANGES_SESSION, …)
+└── scripts/              — вспомогательные скрипты (_read_serial.py)
 ```
 
 ---

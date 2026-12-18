@@ -8,7 +8,7 @@
 #include <math.h>
 #include <LovyanGFX.hpp>
 #include "Audio.h"
-#include "config.h"
+#include "../config.h"
 
 extern USBMSCFSClass USBMSCFS;
 

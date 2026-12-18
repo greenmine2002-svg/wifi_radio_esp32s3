@@ -6,7 +6,7 @@
 #include <WiFiClientSecure.h>
 #include <vector>
 #include <algorithm>
-#include "config.h"
+#include "../config.h"
 
 // =========================================================================
 // Автономный файловый менеджер публичных папок Облака Mail.ru для ESP32-S3

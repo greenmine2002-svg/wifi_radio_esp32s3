@@ -1,9 +1,9 @@
 #include <Arduino.h>
 #include <LovyanGFX.hpp>
 #include <math.h>
-#include "../player_skins.h"
-#include "../cassette_skin.h"
-#include "../radio_skin.h"
+#include "player_skins.h"
+#include "cassette_skin.h"
+#include "radio_skin.h"
 
 // ============================================================================
 // 1. СКИН 0: «СТУДИЙНЫЙ КОНТРОЛЛЕР» (ID: 0)
