@@ -150,7 +150,7 @@ inline void renderCassette(LovyanGFX &gfx, const PlayerState &state) {
   gfx.drawRoundRect(82, 13, 20, 21, 3, COL_INK_DARK);
   gfx.setTextColor(COL_INK_DARK);
   gfx.setTextDatum(lgfx::middle_center);
-  gfx.setFont(&fonts::FreeSansBold9pt7b);
+  setSkinFont(gfx, 16);
   gfx.drawString("A", 92, 23);
 
   gfx.drawFastHLine(107, 34, 199, COL_LABEL_LINE);
@@ -158,7 +158,7 @@ inline void renderCassette(LovyanGFX &gfx, const PlayerState &state) {
 
   gfx.setTextColor(COL_INK_DARK);
   gfx.setTextDatum(lgfx::middle_left);
-  gfx.setFont(&fonts::FreeSansBold9pt7b);
+  setSkinFont(gfx, 16);
 
   char mainTitle[96];
   snprintf(mainTitle, sizeof(mainTitle), "%s - %s",
@@ -175,7 +175,7 @@ inline void renderCassette(LovyanGFX &gfx, const PlayerState &state) {
 
   char trackBuf[16];
   snprintf(trackBuf, sizeof(trackBuf), "%02d / %02d", state.trackIndex, state.totalTracks);
-  gfx.setFont(&fonts::Font2);
+  setSkinFont(gfx, 12);
   gfx.setTextDatum(lgfx::middle_left);
   gfx.drawString(trackBuf, 82, 66);
 
@@ -257,7 +257,7 @@ inline void renderCassette(LovyanGFX &gfx, const PlayerState &state) {
            state.timeStr.c_str(), tempInt);
   gfx.setTextDatum(lgfx::middle_left);
   gfx.setTextColor(0xDEFB);
-  gfx.setFont(&fonts::Font2);
+  setSkinFont(gfx, 16);
   gfx.drawString(statusBuf, 29, 207);
 }
 

@@ -39,6 +39,54 @@ inline ThemePalette getPalette(Theme theme) {
   };
 }
 
+// Регистронезависимое сравнение слова с «Радио» (кириллица в UTF-8:
+// String::toLowerCase() в Arduino не понижает регистр кириллицы).
+// Поддерживает «Радио», «радио», «РАДИО» и смешанный регистр.
+inline bool isRadioWord(const String& word) {
+  // «Радио» в Unicode: Р U+0420, а U+0430, д U+0434, и U+0438, о U+043E.
+  // Допустимые варианты для каждой буквы (верхний/нижний регистр).
+  static const uint32_t variants[5][2] = {
+    { 0x0420, 0x0440 }, // Р р
+    { 0x0410, 0x0430 }, // А а
+    { 0x0414, 0x0434 }, // Д д
+    { 0x0418, 0x0438 }, // И и
+    { 0x041E, 0x043E }  // О о
+  };
+  // Разбираем слово по кодовым точкам UTF-8.
+  size_t i = 0, n = word.length();
+  int letter = 0;
+  while (i < n && letter < 5) {
+    uint8_t c = (uint8_t)word[i];
+    uint32_t cp;
+    if (c < 0x80) { cp = c; i += 1; }
+    else if ((c & 0xE0) == 0xC0 && i + 1 < n) {
+      cp = ((uint32_t)(c & 0x1F) << 6) | ((uint8_t)word[i + 1] & 0x3F); i += 2;
+    } else if ((c & 0xF0) == 0xE0 && i + 2 < n) {
+      cp = ((uint32_t)(c & 0x0F) << 12) | (((uint8_t)word[i + 1] & 0x3F) << 6) | ((uint8_t)word[i + 2] & 0x3F); i += 3;
+    } else { return false; }
+    if (cp != variants[letter][0] && cp != variants[letter][1]) return false;
+    letter++;
+  }
+  return letter == 5 && i == n;
+}
+
+// Обрезка строки UTF-8 до maxChars символов (не байт: кириллица — 2 байта,
+// а String::substring() в Arduino режет по байтам и «ломает» слова).
+inline String truncateUtf8(const String& s, size_t maxChars) {
+  size_t i = 0, n = s.length(), chars = 0;
+  while (i < n && chars < maxChars) {
+    uint8_t c = (uint8_t)s[i];
+    if (c < 0x80) i += 1;
+    else if ((c & 0xE0) == 0xC0) i += 2;
+    else if ((c & 0xF0) == 0xE0) i += 3;
+    else if ((c & 0xF8) == 0xF0) i += 4;
+    else i += 1;
+    if (i > n) i = n;
+    chars++;
+  }
+  return (i < n) ? s.substring(0, i) : s;
+}
+
 inline void drawTopStatusBar(LovyanGFX &gfx, const PlayerState &st, const ThemePalette &pal) {
   uint16_t wifiCol = (st.wifiRssi > -85) ? pal.textPrimary : 0x5AEB;
   gfx.fillCircle(14, 14, 1, wifiCol);
@@ -65,24 +113,11 @@ inline void drawTopStatusBar(LovyanGFX &gfx, const PlayerState &st, const ThemeP
   gfx.drawString(rightBuf, 312, 11);
 }
 
-inline void drawFullWidthVuMeter(LovyanGFX &gfx, int x, int y, int levelL, int levelR, const ThemePalette &pal) {
-  const int totalSegs = 64;
-  const int pitch = 4;
-  int activeL = (int)(constrain((float)levelL / 100.0f, 0.0f, 1.0f) * totalSegs + 0.5f);
-  int activeR = (int)(constrain((float)levelR / 100.0f, 0.0f, 1.0f) * totalSegs + 0.5f);
-
-  for (int i = 0; i < totalSegs; i++) {
-    int sx = x + i * pitch;
-    bool isPeakZone = (i >= 52);
-    uint16_t onCol  = isPeakZone ? pal.vuOnPeak  : pal.vuOnMain;
-    uint16_t offCol = isPeakZone ? pal.vuOffPeak : pal.vuOffMain;
-    gfx.fillRect(sx, y, 2, 5, (i < activeL) ? onCol : offCol);
-    gfx.fillRect(sx, y + 9, 2, 5, (i < activeR) ? onCol : offCol);
-  }
-}
-
 inline void renderRadio(LovyanGFX &gfx, const PlayerState &st, Theme theme) {
   const ThemePalette pal = getPalette(theme);
+
+  // Внешняя рамка шкалы (рисуется до окна трека, чтобы трек-бокс был поверх).
+  gfx.drawRoundRect(8, 21, 304, 212, 6, pal.borderBright);
 
   // --- Окно из 7 станций вокруг текущей (пагинация) ---
   // Показываем до 7 станций на шкале. Окно сдвигается по 7, когда активная
@@ -107,19 +142,20 @@ inline void renderRadio(LovyanGFX &gfx, const PlayerState &st, Theme theme) {
   gfx.fillScreen(pal.caseBg);
 
   // Шкала: зазор от верха экрана до верха окна шкалы = 21px.
-  gfx.fillRoundRect(4, 18, 312, 184, 7, pal.bezelDark);
-  gfx.fillRoundRect(8, 21, 304, 178, 6, pal.scaleBg);
-  gfx.drawRoundRect(9, 22, 302, 176, 5, pal.scaleGlow);
-  gfx.drawRoundRect(10, 23, 300, 174, 4, pal.scaleGlow);
+  // Окно шкалы расширено до нижнего края экрана (VU-метр убран).
+  gfx.fillRoundRect(4, 18, 312, 218, 7, pal.bezelDark);      // 18..236
+  gfx.fillRoundRect(8, 21, 304, 212, 6, pal.scaleBg);        // 21..233
+  gfx.drawRoundRect(9, 22, 302, 210, 5, pal.scaleGlow);      // 22..232
+  gfx.drawRoundRect(10, 23, 300, 208, 4, pal.scaleGlow);     // 23..231
 
   for (int gx = 38; gx < 305; gx += 32) {
-    gfx.drawFastVLine(gx, 23, 126, pal.gridLine);
+    gfx.drawFastVLine(gx, 23, 208, pal.gridLine);            // 23..231
   }
-  for (int gy = 44; gy < 146; gy += 25) {
+  for (int gy = 44; gy < 230; gy += 25) {
     gfx.drawFastHLine(10, gy, 300, pal.gridLine);
   }
 
-  const int scaleY = 58;
+  const int scaleY = 38;
   gfx.drawFastHLine(13, scaleY, 294, pal.scaleMain);
 
   for (int tx = 14; tx <= 306; tx += 3) {
@@ -154,7 +190,7 @@ inline void renderRadio(LovyanGFX &gfx, const PlayerState &st, Theme theme) {
     if (!labelSprite) {
       labelSprite = new LGFX_Sprite(&gfx);
       labelSprite->setColorDepth(16);
-      labelSprite->createSprite(140, 22);
+      labelSprite->createSprite(160, 26);
     }
 
     for (int i = 0; i < winCount; ++i) {
@@ -166,12 +202,13 @@ inline void renderRadio(LovyanGFX &gfx, const PlayerState &st, Theme theme) {
         sx = scaleLeft + (int)roundf((float)i / (float)(winCount - 1) * (scaleRight - scaleLeft));
       }
       bool isActive = (stationIdx == activeIdx);
-      // Названия станций на шкале — всегда белые в обоих скинах.
-      uint16_t stCol = 0xFFFF;
+      // Подписи станций на шкале: белые; у активной — красная (как стрелка-визир).
+      uint16_t stCol = isActive ? pal.needleCore : 0xFFFF;
 
-      // Маркер-точка на шкале и отвод вниз
+      // Маркер-точка на шкале и отвод вниз (белые засечки)
       gfx.fillCircle(sx, scaleY, 2, stCol);
       gfx.drawFastVLine(sx, scaleY + 2, 10, stCol);
+      const int tickBottom = scaleY + 12;   // низ засечки (scaleY+2..scaleY+12)
 
       if (isActive) {
         gfx.drawCircle(sx, scaleY, 5, pal.textPrimary);
@@ -182,29 +219,47 @@ inline void renderRadio(LovyanGFX &gfx, const PlayerState &st, Theme theme) {
       // чтобы крайняя левая станция не выходила за левый край экрана.
       String name = st.stationNames[stationIdx];
       name.trim();
+      // Если первое слово — «Радио» (в любом регистре), отбрасываем его
+      // и начинаем со второго слова.
+      {
+        int sp = name.indexOf(' ');
+        if (sp > 0 && isRadioWord(name.substring(0, sp))) {
+          name = name.substring(sp + 1);
+          name.trim();
+        }
+      }
       int firstSpace = name.indexOf(' ');
       int secondSpace = (firstSpace >= 0) ? name.indexOf(' ', firstSpace + 1) : -1;
       if (secondSpace >= 0) name = name.substring(0, secondSpace);
-      if (name.length() > 11) name = name.substring(0, 11);
+      // Ограничение по СИМВОЛАМ (не байтам): «Европа Плюс» = 11 символов.
+      name = truncateUtf8(name, 11);
 
       labelSprite->fillScreen(TRANSPARENT_KEY);
-      labelSprite->setTextDatum(lgfx::middle_right);
+      labelSprite->setTextDatum(lgfx::middle_center);
       labelSprite->setTextColor(stCol, TRANSPARENT_KEY);
-      setSkinFont(*labelSprite, 12);
-      labelSprite->drawString(name, 138, 11);
-      // Опущено на 16px ниже; последняя буква не доходит до оси шкалы на ~4px.
-      labelSprite->pushRotateZoom(&gfx, sx - 12, scaleY + 66, -60.0f, 1.0f, 1.0f, TRANSPARENT_KEY);
+      setSkinFont(*labelSprite, 16);   // шрифт увеличен на 1 порядок (12 -> 16)
+      labelSprite->drawString(name, 80, 13);   // центр спрайта (160x26)
+      // Подпись повернута вертикально (90°), центрируется по X относительно
+      // белой засечки (sx). Верх текста — на 4px ниже низа засечки, чтобы
+      // название не наезжало на засечку.
+      int textW = labelSprite->textWidth(name);
+      float pivotY = (float)tickBottom + 4.0f + textW / 2.0f;
+      if (isActive) {
+        labelSprite->pushRotateZoomWithAA(&gfx, (float)sx, pivotY, 90.0f, 1.0f, 1.0f, TRANSPARENT_KEY);
+      } else {
+        labelSprite->pushRotateZoom(&gfx, (float)sx, pivotY, 90.0f, 1.0f, 1.0f, TRANSPARENT_KEY);
+      }
     }
   }
 
-  // Окно информации о треке (опущено на 4px ниже)
-  gfx.fillRoundRect(13, 147, 294, 46, 4, pal.trackBoxBg);
-  gfx.drawRoundRect(13, 147, 294, 46, 4, pal.trackBoxBdr);
+  // Окно информации о треке: опущено ниже, зазор от низа экрана = 6px (240-6-50=184).
+  gfx.fillRoundRect(13, 184, 294, 50, 4, pal.trackBoxBg);
+  gfx.drawRoundRect(13, 184, 294, 50, 4, pal.trackBoxBdr);
 
-  gfx.drawRect(16, 149, 42, 42, pal.borderBright);
+  gfx.drawRect(16, 188, 42, 42, pal.borderBright);
   if (st.cover565 && st.coverW > 0 && st.coverH > 0) {
     if (st.coverW == 40 && st.coverH == 40) {
-      gfx.pushImage(17, 150, 40, 40, st.cover565);
+      gfx.pushImage(17, 189, 40, 40, st.cover565);
     } else {
       uint16_t row[40];
       for (int dy = 0; dy < 40; ++dy) {
@@ -213,26 +268,26 @@ inline void renderRadio(LovyanGFX &gfx, const PlayerState &st, Theme theme) {
           int sx = dx * st.coverW / 40;
           row[dx] = st.cover565[sy * st.coverW + sx];
         }
-        gfx.pushImage(17, 150 + dy, 40, 1, row);
+        gfx.pushImage(17, 189 + dy, 40, 1, row);
       }
     }
   } else {
-    gfx.fillRect(17, 150, 40, 40, 0x2104);
-    gfx.fillTriangle(17, 189, 32, 162, 46, 189, pal.scaleMain);
-    gfx.fillTriangle(30, 189, 43, 168, 56, 189, pal.needleCore);
-    gfx.fillCircle(26, 159, 4, pal.textPrimary);
+    gfx.fillRect(17, 189, 40, 40, 0x2104);
+    gfx.fillTriangle(17, 228, 32, 201, 46, 228, pal.scaleMain);
+    gfx.fillTriangle(30, 228, 43, 207, 56, 228, pal.needleCore);
+    gfx.fillCircle(26, 198, 4, pal.textPrimary);
   }
 
   const int textCenterX = 182;
   gfx.setTextDatum(lgfx::middle_center);
 
-  // Название станции — шрифт 12px (на порядок ниже прежних 16px).
+  // Название станции — шрифт 12px.
   const String activeName = st.stationName.length() ? st.stationName : "INTERNET RADIO";
   gfx.setTextColor(pal.textPrimary);
   setSkinFont(gfx, 12);
-  gfx.drawString(activeName, textCenterX, 158);
+  gfx.drawString(activeName, textCenterX, 197);
 
-  // Название трека — шрифт 12px (на порядок меньше прежних 16px).
+  // Название трека — шрифт 12px.
   gfx.setTextColor(pal.textSecondary);
   setSkinFont(gfx, 12);
   String trackText = st.title.length() ? st.title : (st.artist.length() ? st.artist : "");
@@ -240,7 +295,7 @@ inline void renderRadio(LovyanGFX &gfx, const PlayerState &st, Theme theme) {
   while (trackText.length() > 4 && gfx.textWidth(trackText) > 236) {
     trackText = trackText.substring(0, trackText.length() - 4) + "...";
   }
-  gfx.drawString(trackText, textCenterX, 176);
+  gfx.drawString(trackText, textCenterX, 215);
 
   char techBuf[64];
   snprintf(techBuf, sizeof(techBuf), "%s   RSSI: %ddBm",
@@ -248,23 +303,9 @@ inline void renderRadio(LovyanGFX &gfx, const PlayerState &st, Theme theme) {
            st.wifiRssi);
   gfx.setTextColor(pal.textMuted);
   gfx.setFont(&fonts::Font0);
-  gfx.drawString(techBuf, textCenterX, 190);
-
-  gfx.drawRoundRect(8, 21, 304, 178, 6, pal.borderBright);
-
-  gfx.fillRoundRect(8, 209, 304, 27, 4, pal.bezelDark);
-  gfx.drawRoundRect(8, 209, 304, 27, 4, 0x2945);
-
-  gfx.setTextDatum(lgfx::middle_center);
-  gfx.setTextColor(0x9CD3);
-  gfx.setFont(&fonts::Font0);
-  gfx.drawString("LEVEL", 24, 218);
-  gfx.drawString("dB", 24, 227);
-  gfx.drawString("L", 40, 218);
-  gfx.drawString("R", 40, 227);
+  gfx.drawString(techBuf, textCenterX, 229);
 
   drawTopStatusBar(gfx, st, pal);
-  drawFullWidthVuMeter(gfx, 46, 215, st.vuLeft, st.vuRight, pal);
 }
 
 } // namespace RadioSkin

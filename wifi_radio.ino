@@ -555,70 +555,59 @@ LGFX tft;
 LGFX_Sprite canvas(&tft);
 LGFX_Sprite coverSprite(&tft);
 
+// Шрифт для основного спрайта canvas. Делегирует в общий VLW-кэш setSkinFont,
+// чтобы не было двух конкурирующих кэшей на одном объекте (после loadFont
+// _runtime_font пересоздаётся, и «чужой» указатель мог вернуть не тот размер).
 static void setRussianFont(uint8_t size)
 {
-#if ENABLE_VLW_RU_FONTS
-static uint8_t loadedSize = 0;
-static const lgfx::IFont* loadedFont = nullptr;
-static bool loadFailed = false;
-
-if (loadedFont && canvas.getFont() != loadedFont) {
-loadedFont = nullptr;
-loadedSize = 0;
-}
-if (!loadFailed && loadedSize != size) {
-const uint8_t* data = size == 12 ? fontVlwRu12 :
-                      size == 20 ? fontVlwRu20 : fontVlwRu16;
-loadedFont = nullptr;
-loadedSize = 0;
-if (canvas.loadFont(data)) {
-loadedFont = canvas.getFont();
-loadedSize = size;
-} else {
-loadFailed = true;
-Serial.println("VLW font load failed; falling back to U8g2");
-}
-}
-if (loadedFont && loadedSize == size) {
-canvas.setFont(loadedFont);
-return;
-}
-#endif
-
-if (size == 12) canvas.setFont(&fontRu12);
-else if (size == 20) canvas.setFont(&fontRu20);
-else canvas.setFont(&fontRu16);
+  setSkinFont(canvas, size);
 }
 
 // То же, что setRussianFont, но для произвольного LovyanGFX (скины плеера
 // получают ссылку на спрайт canvas через renderPlayerSkin). Используется в
 // player_skins.cpp для сглаженных шрифтов во всех скинах плеера.
+// Кэш (gfx, size) -> указатель на шрифт. В LovyanGFX у каждого LGFXBase
+// один _runtime_font: loadFont() пересоздаёт его (new VLWfont), поэтому
+// на один gfx может быть загружен только ОДИН VLW-шрифт одновременно.
+// При загрузке нового шрифта на gfx сбрасываются все старые слоты этого
+// gfx (иначе по совпадению адреса после переиспользования памяти слот
+// мог считаться валидным и возвращал «чужой» размер — ломались шрифты).
 void setSkinFont(LovyanGFX& gfx, uint8_t size)
 {
 #if ENABLE_VLW_RU_FONTS
-  static LovyanGFX* cachedGfx = nullptr;
-  static uint8_t cachedSize = 0;
-  static const lgfx::IFont* cachedFont = nullptr;
+  struct FontSlot { LovyanGFX* gfx; uint8_t size; const lgfx::IFont* font; };
+  static FontSlot slots[4] = {{nullptr, 0, nullptr}, {nullptr, 0, nullptr},
+                              {nullptr, 0, nullptr}, {nullptr, 0, nullptr}};
 
-  // Если шрифт canvas изменился снаружи (например, setRussianFont загрузил
-  // другой VLW-шрифт и освободил наш _runtime_font), кэш невалиден — сбрасываем.
-  if (cachedFont && gfx.getFont() != cachedFont) {
-    cachedFont = nullptr;
-    cachedSize = 0;
-    cachedGfx = nullptr;
-  }
-
-  if (cachedGfx != &gfx || cachedSize != size || cachedFont == nullptr) {
-    const uint8_t* data = size == 12 ? fontVlwRu12 :
-                          size == 20 ? fontVlwRu20 : fontVlwRu16;
-    if (gfx.loadFont(data)) {
-      cachedGfx = &gfx;
-      cachedSize = size;
-      cachedFont = gfx.getFont();
+  // Ищем (gfx,size) в кэше — но принимаем слот только если на gfx сейчас
+  // действительно стоит этот шрифт (защита от висячих/переиспользованных
+  // указателей после loadFont на том же объекте).
+  for (auto& sl : slots) {
+    if (sl.font && sl.gfx == &gfx && sl.size == size) {
+      if (gfx.getFont() == sl.font) return;  // уже загружен и активен
+      // На gfx стоит другой шрифт => старый _runtime_font удалён.
+      sl.font = nullptr; sl.size = 0; sl.gfx = nullptr;
+      break;
     }
   }
-  if (cachedFont != nullptr && cachedGfx == &gfx && cachedSize == size) {
-    gfx.setFont(cachedFont);
+
+  // Любая загрузка нового шрифта на gfx вытесняет все прежние слоты gfx.
+  for (auto& sl : slots) {
+    if (sl.gfx == &gfx) { sl.font = nullptr; sl.size = 0; sl.gfx = nullptr; }
+  }
+
+  const uint8_t* data = size == 12 ? fontVlwRu12 :
+                        size == 20 ? fontVlwRu20 : fontVlwRu16;
+  if (gfx.loadFont(data)) {
+    // Освобождаем любой слот (приоритет — пустой).
+    FontSlot* target = nullptr;
+    for (auto& sl : slots) { if (!sl.font) { target = &sl; break; } }
+    if (!target) target = &slots[0];
+    // Если target указал на другой gfx, его _runtime_font не задет — слот просто протухает:
+    // при следующем обращении к нему проверка getFont() его сбросит.
+    target->gfx = &gfx;
+    target->size = size;
+    target->font = gfx.getFont();
     return;
   }
 #endif
@@ -1074,6 +1063,15 @@ bool    mrEofPending   = false;
 bool    bookEofPending = false;
 uint32_t bookResumePos = 0; // отложенная позиция возобновления (байты), 0 = нет
 unsigned long bookResumeWaitStartMs = 0; // когда начали ждать готовности файла для resume
+// «Сторож» позиции книги: аудиобиблиотека при потере потока/ошибке декодера
+// сама переподключается к URL с начала (connecttohost(m_lastHost)). Для
+// knigavuhe.org (Accept-Ranges: bytes) позицию можно восстановить через
+// setAudioFilePosition — храним последнюю «здоровую» позицию и флаг восстановления.
+uint32_t bookWatchPos = 0;            // последняя здоровая позиция (байты)
+uint32_t bookRestorePos = 0;          // позиция, которую надо восстановить (0 = не надо)
+unsigned long bookRestoreStartMs = 0; // когда обнаружили сброс
+uint32_t bookWatchLastPos = 0;        // позиция на прошлом тике (для детекта сброса)
+unsigned long bookWatchLastMs = 0;    // время прошлого тика
 // Книжный UI: под-экран и курсоры
 enum BookScreen {
   BOOK_SCR_PLAYER = 0,
@@ -3794,10 +3792,22 @@ if (activeMode == MODE_RADIO) {
   state.trackIndex = currentStation + 1;
   state.totalTracks = (int)stations.size();
   // Передаём имена станций плейлиста в радио-скин (окно из 7 станций).
-  radioSkinStationCount = (int)stations.size();
-  if (radioSkinStationCount > 64) radioSkinStationCount = 64;
-  for (int i = 0; i < radioSkinStationCount; ++i) {
-    radioSkinStationNames[i] = stations[i].name;
+  // Кэшируем: перезаполняем массив только если список станций изменился,
+  // иначе 64 присваивания String делаются каждый кадр (~15 FPS) и
+  // провоцируют аллокации/фрагментацию DRAM.
+  int wantCount = (int)stations.size();
+  if (wantCount > 64) wantCount = 64;
+  bool namesChanged = (radioSkinStationCount != wantCount);
+  if (!namesChanged) {
+    for (int i = 0; i < wantCount; ++i) {
+      if (radioSkinStationNames[i] != stations[i].name) { namesChanged = true; break; }
+    }
+  }
+  if (namesChanged) {
+    radioSkinStationCount = wantCount;
+    for (int i = 0; i < wantCount; ++i) {
+      radioSkinStationNames[i] = stations[i].name;
+    }
   }
   state.stationNames = radioSkinStationNames;
   state.stationCount = radioSkinStationCount;
@@ -5743,6 +5753,12 @@ Serial.printf("[Book] play ch#%d/%d: %s\n  url=%s\n",
 audio.connecttohost(ch->url.c_str(), "", "");
 bookResumePos = resumeBytePos; // применим setAudioFilePosition после старта потока
 bookResumeWaitStartMs = (resumeBytePos > 0) ? millis() : 0;
+// Новая глава — сброс «сторожа» позиции.
+bookWatchPos = resumeBytePos;
+bookWatchLastPos = resumeBytePos;
+bookWatchLastMs = 0;
+bookRestorePos = 0;
+bookRestoreStartMs = 0;
 needFullRedraw = true;
 }
 // Нормализация ссылки на книгу: мобильный домен m.knigavuhe.org и www.
@@ -9044,7 +9060,7 @@ canvas.drawArc(cx, cy - 4, 14, 15, 315, 45, waveCol);
 break;
 }
 case 1: {
-drawYandexLogo(cx - 24, cy - 24, 48);
+drawYandexLogo(cx - 20, cy - 20, 40);
 break;
 }
 case 2: {
@@ -9101,71 +9117,11 @@ canvas.fillCircle(cx, cy, 11, c);
 canvas.fillCircle(cx, cy, 5, tileBg);
 break;
 }
-}
-}
-// Компактная цветная иконка источника для списка (квадрат 26x26, угол x,y).
-static void drawSourceListIcon(int mode, int x, int y, bool sel) {
-const int cx = x + 13, cy = y + 13;
-switch (mode) {
-case 0: { // радио
-  uint16_t mast = sel ? TFT_WHITE : 0x77FF;
-  uint16_t wave = sel ? 0xFFE0 : 0x3F9F;
-  canvas.fillRect(cx - 1, cy - 8, 2, 16, mast);
-  canvas.fillCircle(cx, cy - 8, 2, mast);
-  canvas.fillTriangle(cx - 6, cy + 12, cx + 6, cy + 12, cx, cy + 5, mast);
-  canvas.drawArc(cx, cy - 8, 6, 7, 135, 225, wave);
-  canvas.drawArc(cx, cy - 8, 6, 7, 315, 45, wave);
-  break;
-}
-case 1: { // Яндекс Музыка
-  drawYandexLogo(x - 1, y - 1, 26);
-  break;
-}
-case 2: { // облако
-  uint16_t c = sel ? TFT_WHITE : 0x4E7F;
-  canvas.fillCircle(cx - 6, cy + 3, 5, c);
-  canvas.fillCircle(cx - 1, cy, 6, c);
-  canvas.fillCircle(cx + 6, cy + 3, 5, c);
-  canvas.fillRoundRect(cx - 11, cy + 2, 22, 8, 4, c);
-  break;
-}
-case 3: { // SD
-  uint16_t body = sel ? 0xB7FF : 0x7E9F;
-  uint16_t pin  = sel ? 0xFFE0 : 0xFE60;
-  canvas.fillRoundRect(cx - 10, cy - 11, 20, 24, 2, body);
-  canvas.fillTriangle(cx + 5, cy - 11, cx + 10, cy - 11, cx + 10, cy - 6, 0x10EC);
-  canvas.drawRoundRect(cx - 10, cy - 11, 20, 24, 2, sel ? TFT_WHITE : 0x3C97);
-  for (int p = 0; p < 3; ++p) canvas.fillRect(cx - 7 + p * 5, cy - 8, 2, 6, pin);
-  break;
-}
-case 4: { // USB
-  uint16_t c = sel ? 0x7FE0 : 0x57E7;
-  canvas.fillRect(cx - 1, cy - 7, 2, 16, c);
-  canvas.fillTriangle(cx - 3, cy - 7, cx + 3, cy - 7, cx, cy - 12, c);
-  canvas.drawLine(cx, cy + 2, cx - 7, cy - 3, c);
-  canvas.drawLine(cx, cy + 2, cx + 7, cy - 3, c);
-  canvas.fillRect(cx + 4, cy - 8, 4, 4, c);
-  canvas.fillCircle(cx, cy + 10, 3, c);
-  break;
-}
-case 5: { // книга
-  uint16_t c = sel ? TFT_WHITE : 0xEF7B;
-  canvas.fillRoundRect(cx - 10, cy - 10, 16, 21, 2, c);
-  canvas.drawFastVLine(cx - 4, cy - 8, 17, 0x10EC);
-  canvas.fillRect(cx - 9, cy - 7, 14, 2, 0x10EC);
-  canvas.fillRect(cx - 9, cy - 2, 14, 2, 0x10EC);
-  canvas.drawFastVLine(cx + 5, cy - 8, 17, sel ? 0xFFE0 : 0xC618);
-  break;
-}
-case 6: { // настройки
-  uint16_t c = sel ? TFT_WHITE : 0xBDF7;
-  for (int a = 0; a < 8; ++a) {
-    float rad = a * 0.785398f;
-    canvas.fillCircle(cx + (int)roundf(cosf(rad) * 9.0f), cy + (int)roundf(sinf(rad) * 9.0f), 2, c);
-  }
-  canvas.fillCircle(cx, cy, 7, c);
-  canvas.fillCircle(cx, cy, 3, 0x10EC);
-  break;
+case 7: { // назад (стрелка влево)
+uint16_t c = sel ? TFT_WHITE : 0xBDF7;
+canvas.fillRoundRect(cx - 12, cy - 3, 22, 6, 2, c);
+canvas.fillTriangle(cx - 12, cy - 10, cx - 12, cy + 10, cx - 22, cy, c);
+break;
 }
 }
 }
@@ -9178,9 +9134,10 @@ canvas.drawString("Источники", 160, 16);
 canvas.setTextDatum(TL_DATUM);
 canvas.drawFastHLine(8, 34, 304, 0x401F);
 
-int visible[7], n = 0;
+int visible[8], n = 0;
 for (int i = 0; i < 6; ++i) if (sourceEnabled[i]) visible[n++] = i;
 visible[n++] = 6; // пункт «Настройки»
+visible[n++] = 7; // пункт «Назад»
 if (sourceMenuCursor >= n) sourceMenuCursor = max(0, n - 1);
 
 drawMiniWiFi(254, 7, false);
@@ -9190,28 +9147,50 @@ canvas.setTextColor(0x9DFB);
 canvas.drawString(String(sourceMenuCursor + 1) + "/" + String(n), 310, 14);
 canvas.setTextDatum(TL_DATUM);
 
-// Вертикальный список источников: крупная иконка слева + название справа.
-const int rowH = 28, startY = 38;
-for (int idx = 0; idx < n; ++idx) {
-int y = startY + idx * rowH;
+// Плитки 3x3: до 6 источников + «Настройки» + «Назад» (максимум 8 плиток).
+const int cols = 3, tileW = 94, tileH = 48, gapX = 9, gapY = 5, startX = 10, startY = 38;
+for (int idx = 0; idx < n && idx < 9; ++idx) {
+int x = startX + (idx % cols) * (tileW + gapX);
+int y = startY + (idx / cols) * (tileH + gapY);
 int mode = visible[idx];
 bool sel = idx == sourceMenuCursor;
-if (sel) {
-  canvas.fillRoundRect(7, y, 306, rowH - 2, 6, 0x2C77);
-  canvas.drawRoundRect(7, y, 306, rowH - 2, 6, 0x67F0);
-}
-drawSourceListIcon(mode, 13, y + 1, sel);
-const char* name = mode == 6 ? "Настройки" : sourceNames[mode];
-canvas.setTextDatum(ML_DATUM);
-setSkinFont(canvas, 16);
-canvas.setTextColor(sel ? TFT_WHITE : COL_ICE);
-canvas.drawString(name, 48, y + rowH / 2);
-canvas.setTextDatum(TL_DATUM);
+canvas.fillRoundRect(x, y, tileW, tileH, 8, sel ? 0x26BF : 0x10EC);
+canvas.drawRoundRect(x, y, tileW, tileH, 8, sel ? TFT_WHITE : 0x2A72);
+if (sel) canvas.drawRoundRect(x + 1, y + 1, tileW - 2, tileH - 2, 7, 0x77FF);
+drawSourceTileIcon(mode, x + tileW / 2, y + tileH / 2, sel);
 }
 
-setRussianFont(12);
+// Бейджи SD/USB — вторым проходом, чтобы не переключать шрифт внутри
+// цикла плиток (setSkinFont кэширует один VLW-шрифт на gfx → «скакал» шрифт).
+setSkinFont(canvas, 12);
+canvas.setTextDatum(MC_DATUM);
+for (int idx = 0; idx < n && idx < 9; ++idx) {
+int mode = visible[idx];
+if (mode != MODE_USB && mode != MODE_MP3) continue;
+int x = startX + (idx % cols) * (tileW + gapX);
+int y = startY + (idx / cols) * (tileH + gapY);
+bool mounted = mode == MODE_USB ? usbMounted : sdMounted;
+canvas.fillRoundRect(x + tileW - 25, y + 4, 21, 12, 3, mounted ? 0x1B86 : 0x48E3);
+canvas.setTextColor(mounted ? 0x67F0 : 0xFBC0);
+canvas.drawString(mounted ? "OK" : "нет", x + tileW - 15, y + 10);
+}
+canvas.setTextDatum(TL_DATUM);
+
+// Плашка с названием выбранной плитки (меняется при навигации энкодером).
+int selectedMode = visible[sourceMenuCursor];
+const char* selectedName = selectedMode == 6 ? "Настройки" : (selectedMode == 7 ? "Назад" : sourceNames[selectedMode]);
+canvas.fillRoundRect(10, 196, 300, 26, 7, 0x114E);
+canvas.drawRoundRect(10, 196, 300, 26, 7, 0x3C97);
+canvas.setTextDatum(MC_DATUM);
+setSkinFont(canvas, 16);
+canvas.setTextColor(TFT_WHITE);
+canvas.drawString(selectedName, 160, 209);
+
+// Подсказка внизу — как в экране настроек.
+canvas.setTextDatum(TL_DATUM);
+setSkinFont(canvas, 12);
 canvas.setTextColor(0x7BEF);
-canvas.drawString("Вращение: выбор   Нажатие: открыть", 10, 222);
+canvas.drawString("Вращение: выбор   Нажатие: открыть", 10, 226);
 }
 void drawToggleSwitch(int x, int y, bool enabled, bool selected) {
 uint16_t track = enabled ? 0x2E8A : 0x632C;
@@ -10252,6 +10231,48 @@ if (bookResumePos > 0 && activeMode == MODE_BOOK) {
     bookResumePos = 0;
   }
 }
+// «Сторож» позиции аудиокниги. Аудиобиблиотека при «потере потока» или серии
+// повреждённых MP3-кадров сама переподключается к URL (connecttohost) — и
+// воспроизведение главы начинается с нуля. Ловим сброс позиции и возвращаем её
+// через setAudioFilePosition (knigavuhe.org поддерживает Accept-Ranges: bytes).
+if (activeMode == MODE_BOOK && uiState != STATE_STANDBY && !audioPaused) {
+  const unsigned long nowW = millis();
+  if (audio.isRunning()) {
+    const uint32_t curPos = audio.getAudioFilePosition();
+    if (bookWatchLastMs == 0 || nowW - bookWatchLastMs >= 200) {
+      // Детект сброса: раньше была приличная позиция, а теперь она почти нулевая.
+      const bool dropped = (bookWatchPos > 300000UL) && (curPos < 60000UL) &&
+                           (curPos + 200000UL < bookWatchPos);
+      if (dropped && bookRestorePos == 0) {
+        bookRestorePos = bookWatchPos;
+        bookRestoreStartMs = nowW;
+        Serial.printf("[Book] position dropped %u -> %u, will restore\n", bookWatchPos, curPos);
+      } else if (curPos > bookWatchPos && bookRestorePos == 0) {
+        bookWatchPos = curPos;
+      }
+      bookWatchLastPos = curPos;
+      bookWatchLastMs = nowW;
+    }
+  }
+  // Применяем восстановление, когда поток снова полностью готов.
+  if (bookRestorePos > 0) {
+    if (audio.isRunning() && audio.getBitRate() > 0 &&
+        audio.getFileSize() > 0 && audio.getAudioFileDuration() > 0) {
+      uint32_t fsize = audio.getFileSize();
+      if (bookRestorePos >= fsize) { bookRestorePos = 0; }
+      else if (audio.setAudioFilePosition(bookRestorePos)) {
+        Serial.printf("[Book] restored position at %u bytes\n", bookRestorePos);
+        bookRestorePos = 0;
+        bookWatchPos = audio.getAudioFilePosition();
+      }
+    } else if (nowW - bookRestoreStartMs > 15000UL) {
+      // Не дождались готовности — сдаёмся (не залипаем).
+      Serial.printf("[Book] restore timeout (%u bytes)\n", bookRestorePos);
+      bookRestorePos = 0;
+      bookWatchPos = 0;
+    }
+  }
+}
 // Периодическое сохранение позиции внутри главы аудиокниги
 if (activeMode == MODE_BOOK && uiState != STATE_STANDBY && !audioPaused && audio.isRunning()) {
 static unsigned long lastBookSaveMs = 0;
@@ -10295,6 +10316,11 @@ audio.stopSong();
 cancelCoverArt();
 bookResumePos = 0; // сброс отложенной позиции, чтобы не применить её к новой главе
 bookResumeWaitStartMs = 0;
+bookWatchPos = 0;        // сброс «сторожа» позиции: глава закончилась
+bookWatchLastPos = 0;
+bookWatchLastMs = 0;
+bookRestorePos = 0;
+bookRestoreStartMs = 0;
 if (bookSource.nextChapter()) {
   bookSource.saveProgress(0);
   Serial.printf("[Book] EOF ch#%d/%d -> next ch#%d\n", curCh + 1, totCh, bookSource.getCurrentIndex() + 1);
@@ -10382,7 +10408,7 @@ if (uiState != STATE_STANDBY && encDelta != 0) {
 static unsigned long lastEncMenuMs = 0;
 unsigned long nowEnc = millis();
 if (uiState == STATE_SOURCE_MENU) {
-int total=1; for(int i=0;i<6;i++) if(sourceEnabled[i]) total++;
+int total=2; for(int i=0;i<6;i++) if(sourceEnabled[i]) total++;
 sourceMenuCursor=((sourceMenuCursor+encDelta)%total+total)%total;
 needFullRedraw=true;
 } else if (uiState == STATE_SETTINGS) {
@@ -10481,6 +10507,54 @@ bool isPlaybackScreen = (uiState == STATE_RADIO || uiState == STATE_MP3 ||
 uiState == STATE_YANDEX || uiState == STATE_MAILRU || uiState == STATE_BOOK);
 bool isTrackCtxPopup  = (uiState == STATE_YANDEX_ACTION || uiState == STATE_MAILRU_ACTION || uiState == STATE_MP3_ACTION);
 if (isPlaybackScreen) {
+if (uiState == STATE_BOOK) {
+  // Книга: короткий тап Prev/Next (и шаги ИК) — перемотка на 30 с внутри главы.
+  // Долгое удержание — переход к предыдущей/следующей главе.
+  if (irUpSteps > 0 && !screensaverWakeGuardActive()) {
+    audio.setTimeOffset(30);
+    bookWatchPos = audio.getAudioFilePosition();
+    bookRestorePos = 0;
+    bookSource.saveProgress(audio.getAudioFilePosition());
+    irUpSteps = 0;
+    needFullRedraw = true;
+  }
+  if (irDownSteps > 0 && !screensaverWakeGuardActive()) {
+    audio.setTimeOffset(-30);
+    bookWatchPos = audio.getAudioFilePosition();
+    bookRestorePos = 0;
+    bookSource.saveProgress(audio.getAudioFilePosition());
+    irDownSteps = 0;
+    needFullRedraw = true;
+  }
+  BtnEvent upEvBook = btnUp.pollEventDouble(TRACK_LONG_PRESS_MS, DOUBLE_TAP_MS);
+  if (upEvBook != BTN_NONE) noteUserActivity();
+  if (!screensaverWakeGuardActive()) {
+    if (upEvBook == BTN_SHORT || upEvBook == BTN_DOUBLE) {
+      audio.setTimeOffset(30);
+      bookWatchPos = audio.getAudioFilePosition();
+      bookRestorePos = 0;
+      bookSource.saveProgress(audio.getAudioFilePosition());
+      needFullRedraw = true;
+    } else if (upEvBook == BTN_LONG) {
+      if (bookSource.nextChapter()) bookPlayCurrentChapter(0);
+      needFullRedraw = true;
+    }
+  }
+  BtnEvent dnEvBook = btnDown.pollEventDouble(TRACK_LONG_PRESS_MS, DOUBLE_TAP_MS);
+  if (dnEvBook != BTN_NONE) noteUserActivity();
+  if (!screensaverWakeGuardActive()) {
+    if (dnEvBook == BTN_SHORT || dnEvBook == BTN_DOUBLE) {
+      audio.setTimeOffset(-30);
+      bookWatchPos = audio.getAudioFilePosition();
+      bookRestorePos = 0;
+      bookSource.saveProgress(audio.getAudioFilePosition());
+      needFullRedraw = true;
+    } else if (dnEvBook == BTN_LONG) {
+      if (bookSource.prevChapter()) bookPlayCurrentChapter(0);
+      needFullRedraw = true;
+    }
+  }
+} else {
 BtnEvent upEv = btnUp.pollEvent(TRACK_LONG_PRESS_MS);
 if (upEv != BTN_NONE || irUpSteps > 0) noteUserActivity();
 if ((upEv == BTN_SHORT || upEv == BTN_LONG || irUpSteps > 0) && !screensaverWakeGuardActive()) {
@@ -10498,6 +10572,7 @@ else if ((uiState == STATE_MP3) && !mp3Tracks.empty()) playPrevMp3Track();
 else if (uiState == STATE_YANDEX && ym.hasToken() && !ymBusy) { audio.stopSong(); cancelCoverArt(); queueYandexCmd(YM_CMD_PREV); }
 else if (uiState == STATE_MAILRU && mr.hasPlayTracks() && !mrBusy) { audio.stopSong(); cancelCoverArt(); queueMailruCmd(MR_CMD_PREV); }
 needFullRedraw=true;
+}
 }
 } else if (uiState == STATE_RADIO_ACTION) {
 if (btnUp.pollStep()) {
@@ -10764,9 +10839,17 @@ cycleNextMode();
 }
 } else if (okEv == BTN_SHORT) {
 if (uiState == STATE_SOURCE_MENU) {
-int visible[7], n=0; for(int i=0;i<6;i++) if(sourceEnabled[i]) visible[n++]=i;
-int total=n+1;
+int visible[8], n=0; for(int i=0;i<6;i++) if(sourceEnabled[i]) visible[n++]=i;
 if(sourceMenuCursor==n) { uiState=STATE_SETTINGS; settingsCursor=0; settingsScrollOffset=0; }
+else if(sourceMenuCursor==n+1) {
+  // Плитка «Назад»: как долгое нажатие — возврат к текущему источнику.
+  if (startupSourceMenuActive) { needFullRedraw = true; }
+  else if(activeMode==MODE_RADIO) uiState=STATE_RADIO;
+  else if(activeMode==MODE_YANDEX) uiState=STATE_YANDEX;
+  else if(activeMode==MODE_MAILRU) uiState=STATE_MAILRU;
+  else if(activeMode==MODE_BOOK) uiState=STATE_BOOK;
+  else uiState=STATE_MP3;
+}
 else if(n>0) {
   AppMode target = (AppMode)visible[sourceMenuCursor];
   if (startupSourceMenuActive) {
