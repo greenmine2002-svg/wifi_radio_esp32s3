@@ -338,20 +338,29 @@ inline void renderBookSkin(LovyanGFX& gfx, const BookSkinState& st) {
     drawBookBottomDeck(gfx, st);
 }
 
-// Универсальный список для книжных меню (книжная полка и список глав книги).
+// Универсальный список для книжных меню на тёмном фоне (книжная полка и список глав).
 inline void renderBookList(LovyanGFX& gfx, const String& header,
                            const std::vector<String>& items, int selected,
                            const String& footer) {
-    gfx.fillScreen(COL_LEATHER_DARK);
+    static constexpr uint16_t COL_BG_DEEP    = 0x1082; // глубокий тёмный фон
+    static constexpr uint16_t COL_CARD_BG    = 0x2104; // тёмная карточка строки
+    static constexpr uint16_t COL_CARD_BD    = 0x39A6; // тонкая рамка карточки
+    static constexpr uint16_t COL_SEL_BG     = 0x4225; // выделенная тёплая карточка
+    static constexpr uint16_t COL_BACK_BG    = 0x2925; // карточка кнопки «Назад»
+    static constexpr uint16_t COL_BACK_SEL   = 0x6144; // выделенная кнопка «Назад»
+    static constexpr uint16_t COL_TEXT_MAIN  = 0xF75B; // светло-кремовый текст
+    static constexpr uint16_t COL_TEXT_MUTED = 0xB553; // приглушённый тёплый серый
+
+    gfx.fillScreen(COL_BG_DEEP);
 
     // Шапка
-    gfx.fillRect(0, 0, 320, 26, COL_LEATHER_MID);
-    gfx.drawFastHLine(0, 26, 320, COL_GOLD);
-    gfx.fillRect(8, 6, 3, 14, COL_RIBBON_RED);
+    gfx.fillRect(0, 0, 320, 28, COL_LEATHER_MID);
+    gfx.drawFastHLine(0, 27, 320, COL_GOLD);
+    gfx.fillRect(8, 6, 4, 16, COL_RIBBON_RED);
     setSkinFont(gfx, 16);
     gfx.setTextDatum(lgfx::middle_left);
     gfx.setTextColor(COL_GOLD);
-    gfx.drawString(ellipsizeBook(gfx, header, 260), 16, 13);
+    gfx.drawString(ellipsizeBook(gfx, header, 245), 18, 14);
 
     int total = (int)items.size();
     if (total > 0) {
@@ -359,23 +368,24 @@ inline void renderBookList(LovyanGFX& gfx, const String& header,
         if (selected >= total) selected = total - 1;
         setSkinFont(gfx, 12);
         gfx.setTextDatum(lgfx::middle_right);
-        gfx.setTextColor(COL_PAPER);
-        gfx.drawString(String(selected + 1) + "/" + String(total), 312, 13);
+        gfx.setTextColor(COL_TEXT_MAIN);
+        gfx.drawString(String(selected + 1) + "/" + String(total), 312, 14);
     }
 
-    // Страница
-    const int pageX = 8, pageY = 30, pageW = 304, pageH = 184;
-    gfx.fillRoundRect(pageX, pageY, pageW, pageH, 5, COL_PAPER);
-    gfx.drawRoundRect(pageX, pageY, pageW, pageH, 5, COL_GOLD_DIM);
-
+    const int listX = 8, listY = 33, listW = 296, listH = 180;
     const int visibleRows = 5;
-    const int rowH = 35;
+    const int rowH = 34;
+    const int rowGap = 2;
 
     if (total == 0) {
+        gfx.fillRoundRect(listX, listY + 40, listW, 80, 8, COL_CARD_BG);
+        gfx.drawRoundRect(listX, listY + 40, listW, 80, 8, COL_CARD_BD);
         setSkinFont(gfx, 16);
-        gfx.setTextColor(COL_INK_SEPIA);
+        gfx.setTextColor(COL_TEXT_MUTED);
         gfx.setTextDatum(lgfx::middle_center);
-        gfx.drawString("Список пуст", pageX + pageW / 2, pageY + 84);
+        gfx.drawString("Полка пуста", listX + listW / 2, listY + 72);
+        setSkinFont(gfx, 12);
+        gfx.drawString("Добавьте книгу в веб-интерфейсе", listX + listW / 2, listY + 98);
     } else {
         int startIdx = selected - (visibleRows / 2);
         if (startIdx < 0) startIdx = 0;
@@ -383,30 +393,60 @@ inline void renderBookList(LovyanGFX& gfx, const String& header,
 
         for (int row = 0; row < visibleRows && (startIdx + row) < total; row++) {
             int idx = startIdx + row;
-            int ry = pageY + 4 + row * rowH;
+            int ry = listY + row * (rowH + rowGap);
             bool sel = (idx == selected);
+
+            // Определяем кнопку возврата («◀ ...» или «Назад...»)
+            String label = items[idx];
+            bool isBack = label.startsWith("◀") || label.startsWith("Назад");
+            if (label.startsWith("◀ ")) label = label.substring(4);
+            else if (label.startsWith("◀")) label = label.substring(3);
+            label.trim();
+
+            uint16_t bgCol = isBack ? (sel ? COL_BACK_SEL : COL_BACK_BG)
+                                    : (sel ? COL_SEL_BG   : COL_CARD_BG);
+            uint16_t bdCol = sel ? COL_GOLD : (isBack ? COL_RIBBON_RED : COL_CARD_BD);
+
+            gfx.fillRoundRect(listX, ry, listW, rowH, 6, bgCol);
+            gfx.drawRoundRect(listX, ry, listW, rowH, 6, bdCol);
             if (sel) {
-                gfx.fillRoundRect(pageX + 4, ry, pageW - 14, rowH - 3, 4, COL_PAPER_ACTIVE);
-                gfx.drawRoundRect(pageX + 4, ry, pageW - 14, rowH - 3, 4, COL_GOLD);
-                gfx.fillRect(pageX + 4, ry + 3, 3, rowH - 9, COL_RIBBON_RED);
+                gfx.fillRect(listX + 1, ry + 4, 4, rowH - 8, isBack ? COL_GOLD : COL_RIBBON_RED);
             }
-            setSkinFont(gfx, sel ? 16 : 12);
-            gfx.setTextDatum(lgfx::middle_left);
-            gfx.setTextColor(sel ? COL_INK_DARK : COL_INK_SEPIA);
-            gfx.drawString(ellipsizeBook(gfx, items[idx], pageW - 28), pageX + 14, ry + (rowH - 2) / 2);
-            if (row < visibleRows - 1 && !sel) {
-                gfx.drawFastHLine(pageX + 10, ry + rowH - 2, pageW - 22, COL_PAPER_LINE);
+
+            if (isBack) {
+                // Понятная графическая стрелка «←» + подпись «Назад ...»
+                int ax = listX + 14;
+                int ay = ry + rowH / 2;
+                uint16_t arrowCol = sel ? TFT_WHITE : COL_GOLD;
+                gfx.fillTriangle(ax, ay, ax + 7, ay - 5, ax + 7, ay + 5, arrowCol);
+                gfx.fillRect(ax + 7, ay - 2, 7, 4, arrowCol);
+                setSkinFont(gfx, 16);
+                gfx.setTextDatum(lgfx::middle_left);
+                gfx.setTextColor(sel ? TFT_WHITE : COL_GOLD);
+                gfx.drawString(ellipsizeBook(gfx, label.length() ? ("Назад: " + label) : "Назад", listW - 38),
+                               listX + 34, ay);
+            } else {
+                // Мини-иконка книжного корешка слева
+                int bx = listX + 10;
+                int by = ry + 7;
+                gfx.fillRoundRect(bx, by, 10, rowH - 14, 2, sel ? COL_GOLD : COL_LEATHER_HI);
+                gfx.drawFastVLine(bx + 3, by + 2, rowH - 18, COL_LEATHER_DARK);
+
+                setSkinFont(gfx, 16);
+                gfx.setTextDatum(lgfx::middle_left);
+                gfx.setTextColor(sel ? TFT_WHITE : COL_TEXT_MAIN);
+                gfx.drawString(ellipsizeBook(gfx, label, listW - 32), listX + 26, ry + rowH / 2);
             }
         }
-        drawScrollbar(gfx, pageX + pageW - 7, pageY + 6, pageH - 12, total, visibleRows, selected, COL_PAPER_LINE, COL_GOLD_DIM);
+        drawScrollbar(gfx, 310, listY + 2, listH - 4, total, visibleRows, selected, COL_CARD_BG, COL_GOLD);
     }
 
     // Нижняя подсказка
     gfx.fillRect(0, 218, 320, 22, COL_LEATHER_MID);
-    gfx.drawFastHLine(0, 218, 320, COL_GOLD);
+    gfx.drawFastHLine(0, 218, 320, COL_GOLD_DIM);
     setSkinFont(gfx, 12);
     gfx.setTextDatum(lgfx::middle_center);
-    gfx.setTextColor(COL_PAPER);
+    gfx.setTextColor(COL_TEXT_MAIN);
     gfx.drawString(footer, 160, 229);
 }
 

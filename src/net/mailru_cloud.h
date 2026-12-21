@@ -386,13 +386,22 @@ public:
     return out;
   }
 
+  static bool isHexChar(uint8_t c) {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
+  }
+
   static String encodeQueryParam(const String& s) {
     static const char hex[] = "0123456789ABCDEF";
     String out;
     out.reserve(s.length() * 3);
     for (size_t i = 0; i < s.length(); i++) {
       uint8_t c = (uint8_t)s[i];
-      if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+      if (c == '%' && i + 2 < s.length() && isHexChar((uint8_t)s[i + 1]) && isHexChar((uint8_t)s[i + 2])) {
+        out += '%';
+        out += s[i + 1];
+        out += s[i + 2];
+        i += 2;
+      } else if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
           (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~' || c == '/') {
         out += (char)c;
       } else {
@@ -456,6 +465,8 @@ public:
     }
 
     String wl = (targetWeblink.length() > 0) ? targetWeblink : rootWeblink;
+    while (wl.startsWith("/")) wl.remove(0, 1);
+    while (wl.endsWith("/")) wl.remove(wl.length() - 1);
     lastError = "";
 
     std::vector<MailruFolderItem> newFolders;
@@ -544,6 +555,7 @@ public:
         String type   = parseStringField(apiBuf, objEnd + 1, objStart, objEnd, "type", true);
         String name   = parseStringField(apiBuf, objEnd + 1, objStart, objEnd, "name", true);
         String itemWl = parseStringField(apiBuf, objEnd + 1, objStart, objEnd, "weblink", true);
+        while (itemWl.startsWith("/")) itemWl.remove(0, 1);
 
         if (itemWl.length() == 0 && name.length() > 0) {
           itemWl = wl + "/" + name;
@@ -912,8 +924,12 @@ private:
     http.addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
     http.addHeader("Accept", "application/json");
     http.addHeader("Accept-Encoding", "identity");
+    http.addHeader("Connection", "close");
 
     int code = http.GET();
+    if (code != 200) {
+      Serial.printf("[MailRu] HTTP %d (heap=%u) URL=%s\n", code, (unsigned)ESP.getFreeHeap(), url.c_str());
+    }
     if (code > 0) {
       int totalLen = http.getSize();
       WiFiClient* stream = http.getStreamPtr();

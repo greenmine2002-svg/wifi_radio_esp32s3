@@ -75,6 +75,7 @@
 #define SOURCE_SD_DEFAULT     1
 #define SOURCE_USB_DEFAULT    1
 #define SOURCE_BOOK_DEFAULT   1
+#define SOURCE_LBOOK_DEFAULT  1
 
 // --- Аудиокниги «Книга в ухе» (knigavuhe.org) ---
 #define BOOK_MAX_RESULTS      20    // Максимум книг в списке жанра/поиска

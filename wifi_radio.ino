@@ -33,6 +33,7 @@
 #include "src/net/yandex_music.h"
 #include "src/net/mailru_cloud.h"
 #include "src/net/knigavuhe_source.h"
+#include "src/net/local_book_source.h"
 #include "src/skins/book_skin.h"
 #include "src/ui/default_stations.h"
 #include "src/ui/boot_xp.h"
@@ -78,7 +79,8 @@ MODE_YANDEX = 1,
 MODE_MAILRU = 2,
 MODE_MP3    = 3,
 MODE_USB    = 4,
-MODE_BOOK   = 5
+MODE_BOOK   = 5,
+MODE_LBOOK  = 6
 };
 constexpr uint8_t SOURCE_SKIN_CURRENT = 255;
 enum UIState {
@@ -99,6 +101,9 @@ STATE_BOOK,
 STATE_BOOK_MENU,
 STATE_BOOK_CHAPTERS,
 STATE_BOOK_ACTION,
+STATE_LBOOK,
+STATE_LBOOK_SHELF,
+STATE_LBOOK_CHAPTERS,
 STATE_SOURCE_MENU,
 STATE_SETTINGS,
 STATE_AUTO_OFF,
@@ -380,6 +385,9 @@ String jsonEscape(const String& s);
 void renderFullScreen();
 void updateLiveElements();
 void updateBookLiveBar();
+void enterLocalBookMode();
+void lbookPlayCurrentChapter(uint32_t resumeBytePos = 0);
+void drawLocalBookListScreen();
 
 int  nextEnabledSource(int from, int direction);
 void loadAutoOffSettings();
@@ -934,14 +942,14 @@ bool usbShuffle = false;
 String usbCurTrackFolder = "";
 uint32_t usbBrowseVer = 0;
 Preferences prefs;
-bool sourceEnabled[6] = {SOURCE_RADIO_DEFAULT, SOURCE_YANDEX_DEFAULT, SOURCE_MAILRU_DEFAULT, SOURCE_SD_DEFAULT, SOURCE_USB_DEFAULT, SOURCE_BOOK_DEFAULT};
-uint8_t sourceSkinId[6] = {0, 0, 0, 0, 0, 0};
+bool sourceEnabled[7] = {SOURCE_RADIO_DEFAULT, SOURCE_YANDEX_DEFAULT, SOURCE_MAILRU_DEFAULT, SOURCE_SD_DEFAULT, SOURCE_USB_DEFAULT, SOURCE_BOOK_DEFAULT, SOURCE_LBOOK_DEFAULT};
+uint8_t sourceSkinId[7] = {0, 0, 0, 0, 0, 0, 0};
 // Буфер имён радиостанций для передачи в радио-скины (PlayerState).
 String radioSkinStationNames[64];
 int radioSkinStationCount = 0;
-uint8_t sourceScreensaverMode[6] = {
+uint8_t sourceScreensaverMode[7] = {
   SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART,
-  SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART
+  SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART
 };
 int sourceMenuCursor = 0;
 int settingsCursor = 0;
@@ -1070,6 +1078,14 @@ unsigned long bookResumeWaitStartMs = 0; // когда начали ждать �
 // сама переподключается к URL с начала (connecttohost(m_lastHost)). Для
 // knigavuhe.org (Accept-Ranges: bytes) позицию можно восстановить через
 // setAudioFilePosition — храним последнюю «здоровую» позицию и флаг восстановления.
+LocalBookSource lbookSource;
+uint32_t lbookResumePos = 0;
+unsigned long lbookResumeWaitStartMs = 0;
+volatile bool lbookEofPending = false;
+int lbookMenuCursor = 0;
+bool lbookCardIsUsb = false;
+String lbookCardPath = "";
+std::vector<LocalBookChapter> lbookCardChapters;
 uint32_t bookWatchPos = 0;            // последняя здоровая позиция (байты)
 uint32_t bookRestorePos = 0;          // позиция, которую надо восстановить (0 = не надо)
 unsigned long bookRestoreStartMs = 0; // когда обнаружили сброс
@@ -2572,6 +2588,11 @@ targetWl = mr.weblinkAtDepth(arg);
 targetWl = (mr.browseWeblink.length() > 0) ? mr.browseWeblink : mr.rootWeblink;
 }
 bool ok = mr.openDirectory(targetWl);
+if (!ok && gen == mrCmdGen) {
+  Serial.printf("[MailRu] openDirectory failed (%s), retry... heap=%u\n", mr.lastError.c_str(), (unsigned)ESP.getFreeHeap());
+  vTaskDelay(pdMS_TO_TICKS(150));
+  ok = mr.openDirectory(targetWl);
+}
 xSemaphoreTake(netMutex, portMAX_DELAY);
 if (gen == mrCmdGen) {
 mrBusy             = false;
@@ -3922,6 +3943,12 @@ if (activeMode == MODE_RADIO) {
 } else if (activeMode == MODE_MP3 || activeMode == MODE_USB) {
   state.trackIndex = currentMp3 + 1;
   state.totalTracks = (int)mp3Tracks.size();
+} else if (activeMode == MODE_LBOOK) {
+  state.trackIndex = lbookSource.getCurrentIndex() + 1;
+  state.totalTracks = (int)lbookSource.getChapterCount();
+  const LocalBookChapter* lch = lbookSource.getCurrentChapter();
+  if (lch && state.title.length() == 0) state.title = lch->title;
+  if (state.artist.length() == 0) state.artist = lbookSource.getBookTitle();
 } else if (activeMode == MODE_BOOK) {
   state.trackIndex = bookSource.getCurrentIndex() + 1;
   state.totalTracks = (int)bookSource.getChapterCount();
@@ -3977,6 +4004,29 @@ if (activeMode == MODE_BOOK) {
     bs.coverH = coverSprite.height();
   }
   BookSkin::renderBookSkin(canvas, bs);
+} else if (activeMode == MODE_LBOOK) {
+  BookSkinState bs;
+  bs.sourceName = lbookSource.isBookUsb() ? "АУДИОКНИГИ (USB)" : "АУДИОКНИГИ (SD)";
+  bs.bookTitle = lbookSource.hasBook() ? lbookSource.getBookTitle() : "Книга не выбрана";
+  bs.bookAuthor = lbookSource.hasBook() ? (lbookSource.isBookUsb() ? "USB-накопитель" : "microSD карта") : "Веб: выберите папку";
+  const LocalBookChapter* lch = lbookSource.getCurrentChapter();
+  bs.chapterTitle = lch ? lch->title : "";
+  bs.currentChapter = lbookSource.getCurrentIndex() + 1;
+  bs.totalChapters = (int)lbookSource.getChapterCount();
+  bs.elapsedSec = (uint32_t)audio.getAudioCurrentTime();
+  bs.totalSec = audio.getAudioFileDuration();
+  bs.volume = (volume * 100 + 10) / 21;
+  bs.timeStr = state.timeStr;
+  bs.wifiRssi = state.wifiRssi;
+  bs.isBusy = false;
+  bs.isPlaying = !audioPaused && audio.isRunning();
+  bs.wifiConnected = (WiFi.status() == WL_CONNECTED);
+  if (hasCoverArt && coverSprite.width() > 0 && coverSprite.height() > 0) {
+    bs.cover565 = static_cast<const uint16_t*>(coverSprite.getBuffer());
+    bs.coverW = coverSprite.width();
+    bs.coverH = coverSprite.height();
+  }
+  BookSkin::renderBookSkin(canvas, bs);
 } else {
   renderPlayerSkin(canvas, state);
 }
@@ -3986,15 +4036,21 @@ canvas.pushSprite(0, 0);
 }
 // Быстрое частичное обновление нижней полосы прогресса плеера книги (60 строк вместо 240)
 void updateBookLiveBar() {
-  if (musicSaverActive || uiState != STATE_BOOK) return;
+  if (musicSaverActive || (uiState != STATE_BOOK && uiState != STATE_LBOOK)) return;
   if (toastUntilMs > 0 && millis() < toastUntilMs) return;
   BookSkinState bs;
-  const BookChapter* bch = bookSource.getCurrentChapter();
   bs.elapsedSec = (uint32_t)audio.getAudioCurrentTime();
   uint32_t fileDur = audio.getAudioFileDuration();
-  bs.totalSec = fileDur > 0 ? fileDur : (bch ? bch->duration : 0);
-  bs.isBusy = bookBusy;
-  bs.isPlaying = !audioPaused && audio.isRunning() && !bookBusy;
+  if (uiState == STATE_LBOOK) {
+    bs.totalSec = fileDur;
+    bs.isBusy = false;
+    bs.isPlaying = !audioPaused && audio.isRunning();
+  } else {
+    const BookChapter* bch = bookSource.getCurrentChapter();
+    bs.totalSec = fileDur > 0 ? fileDur : (bch ? bch->duration : 0);
+    bs.isBusy = bookBusy;
+    bs.isPlaying = !audioPaused && audio.isRunning() && !bookBusy;
+  }
   canvas.startWrite();
   BookSkin::drawBookBottomDeck(canvas, bs);
   canvas.endWrite();
@@ -4039,6 +4095,36 @@ if (bookScreen == BOOK_SCR_SHELF) {
 
 BookSkin::renderBookList(canvas, header, items, bookMenuCursor, footer);
 canvas.endWrite();
+drawToastOverlay();
+canvas.pushSprite(0, 0);
+}
+void drawLocalBookListScreen() {
+canvas.startWrite();
+std::vector<String> items;
+String header, footer;
+if (uiState == STATE_LBOOK_SHELF) {
+  header = "АУДИОКНИГИ: ПОЛКА";
+  items.push_back("◀ К плееру");
+  const auto& shelf = lbookSource.getBookshelf();
+  for (const auto& s : shelf) {
+    String tag = s.isUsb ? "[USB] " : "[SD] " ;
+    String row = tag + s.title;
+    if (s.totalChapters > 0) row += " (" + String(s.chapterIndex + 1) + "/" + String(s.totalChapters) + ")";
+    items.push_back(row);
+  }
+  footer = "OK: главы   Долгий OK: назад";
+} else {
+  header = LocalBookSource::baseName(lbookCardPath);
+  items.push_back("◀ К полке");
+  for (size_t i = 0; i < lbookCardChapters.size(); ++i) {
+    items.push_back(String((int)i + 1) + ". " + lbookCardChapters[i].title);
+  }
+  items.push_back("✕ Удалить книгу с полки");
+  footer = "OK: слушать главу   Долгий OK: полка";
+}
+BookSkin::renderBookList(canvas, header, items, lbookMenuCursor, footer);
+canvas.endWrite();
+drawToastOverlay();
 canvas.pushSprite(0, 0);
 }
 // --- Единый колбэк событий ESP32-audioI2S (3.x API) ---
@@ -4089,6 +4175,8 @@ ymEofPending = true;
 mrEofPending = true;
 } else if (activeMode == MODE_BOOK) {
 bookEofPending = true;
+} else if (activeMode == MODE_LBOOK) {
+lbookEofPending = true;
 }
 break;
 }
@@ -5981,6 +6069,73 @@ void processBookReady() {
     needFullRedraw = true;
   }
 }
+void enterLocalBookMode() {
+  activeMode      = MODE_LBOOK;
+  uiState         = STATE_LBOOK;
+  audioPaused     = false;
+  lbookEofPending = false;
+  isScreenDimmed  = false;
+  tft.setBrightness(ACTIVE_BRIGHT);
+  saveLastPlaybackCommon(MODE_LBOOK);
+  audio.stopSong();
+  cancelCoverArt();
+  if (lbookSource.hasBook()) {
+    lbookPlayCurrentChapter(lbookSource.getSavedBytePos());
+  } else if (!lbookSource.getBookshelf().empty()) {
+    const auto& top = lbookSource.getBookshelf()[0];
+    if (top.isUsb) { if (!usbMounted) mountAndScanUSB(); } else { if (!sdMounted) mountAndScanSD(); }
+    if ((top.isUsb ? usbMounted : sdMounted) && lbookSource.openBook(top.isUsb, top.path, true)) {
+      lbookPlayCurrentChapter(lbookSource.getSavedBytePos());
+    } else {
+      trackName = top.isUsb ? "USB не подключён" : "microSD не подключена";
+      trackArtist = top.title;
+      streamRawTitle = top.title;
+    }
+  } else {
+    trackName = "";
+    trackArtist = "";
+    streamRawTitle = "";
+  }
+  needFullRedraw = true;
+}
+void lbookPlayCurrentChapter(uint32_t resumeBytePos) {
+  const LocalBookChapter* ch = lbookSource.getCurrentChapter();
+  if (!ch) return;
+  bool isUsb = lbookSource.isBookUsb();
+  if (isUsb) { if (!usbMounted) mountAndScanUSB(); } else { if (!sdMounted) mountAndScanSD(); }
+  if (!(isUsb ? usbMounted : sdMounted)) {
+    showToast(isUsb ? "USB флешка не подключена" : "microSD карта не найдена", false);
+    needFullRedraw = true;
+    return;
+  }
+  activeLocalUsb = isUsb;
+  audio.stopSong();
+  usbStreamReady = false;
+  audioPaused = false;
+  lbookEofPending = false;
+  cancelCoverArt();
+  trackName = ch->title;
+  trackArtist = lbookSource.getBookTitle();
+  streamRawTitle = lbookSource.getBookTitle() + " — " + ch->title;
+  streamStationName = isUsb ? "Аудиокниги (USB)" : "Аудиокниги (SD)";
+  Serial.printf("[LBook] play %s ch#%d/%d: %s (resume=%u)\n", isUsb ? "USB" : "SD", lbookSource.getCurrentIndex() + 1, (int)lbookSource.getChapterCount(), ch->path.c_str(), (unsigned)resumeBytePos);
+  if (isUsb) {
+    audio.connecttoFS(usbAudioFS(), ch->path.c_str());
+    loadLocalMp3Cover(ch->path);
+    for (int step = 0; step < 48 && audio.isRunning() && !usbStreamReady; ++step) {
+      uint32_t beforeFill = audio.inBufferFilled();
+      audio.loop();
+      if (usbStreamReady) break;
+      if (usbAudioBufferedBytes() == 0 && audio.inBufferFilled() <= 4096 && audio.inBufferFilled() == beforeFill) break;
+    }
+  } else {
+    loadLocalMp3Cover(ch->path);
+    audio.connecttoFS(SD, ch->path.c_str());
+  }
+  lbookResumePos = resumeBytePos;
+  lbookResumeWaitStartMs = (resumeBytePos > 0) ? millis() : 0;
+  needFullRedraw = true;
+}
 void playMp3Track(int index) {
 activeMode    = activeLocalUsb ? MODE_USB : MODE_MP3;
 uiState       = STATE_MP3;
@@ -6217,6 +6372,8 @@ enterMp3Mode();
 if (!localMounted()) localModeStartPending = true;
 } else if (target == MODE_BOOK) {
 enterBookMode();
+} else if (target == MODE_LBOOK) {
+enterLocalBookMode();
 } else {
 activeLocalUsb = false;
 playStation(currentStation);
@@ -6230,6 +6387,8 @@ switchMode((AppMode)next);
 void enterStandby() {
 if (activeMode == MODE_BOOK && audio.isRunning() && bookSource.hasChapters()) {
   bookSource.saveProgress(audio.getAudioFilePosition());
+} else if (activeMode == MODE_LBOOK && audio.isRunning() && lbookSource.hasBook()) {
+  lbookSource.saveProgress(audio.getAudioFilePosition());
 }
 cancelCoverArt();
 uiState = STATE_STANDBY;
@@ -6514,6 +6673,7 @@ bool isMailru = (activeMode == MODE_MAILRU);
 bool isUsb    = (activeMode == MODE_USB);
 bool isMp3    = (activeMode == MODE_MP3);
 bool isBook   = (activeMode == MODE_BOOK);
+bool isLbook  = (activeMode == MODE_LBOOK);
 // Потокобезопасный снимок состояния Облака Mail.ru (изменяется в netBackgroundTask)
 String mrLinkCopy, mrPlayTitleCopy, mrBrowseTitleCopy, mrCurFolderCopy, mrStatusCopy, mrErrCopy;
 bool   mrPlayIsMixCopy = false, mrHasPlayCopy = false, mrBusyCopy = false;
@@ -6555,6 +6715,11 @@ stName = bookSource.getBookTitle().length() ? bookSource.getBookTitle() : "Кн�
 if (bookSource.getChapterCount() > 0) {
   stName += " (" + String(bookSource.getCurrentIndex() + 1) + "/" + String(bookSource.getChapterCount()) + ")";
 }
+} else if (isLbook) {
+stName = lbookSource.hasBook() ? lbookSource.getBookTitle() : "Аудиокниги";
+if (lbookSource.getChapterCount() > 0) {
+  stName += " (" + String(lbookSource.getCurrentIndex() + 1) + "/" + String(lbookSource.getChapterCount()) + ")";
+}
 } else if (isMp3) {
 String fn = (sdPlayIsMix && sdCurTrackFolder.length() > 0)
 ? ("🔀 " + sdCurTrackFolder)
@@ -6563,7 +6728,7 @@ stName = mp3Tracks.empty() ? fn : (fn + " (" + String(currentMp3 + 1) + "/" + St
 } else {
 stName = stations.empty() ? "Нет станций" : stations[currentStation].name;
 }
-String modeStr = isBook ? "book" : (isUsb ? "usb" : (isYandex ? "yandex" : (isMailru ? "mailru" : (isMp3 ? "mp3" : "radio"))));
+String modeStr = isLbook ? "lbook" : (isBook ? "book" : (isUsb ? "usb" : (isYandex ? "yandex" : (isMailru ? "mailru" : (isMp3 ? "mp3" : "radio")))));
 String json;
 json.reserve(isRadio ? 16384 : 4096);
 json += "{";
@@ -6594,6 +6759,7 @@ json += "\"srcMailru\":" + String(sourceEnabled[2] ? "true" : "false") + ",";
 json += "\"srcSd\":" + String(sourceEnabled[3] ? "true" : "false") + ",";
 json += "\"srcUsb\":" + String(sourceEnabled[4] ? "true" : "false") + ",";
 json += "\"srcBook\":" + String(sourceEnabled[5] ? "true" : "false") + ",";
+json += "\"srcLbook\":" + String(sourceEnabled[6] ? "true" : "false") + ",";
 json += "\"skinRadio\":" + String(sourceSkinId[0]) + ",";
 json += "\"skinYandex\":" + String(sourceSkinId[1]) + ",";
 json += "\"skinMailru\":" + String(sourceSkinId[2]) + ",";
@@ -6636,6 +6802,18 @@ json += "\"bookElapsed\":" + String(bookElSec) + ",";
 json += "\"bookDuration\":" + String(bookDurSec) + ",";
 json += "\"bookBusy\":" + String(bookBusyCopy ? "true" : "false") + ",";
 json += "\"bookStatus\":\"" + jsonEscape(bookStatusCopy) + "\",";
+const LocalBookChapter* curLbCh = lbookSource.getCurrentChapter();
+uint32_t lbElSec = isLbook ? (uint32_t)audio.getAudioCurrentTime() : 0;
+uint32_t lbDurSec = isLbook ? audio.getAudioFileDuration() : 0;
+json += "\"lbookTitle\":\"" + jsonEscape(lbookSource.getBookTitle()) + "\",";
+json += "\"lbookPath\":\"" + jsonEscape(lbookSource.getBookPath()) + "\",";
+json += "\"lbookUsb\":" + String(lbookSource.isBookUsb() ? "true" : "false") + ",";
+json += "\"lbookChapterTitle\":\"" + jsonEscape(curLbCh ? curLbCh->title : String("")) + "\",";
+json += "\"lbookChapter\":" + String(lbookSource.getChapterCount() > 0 ? lbookSource.getCurrentIndex() + 1 : 0) + ",";
+json += "\"lbookChapterCount\":" + String((int)lbookSource.getChapterCount()) + ",";
+json += "\"lbookElapsed\":" + String(lbElSec) + ",";
+json += "\"lbookDuration\":" + String(lbDurSec) + ",";
+json += "\"sdCardOk\":" + String(sdMounted ? "true" : "false") + ",";
 json += "\"cover\":\"" + jsonEscape(currentCoverUrl) + "\",";
 json += "\"city\":\"" + jsonEscape(weatherCity) + "\",";
 json += "\"weatherOk\":" + String(weatherValid ? "true" : "false") + ",";
@@ -6714,6 +6892,7 @@ else if (m == "mailru") switchMode(MODE_MAILRU);
 else if (m == "mp3") switchMode(MODE_MP3);
 else if (m == "usb") switchMode(MODE_USB);
 else if (m == "book") switchMode(MODE_BOOK);
+else if (m == "lbook") switchMode(MODE_LBOOK);
 else switchMode(MODE_RADIO);
 }
 server.send(200, "text/plain", "OK");
@@ -7091,6 +7270,131 @@ if (found) {
 if (!busyNow) queueBookCmd(BOOK_CMD_FETCH_CHAPTERS, url);
 server.send(200, "application/json", "{\"ok\":true,\"busy\":true,\"title\":\"\",\"chapters\":[]}");
 });
+// --- API локальных аудиокниг (microSD / USB) ---
+server.on("/api/lbook/browse", HTTP_GET, []() {
+  bool isUsb = (server.hasArg("media") && server.arg("media") == "usb");
+  String path = server.hasArg("path") ? LocalBookSource::normalizePath(server.arg("path")) : "/";
+  if (isUsb) { if (!usbMounted) mountAndScanUSB(); } else { if (!sdMounted) mountAndScanSD(); }
+  if (!(isUsb ? usbMounted : sdMounted)) {
+    server.send(200, "application/json", String("{\"ok\":false,\"mounted\":false,\"media\":\"") + (isUsb ? "usb" : "sd") + "\",\"path\":\"/\",\"audioHere\":0,\"dirs\":[]}");
+    return;
+  }
+  fs::FS& fs = isUsb ? (fs::FS&)USBMSCFS : (fs::FS&)SD;
+  std::vector<LocalBookDirEntry> dirs;
+  int audioHere = 0;
+  LocalBookSource::browseDirectory(fs, path, dirs, audioHere);
+  String json = "{\"ok\":true,\"mounted\":true,\"media\":\"";
+  json += isUsb ? "usb" : "sd";
+  json += "\",\"path\":\"" + jsonEscape(path) + "\",\"audioHere\":" + String(audioHere) + ",\"dirs\":[";
+  for (size_t i = 0; i < dirs.size(); ++i) {
+    if (i) json += ",";
+    json += "{\"name\":\"" + jsonEscape(dirs[i].name) + "\",\"path\":\"" + jsonEscape(dirs[i].path) + "\",\"cnt\":" + String(dirs[i].audioCount) + "}";
+  }
+  json += "]}";
+  server.send(200, "application/json", json);
+});
+server.on("/api/lbook/open", HTTP_POST, []() {
+  bool isUsb = (server.hasArg("media") && server.arg("media") == "usb");
+  if (!server.hasArg("path")) { server.send(400, "text/plain", "No path"); return; }
+  String path = LocalBookSource::normalizePath(server.arg("path"));
+  if (isUsb) { if (!usbMounted) mountAndScanUSB(); } else { if (!sdMounted) mountAndScanSD(); }
+  if (!(isUsb ? usbMounted : sdMounted)) {
+    server.send(200, "application/json", "{\"ok\":false,\"err\":\"Носитель не подключён\"}");
+    return;
+  }
+  if (!lbookSource.openBook(isUsb, path, true)) {
+    server.send(200, "application/json", "{\"ok\":false,\"err\":\"" + jsonEscape(lbookSource.getLastError()) + "\"}");
+    return;
+  }
+  activeMode = MODE_LBOOK;
+  uiState    = STATE_LBOOK;
+  saveLastPlaybackCommon(MODE_LBOOK);
+  lbookPlayCurrentChapter(lbookSource.getSavedBytePos());
+  server.send(200, "application/json", "{\"ok\":true,\"title\":\"" + jsonEscape(lbookSource.getBookTitle()) + "\",\"chapters\":" + String((int)lbookSource.getChapterCount()) + "}");
+});
+server.on("/api/lbook/play", HTTP_POST, []() {
+  if (!server.hasArg("idx")) { server.send(400, "text/plain", "No idx"); return; }
+  int idx = server.arg("idx").toInt();
+  bool hasPath = server.hasArg("path");
+  bool isUsb = hasPath ? (server.hasArg("media") && server.arg("media") == "usb") : lbookSource.isBookUsb();
+  String path = hasPath ? LocalBookSource::normalizePath(server.arg("path")) : lbookSource.getBookPath();
+  if (path.length() == 0) { server.send(400, "text/plain", "No book"); return; }
+  if (isUsb != lbookSource.isBookUsb() || path != lbookSource.getBookPath() || !lbookSource.hasBook()) {
+    if (isUsb) { if (!usbMounted) mountAndScanUSB(); } else { if (!sdMounted) mountAndScanSD(); }
+    if (!(isUsb ? usbMounted : sdMounted) || !lbookSource.openBook(isUsb, path, false)) {
+      server.send(200, "application/json", "{\"ok\":false,\"err\":\"Не удалось открыть книгу\"}");
+      return;
+    }
+  }
+  if (!lbookSource.setChapter((size_t)idx)) {
+    server.send(400, "text/plain", "Bad idx");
+    return;
+  }
+  activeMode = MODE_LBOOK;
+  uiState    = STATE_LBOOK;
+  saveLastPlaybackCommon(MODE_LBOOK);
+  lbookPlayCurrentChapter(0);
+  server.send(200, "application/json", "{\"ok\":true}");
+});
+server.on("/api/lbook/cmd", HTTP_POST, []() {
+  String c = server.hasArg("c") ? server.arg("c") : "";
+  if (c == "next") {
+    if (lbookSource.nextChapter()) lbookPlayCurrentChapter(0);
+  } else if (c == "prev") {
+    if (lbookSource.prevChapter()) lbookPlayCurrentChapter(0);
+  } else if (c == "pause") {
+    audio.pauseResume();
+    audioPaused = !audioPaused;
+    if (audioPaused) lbookSource.saveProgress(audio.getAudioFilePosition());
+  } else if (c == "ff") {
+    audio.setTimeOffset(30);
+    lbookSource.saveProgress(audio.getAudioFilePosition());
+  } else if (c == "rw") {
+    audio.setTimeOffset(-30);
+    lbookSource.saveProgress(audio.getAudioFilePosition());
+  }
+  needFullRedraw = true;
+  server.send(200, "text/plain", "OK");
+});
+server.on("/api/lbook/del", HTTP_POST, []() {
+  bool isUsb = (server.hasArg("media") && server.arg("media") == "usb");
+  String path = server.hasArg("path") ? server.arg("path") : "";
+  if (path.length() == 0) { server.send(400, "text/plain", "No path"); return; }
+  bool ok = lbookSource.removeFromShelf(isUsb, path);
+  server.send(200, "text/plain", ok ? "OK" : "NOT_FOUND");
+});
+server.on("/api/lbook/shelf", HTTP_GET, []() {
+  const auto& shelf = lbookSource.getBookshelf();
+  String json = "{\"books\":[";
+  for (size_t i = 0; i < shelf.size(); ++i) {
+    if (i) json += ",";
+    json += "{\"media\":\"" + String(shelf[i].isUsb ? "usb" : "sd") + "\",\"path\":\"" + jsonEscape(shelf[i].path) + "\",\"title\":\"" + jsonEscape(shelf[i].title) + "\",\"ch\":" + String(shelf[i].chapterIndex + 1) + ",\"total\":" + String(shelf[i].totalChapters) + "}";
+  }
+  json += "]}";
+  server.send(200, "application/json", json);
+});
+server.on("/api/lbook/chapters", HTTP_GET, []() {
+  bool isUsb = (server.hasArg("media") && server.arg("media") == "usb");
+  String path = server.hasArg("path") ? LocalBookSource::normalizePath(server.arg("path")) : "";
+  if (path.length() == 0) { server.send(400, "text/plain", "No path"); return; }
+  std::vector<LocalBookChapter> chs;
+  if (lbookSource.hasBook() && lbookSource.isBookUsb() == isUsb && lbookSource.getBookPath() == path) {
+    chs = lbookSource.getChapters();
+  } else {
+    if (isUsb) { if (!usbMounted) mountAndScanUSB(); } else { if (!sdMounted) mountAndScanSD(); }
+    if (isUsb ? usbMounted : sdMounted) {
+      fs::FS& fs = isUsb ? (fs::FS&)USBMSCFS : (fs::FS&)SD;
+      LocalBookSource::scanChapters(fs, path, chs);
+    }
+  }
+  String json = "{\"ok\":true,\"chapters\":[";
+  for (size_t i = 0; i < chs.size(); ++i) {
+    if (i) json += ",";
+    json += "{\"title\":\"" + jsonEscape(chs[i].title) + "\",\"idx\":" + String((int)i) + "}";
+  }
+  json += "]}";
+  server.send(200, "application/json", json);
+});
 // --- API Яндекс Музыки ---
 server.on("/api/ym/token", HTTP_POST, []() {
 String tok = server.hasArg("token") ? server.arg("token") : "";
@@ -7434,8 +7738,8 @@ needFullRedraw = true;
 server.send(200, "text/plain", "OK");
 });
 server.on("/api/settings", HTTP_POST, []() {
-const char* keys[6] = {"srcRadio", "srcYandex", "srcMailru", "srcSd", "srcUsb", "srcBook"};
-for (int i = 0; i < 6; ++i) if (server.hasArg(keys[i])) sourceEnabled[i] = (server.arg(keys[i]) == "1");
+const char* keys[7] = {"srcRadio", "srcYandex", "srcMailru", "srcSd", "srcUsb", "srcBook", "srcLbook"};
+for (int i = 0; i < 7; ++i) if (server.hasArg(keys[i])) sourceEnabled[i] = (server.arg(keys[i]) == "1");
 const char* skinKeys[6] = {"skinRadio", "skinYandex", "skinMailru", "skinSd", "skinUsb", "skinBook"};
 const char* screensaverKeys[6] = {"ssRadio", "ssYandex", "ssMailru", "ssSd", "ssUsb", "ssBook"};
 for (int i = 0; i < 6; ++i) {
@@ -7458,7 +7762,7 @@ for (int i = 0; i < 6; ++i) {
     sourceScreensaverMode[i] = (uint8_t)server.arg(screensaverKeys[i]).toInt();
   }
 }
-bool anySource = false; for (int i = 0; i < 6; ++i) anySource |= sourceEnabled[i];
+bool anySource = false; for (int i = 0; i < 7; ++i) anySource |= sourceEnabled[i];
 if (!anySource) sourceEnabled[(int)activeMode] = true;
 saveSourceSettings();
 if (!sourceEnabled[(int)activeMode]) switchMode((AppMode)nextEnabledSource((int)activeMode, 1));
@@ -8443,6 +8747,10 @@ if (uiState == STATE_BOOK_MENU || uiState == STATE_BOOK_CHAPTERS) {
 drawBookListScreen();
 return;
 }
+if (uiState == STATE_LBOOK_SHELF || uiState == STATE_LBOOK_CHAPTERS) {
+drawLocalBookListScreen();
+return;
+}
 // 9. ОСНОВНОЙ ЭКРАН WI-FI РАДИО
 if (activeSourceSkin() != SOURCE_SKIN_CURRENT) {
 drawConfiguredPlayerSkin(hmBuf);
@@ -8582,11 +8890,11 @@ tft.clearClipRect();
 }
 }
 // --- Настройки источников и обучение ИК-пульта ---
-static const char* sourceNames[6] = {"Радио", "Яндекс Музыка", "Облако Mail.ru", "microSD", "USB", "Книга в ухе"};
+static const char* sourceNames[7] = {"Радио", "Яндекс Музыка", "Облако Mail.ru", "microSD", "USB", "Книга в ухе", "Аудиокниги"};
 int nextEnabledSource(int from, int direction) {
-for (int step = 1; step <= 6; ++step) {
-int idx = (from + direction * step) % 6;
-if (idx < 0) idx += 6;
+for (int step = 1; step <= 7; ++step) {
+int idx = (from + direction * step) % 7;
+if (idx < 0) idx += 7;
 if (sourceEnabled[idx]) return idx;
 }
 return from;
@@ -8897,7 +9205,7 @@ bool isScreensaverModeSupported(int mode) {
 return mode >= SCREEN_DIM_REEL && mode <= SCREEN_DIM_RANDOM;
 }
 uint8_t activeScreensaverMode() {
-const int source = constrain((int)activeMode, (int)MODE_RADIO, (int)MODE_BOOK);
+const int source = constrain((int)activeMode, (int)MODE_RADIO, (int)MODE_LBOOK);
 return sourceScreensaverMode[source];
 }
 int screenDimDropdownOptionCount() {
@@ -9071,20 +9379,23 @@ sourceEnabled[2] = prefs.getBool("mailru", SOURCE_MAILRU_DEFAULT);
 sourceEnabled[3] = prefs.getBool("sd", SOURCE_SD_DEFAULT);
 sourceEnabled[4] = prefs.getBool("usb", SOURCE_USB_DEFAULT);
 sourceEnabled[5] = prefs.getBool("book", SOURCE_BOOK_DEFAULT);
+sourceEnabled[6] = prefs.getBool("lbook", SOURCE_LBOOK_DEFAULT);
 sourceSkinId[0] = prefs.getUChar("skinRadio", 0);
 sourceSkinId[1] = prefs.getUChar("skinYandex", 0);
 sourceSkinId[2] = prefs.getUChar("skinMailru", 0);
 sourceSkinId[3] = prefs.getUChar("skinSd", 0);
 sourceSkinId[4] = prefs.getUChar("skinUsb", 0);
 sourceSkinId[5] = prefs.getUChar("skinBook", 0);
+sourceSkinId[6] = prefs.getUChar("skinLbook", 0);
 sourceScreensaverMode[0] = prefs.getUChar("ssRadio", legacyScreensaverMode);
 sourceScreensaverMode[1] = prefs.getUChar("ssYandex", legacyScreensaverMode);
 sourceScreensaverMode[2] = prefs.getUChar("ssMailru", legacyScreensaverMode);
 sourceScreensaverMode[3] = prefs.getUChar("ssSd", legacyScreensaverMode);
 sourceScreensaverMode[4] = prefs.getUChar("ssUsb", legacyScreensaverMode);
 sourceScreensaverMode[5] = prefs.getUChar("ssBook", legacyScreensaverMode);
+sourceScreensaverMode[6] = prefs.getUChar("ssLbook", legacyScreensaverMode);
 sdAutoAdvanceFolder = prefs.getBool("advFolder", false);
-for (int i = 0; i < 6; ++i) {
+for (int i = 0; i < 7; ++i) {
   if (!isSourceSkinAllowed(sourceSkinId[i], i)) sourceSkinId[i] = 0;
   if (!isScreensaverModeSupported(sourceScreensaverMode[i])) {
     sourceScreensaverMode[i] = legacyScreensaverMode;
@@ -9092,7 +9403,7 @@ for (int i = 0; i < 6; ++i) {
 }
 prefs.end();
 bool any = false;
-for (int i = 0; i < 6; ++i) any |= sourceEnabled[i];
+for (int i = 0; i < 7; ++i) any |= sourceEnabled[i];
 if (!any) sourceEnabled[0] = true;
 }
 void saveSourceSettings() {
@@ -9103,18 +9414,21 @@ prefs.putBool("mailru", sourceEnabled[2]);
 prefs.putBool("sd", sourceEnabled[3]);
 prefs.putBool("usb", sourceEnabled[4]);
 prefs.putBool("book", sourceEnabled[5]);
+prefs.putBool("lbook", sourceEnabled[6]);
 prefs.putUChar("skinRadio", sourceSkinId[0]);
 prefs.putUChar("skinYandex", sourceSkinId[1]);
 prefs.putUChar("skinMailru", sourceSkinId[2]);
 prefs.putUChar("skinSd", sourceSkinId[3]);
 prefs.putUChar("skinUsb", sourceSkinId[4]);
 prefs.putUChar("skinBook", sourceSkinId[5]);
+prefs.putUChar("skinLbook", sourceSkinId[6]);
 prefs.putUChar("ssRadio", sourceScreensaverMode[0]);
 prefs.putUChar("ssYandex", sourceScreensaverMode[1]);
 prefs.putUChar("ssMailru", sourceScreensaverMode[2]);
 prefs.putUChar("ssSd", sourceScreensaverMode[3]);
 prefs.putUChar("ssUsb", sourceScreensaverMode[4]);
 prefs.putUChar("ssBook", sourceScreensaverMode[5]);
+prefs.putUChar("ssLbook", sourceScreensaverMode[6]);
 prefs.putBool("advFolder", sdAutoAdvanceFolder);
 prefs.end();
 }
@@ -9267,152 +9581,184 @@ break;
 }
 }
 static void drawSourceTileIcon(int idx, int cx, int cy, bool sel) {
-uint16_t tileBg = sel ? 0x26BF : 0x10EC;
-switch (idx) {
-case 0: {
-uint16_t mastCol = sel ? TFT_WHITE : 0x77FF;
-uint16_t waveCol = sel ? 0xFFE0 : 0x3F9F;
-canvas.fillRect(cx - 1, cy - 3, 3, 21, mastCol);
-canvas.fillCircle(cx, cy - 4, 3, mastCol);
-canvas.fillTriangle(cx - 8, cy + 18, cx + 8, cy + 18, cx, cy + 9, mastCol);
-canvas.drawArc(cx, cy - 4, 8, 9, 135, 225, waveCol);
-canvas.drawArc(cx, cy - 4, 8, 9, 315, 45, waveCol);
-canvas.drawArc(cx, cy - 4, 14, 15, 135, 225, waveCol);
-canvas.drawArc(cx, cy - 4, 14, 15, 315, 45, waveCol);
-break;
-}
-case 1: {
-drawYandexLogo(cx - 20, cy - 20, 40);
-break;
-}
-case 2: {
-uint16_t c = sel ? TFT_WHITE : 0x4E7F;
-canvas.fillCircle(cx - 9, cy + 4, 8, c);
-canvas.fillCircle(cx - 1, cy - 3, 10, c);
-canvas.fillCircle(cx + 10, cy + 3, 8, c);
-canvas.fillRoundRect(cx - 17, cy + 1, 35, 12, 6, c);
-canvas.drawArc(cx - 1, cy - 3, 6, 7, 195, 320, tileBg);
-break;
-}
-case 3: {
-uint16_t bodyCol = sel ? 0xB7FF : 0x7E9F;
-uint16_t pinCol  = sel ? 0xFFE0 : 0xFE60;
-canvas.fillRoundRect(cx - 13, cy - 15, 26, 32, 3, bodyCol);
-canvas.fillTriangle(cx + 7, cy - 15, cx + 13, cy - 15, cx + 13, cy - 9, tileBg);
-canvas.drawRoundRect(cx - 13, cy - 15, 26, 32, 3, sel ? TFT_WHITE : 0x3C97);
-for (int p = 0; p < 4; ++p) canvas.fillRect(cx - 9 + p * 5, cy - 11, 3, 7, pinCol);
-canvas.fillRect(cx - 13, cy + 2, 3, 4, tileBg);
-break;
-}
-case 4: {
-uint16_t c = sel ? 0x7FE0 : 0x57E7;
-canvas.fillRect(cx - 1, cy - 10, 3, 24, c);
-canvas.fillTriangle(cx - 5, cy - 9, cx + 5, cy - 9, cx, cy - 16, c);
-canvas.drawLine(cx, cy + 4, cx - 9, cy - 3, c);
-canvas.drawLine(cx - 1, cy + 4, cx - 10, cy - 3, c);
-canvas.fillCircle(cx - 10, cy - 5, 3, c);
-canvas.drawLine(cx, cy + 1, cx + 9, cy - 6, c);
-canvas.drawLine(cx + 1, cy + 1, cx + 10, cy - 6, c);
-canvas.fillRect(cx + 7, cy - 10, 6, 6, c);
-canvas.fillCircle(cx, cy + 15, 4, c);
-break;
-}
-case 5: {
-// Иконка книги (аудиокниги «Книга в ухе»)
-uint16_t c = sel ? TFT_WHITE : 0xEF7B;
-canvas.fillRoundRect(cx - 14, cy - 13, 20, 26, 3, c);
-canvas.drawFastVLine(cx - 5, cy - 11, 22, tileBg);
-canvas.fillRect(cx - 13, cy - 9, 18, 2, tileBg);
-canvas.fillRect(cx - 13, cy - 4, 18, 2, tileBg);
-canvas.fillRect(cx - 13, cy + 1, 18, 2, tileBg);
-canvas.drawFastVLine(cx + 7, cy - 11, 22, sel ? 0xFFE0 : 0xC618);
-break;
-}
-case 6: {
-uint16_t c = sel ? TFT_WHITE : 0xBDF7;
-for (int a = 0; a < 8; ++a) {
-float rad = a * 0.785398f;
-canvas.fillCircle(cx + (int)roundf(cosf(rad) * 13.0f),
-cy + (int)roundf(sinf(rad) * 13.0f), 3, c);
-}
-canvas.fillCircle(cx, cy, 11, c);
-canvas.fillCircle(cx, cy, 5, tileBg);
-break;
-}
-case 7: { // назад (стрелка влево)
-uint16_t c = sel ? TFT_WHITE : 0xBDF7;
-canvas.fillRoundRect(cx - 12, cy - 3, 22, 6, 2, c);
-canvas.fillTriangle(cx - 12, cy - 10, cx - 12, cy + 10, cx - 22, cy, c);
-break;
-}
-}
+  uint16_t tileBg = sel ? 0x2230 : 0x10A6;
+  switch (idx) {
+    case 0: { // Радио
+      uint16_t mastCol = sel ? TFT_WHITE : 0x5FBF;
+      uint16_t waveCol = sel ? 0xFFE0 : 0x2E7B;
+      canvas.fillRect(cx - 1, cy - 5, 3, 17, mastCol);
+      canvas.fillCircle(cx, cy - 6, 3, mastCol);
+      canvas.fillTriangle(cx - 6, cy + 12, cx + 6, cy + 12, cx, cy + 5, mastCol);
+      canvas.drawArc(cx, cy - 6, 7, 8, 135, 225, waveCol);
+      canvas.drawArc(cx, cy - 6, 7, 8, 315, 45, waveCol);
+      canvas.drawArc(cx, cy - 6, 12, 13, 135, 225, waveCol);
+      canvas.drawArc(cx, cy - 6, 12, 13, 315, 45, waveCol);
+      break;
+    }
+    case 1: { // Яндекс Музыка
+      drawYandexLogo(cx - 15, cy - 15, 30);
+      break;
+    }
+    case 2: { // Облако Mail.ru
+      uint16_t c = sel ? TFT_WHITE : 0x4E7F;
+      canvas.fillCircle(cx - 8, cy + 2, 6, c);
+      canvas.fillCircle(cx - 1, cy - 3, 8, c);
+      canvas.fillCircle(cx + 8, cy + 1, 6, c);
+      canvas.fillRoundRect(cx - 14, cy, 29, 10, 5, c);
+      canvas.drawArc(cx - 1, cy - 3, 5, 6, 195, 320, tileBg);
+      break;
+    }
+    case 3: { // microSD
+      uint16_t bodyCol = sel ? 0x97F6 : 0x4E92;
+      uint16_t pinCol  = sel ? 0xFFE0 : 0xFE60;
+      canvas.fillRoundRect(cx - 10, cy - 12, 20, 24, 3, bodyCol);
+      canvas.fillTriangle(cx + 5, cy - 12, cx + 10, cy - 12, cx + 10, cy - 7, tileBg);
+      canvas.drawRoundRect(cx - 10, cy - 12, 20, 24, 3, sel ? TFT_WHITE : 0x2C70);
+      for (int p = 0; p < 4; ++p) canvas.fillRect(cx - 7 + p * 4, cy - 9, 2, 5, pinCol);
+      break;
+    }
+    case 4: { // USB
+      uint16_t c = sel ? 0x87FF : 0x4F7F;
+      canvas.fillRect(cx - 1, cy - 8, 3, 19, c);
+      canvas.fillTriangle(cx - 4, cy - 7, cx + 4, cy - 7, cx, cy - 13, c);
+      canvas.drawLine(cx, cy + 3, cx - 7, cy - 2, c);
+      canvas.fillCircle(cx - 8, cy - 4, 2, c);
+      canvas.drawLine(cx, cy + 1, cx + 7, cy - 4, c);
+      canvas.fillRect(cx + 5, cy - 7, 5, 5, c);
+      canvas.fillCircle(cx, cy + 11, 3, c);
+      break;
+    }
+    case 5: { // Книга в ухе
+      uint16_t c = sel ? TFT_WHITE : 0xDE27;
+      canvas.fillRoundRect(cx - 12, cy - 11, 22, 22, 3, c);
+      canvas.fillRect(cx - 12, cy - 11, 5, 22, sel ? 0xDE27 : 0x8B84);
+      canvas.fillRect(cx - 4, cy - 6, 11, 2, tileBg);
+      canvas.fillRect(cx - 4, cy - 1, 11, 2, tileBg);
+      canvas.fillRect(cx - 4, cy + 4, 8, 2, tileBg);
+      canvas.fillRect(cx + 5, cy - 11, 3, 8, 0xD248);
+      break;
+    }
+    case 6: { // Аудиокниги SD/USB (раскрытая книга + наушники)
+      uint16_t pg = sel ? TFT_WHITE : 0xF75B;
+      uint16_t cv = sel ? 0xFE60 : 0xE546;
+      canvas.fillRoundRect(cx - 14, cy - 8, 13, 18, 2, pg);
+      canvas.fillRoundRect(cx + 1, cy - 8, 13, 18, 2, pg);
+      canvas.drawFastVLine(cx, cy - 8, 18, cv);
+      canvas.drawRoundRect(cx - 15, cy - 9, 30, 20, 3, cv);
+      canvas.drawArc(cx, cy - 4, 13, 14, 195, 345, sel ? 0x7FE0 : 0x4F7F);
+      canvas.fillRoundRect(cx - 16, cy - 4, 3, 7, 1, sel ? 0x7FE0 : 0x4F7F);
+      canvas.fillRoundRect(cx + 13, cy - 4, 3, 7, 1, sel ? 0x7FE0 : 0x4F7F);
+      break;
+    }
+    case 7: { // Настройки
+      uint16_t c = sel ? TFT_WHITE : 0x9CF3;
+      for (int a = 0; a < 8; ++a) {
+        float rad = a * 0.785398f;
+        canvas.fillCircle(cx + (int)roundf(cosf(rad) * 10.0f),
+                          cy + (int)roundf(sinf(rad) * 10.0f), 2, c);
+      }
+      canvas.fillCircle(cx, cy, 8, c);
+      canvas.fillCircle(cx, cy, 4, tileBg);
+      break;
+    }
+    case 8: { // Назад
+      uint16_t c = sel ? TFT_WHITE : 0xF4B2;
+      canvas.fillRoundRect(cx - 6, cy - 3, 16, 6, 2, c);
+      canvas.fillTriangle(cx - 6, cy - 9, cx - 6, cy + 9, cx - 15, cy, c);
+      break;
+    }
+  }
 }
 void drawSourceMenuScreen() {
-drawThemeBg(THEME_RADIO);
-canvas.setTextDatum(MC_DATUM);
-setSkinFont(canvas, 16);
-canvas.setTextColor(COL_CREAM);
-canvas.drawString("Источники", 160, 16);
-canvas.setTextDatum(TL_DATUM);
-canvas.drawFastHLine(8, 34, 304, 0x401F);
+  canvas.fillScreen(0x0842);
+  canvas.fillRect(0, 0, 320, 28, 0x10A5);
+  canvas.drawFastHLine(0, 28, 320, 0x3292);
+  canvas.fillRect(8, 7, 4, 14, 0x3F9F);
+  canvas.setTextDatum(ML_DATUM);
+  setSkinFont(canvas, 16);
+  canvas.setTextColor(0xF7BE);
+  canvas.drawString("Выбор источника", 18, 14);
 
-int visible[8], n = 0;
-for (int i = 0; i < 6; ++i) if (sourceEnabled[i]) visible[n++] = i;
-visible[n++] = 6; // пункт «Настройки»
-visible[n++] = 7; // пункт «Назад»
-if (sourceMenuCursor >= n) sourceMenuCursor = max(0, n - 1);
+  int visible[9], n = 0;
+  for (int i = 0; i < 7; ++i) if (sourceEnabled[i]) visible[n++] = i;
+  visible[n++] = 7; // пункт «Настройки»
+  visible[n++] = 8; // пункт «Назад»
+  if (sourceMenuCursor >= n) sourceMenuCursor = max(0, n - 1);
 
-drawMiniWiFi(254, 7, false);
-canvas.setTextDatum(MR_DATUM);
-canvas.setFont(&fonts::DejaVu12);
-canvas.setTextColor(0x9DFB);
-canvas.drawString(String(sourceMenuCursor + 1) + "/" + String(n), 310, 14);
-canvas.setTextDatum(TL_DATUM);
+  drawMiniWiFi(254, 7, false);
+  canvas.setTextDatum(MR_DATUM);
+  canvas.setFont(&fonts::DejaVu12);
+  canvas.setTextColor(0x9DFB);
+  canvas.drawString(String(sourceMenuCursor + 1) + "/" + String(n), 312, 14);
+  canvas.setTextDatum(TL_DATUM);
 
-// Плитки 3x3: до 6 источников + «Настройки» + «Назад» (максимум 8 плиток).
-const int cols = 3, tileW = 94, tileH = 48, gapX = 9, gapY = 5, startX = 10, startY = 38;
-for (int idx = 0; idx < n && idx < 9; ++idx) {
-int x = startX + (idx % cols) * (tileW + gapX);
-int y = startY + (idx / cols) * (tileH + gapY);
-int mode = visible[idx];
-bool sel = idx == sourceMenuCursor;
-canvas.fillRoundRect(x, y, tileW, tileH, 8, sel ? 0x26BF : 0x10EC);
-canvas.drawRoundRect(x, y, tileW, tileH, 8, sel ? TFT_WHITE : 0x2A72);
-if (sel) canvas.drawRoundRect(x + 1, y + 1, tileW - 2, tileH - 2, 7, 0x77FF);
-drawSourceTileIcon(mode, x + tileW / 2, y + tileH / 2, sel);
-}
+  static const uint16_t tileAccent[9] = {
+    0x2E7B, // 0 Радио
+    0xFE60, // 1 Яндекс
+    0x3C9F, // 2 Mail.ru
+    0x3E6E, // 3 microSD
+    0x4F7F, // 4 USB
+    0xDE27, // 5 Книга в ухе
+    0xE546, // 6 Аудиокниги SD/USB
+    0x7BEF, // 7 Настройки
+    0xC228  // 8 Назад
+  };
+  static const char* shortLabels[9] = {
+    "Радио", "Яндекс", "Облако", "microSD", "USB", "Кн. в ухе", "Аудиокниги", "Настройки", "Назад"
+  };
 
-// Бейджи SD/USB — вторым проходом, чтобы не переключать шрифт внутри
-// цикла плиток (setSkinFont кэширует один VLW-шрифт на gfx → «скакал» шрифт).
-setSkinFont(canvas, 12);
-canvas.setTextDatum(MC_DATUM);
-for (int idx = 0; idx < n && idx < 9; ++idx) {
-int mode = visible[idx];
-if (mode != MODE_USB && mode != MODE_MP3) continue;
-int x = startX + (idx % cols) * (tileW + gapX);
-int y = startY + (idx / cols) * (tileH + gapY);
-bool mounted = mode == MODE_USB ? usbMounted : sdMounted;
-canvas.fillRoundRect(x + tileW - 25, y + 4, 21, 12, 3, mounted ? 0x1B86 : 0x48E3);
-canvas.setTextColor(mounted ? 0x67F0 : 0xFBC0);
-canvas.drawString(mounted ? "OK" : "нет", x + tileW - 15, y + 10);
-}
-canvas.setTextDatum(TL_DATUM);
+  const int cols = 3, tileW = 96, tileH = 52, gapX = 7, gapY = 6, startX = 9, startY = 34;
+  for (int idx = 0; idx < n && idx < 9; ++idx) {
+    int x = startX + (idx % cols) * (tileW + gapX);
+    int y = startY + (idx / cols) * (tileH + gapY);
+    int mode = visible[idx];
+    bool sel = (idx == sourceMenuCursor);
+    bool isCur = (!startupSourceMenuActive && mode < 7 && mode == (int)activeMode);
+    uint16_t acc = tileAccent[mode];
 
-// Плашка с названием выбранной плитки (меняется при навигации энкодером).
-int selectedMode = visible[sourceMenuCursor];
-const char* selectedName = selectedMode == 6 ? "Настройки" : (selectedMode == 7 ? "Назад" : sourceNames[selectedMode]);
-canvas.fillRoundRect(10, 196, 300, 26, 7, 0x114E);
-canvas.drawRoundRect(10, 196, 300, 26, 7, 0x3C97);
-canvas.setTextDatum(MC_DATUM);
-setSkinFont(canvas, 16);
-canvas.setTextColor(TFT_WHITE);
-canvas.drawString(selectedName, 160, 209);
+    canvas.fillRoundRect(x + 1, y + 2, tileW, tileH, 8, 0x0000);
+    canvas.fillRoundRect(x, y, tileW, tileH, 8, sel ? 0x2230 : 0x10A6);
+    canvas.fillRoundRect(x + 10, y + 1, tileW - 20, 3, 1, sel ? acc : 0x2149);
+    canvas.drawRoundRect(x, y, tileW, tileH, 8, sel ? acc : 0x216A);
+    if (sel) canvas.drawRoundRect(x + 1, y + 1, tileW - 2, tileH - 2, 7, TFT_WHITE);
 
-// Подсказка внизу — как в экране настроек.
-canvas.setTextDatum(TL_DATUM);
-setSkinFont(canvas, 12);
-canvas.setTextColor(0x7BEF);
-canvas.drawString("Вращение: выбор   Нажатие: открыть", 10, 226);
+    drawSourceTileIcon(mode, x + tileW / 2, y + 21, sel);
+
+    if (isCur) {
+      canvas.fillCircle(x + 9, y + 10, 3, 0x37E6);
+    }
+  }
+
+  setSkinFont(canvas, 12);
+  canvas.setTextDatum(MC_DATUM);
+  for (int idx = 0; idx < n && idx < 9; ++idx) {
+    int mode = visible[idx];
+    int x = startX + (idx % cols) * (tileW + gapX);
+    int y = startY + (idx / cols) * (tileH + gapY);
+    bool sel = (idx == sourceMenuCursor);
+
+    canvas.setTextColor(sel ? TFT_WHITE : 0xCE79);
+    canvas.drawString(shortLabels[mode], x + tileW / 2, y + tileH - 9);
+
+    if (mode == MODE_USB || mode == MODE_MP3) {
+      bool mounted = (mode == MODE_USB) ? usbMounted : sdMounted;
+      canvas.fillRoundRect(x + tileW - 24, y + 5, 20, 11, 3, mounted ? 0x1B86 : 0x48E3);
+      canvas.setTextColor(mounted ? 0x67F0 : 0xFBC0);
+      canvas.drawString(mounted ? "OK" : "нет", x + tileW - 14, y + 10);
+    }
+  }
+  canvas.setTextDatum(TL_DATUM);
+
+  int selectedMode = visible[sourceMenuCursor];
+  const char* selectedName = (selectedMode == 7) ? "Настройки устройства"
+                           : ((selectedMode == 8) ? "Вернуться к плееру" : sourceNames[selectedMode]);
+  canvas.fillRect(0, 210, 320, 30, 0x10A5);
+  canvas.drawFastHLine(0, 210, 320, tileAccent[selectedMode]);
+  canvas.setTextDatum(MC_DATUM);
+  setSkinFont(canvas, 16);
+  canvas.setTextColor(TFT_WHITE);
+  canvas.drawString(selectedName, 160, 225);
+  canvas.setTextDatum(TL_DATUM);
 }
 void drawToggleSwitch(int x, int y, bool enabled, bool selected) {
 uint16_t track = enabled ? 0x2E8A : 0x632C;
@@ -9774,18 +10120,18 @@ canvas.drawString("Источники", 160, 17);
 canvas.setTextDatum(TL_DATUM);
 
 canvas.drawFastHLine(8, 40, 304, COL_DIVIDER);
-sourceToggleCursor = constrain(sourceToggleCursor, 0, 5);
-for (int i = 0; i < 6; ++i) {
-int y = 44 + i * 29;
+sourceToggleCursor = constrain(sourceToggleCursor, 0, 6);
+for (int i = 0; i < 7; ++i) {
+int y = 42 + i * 25;
 bool sel = i == sourceToggleCursor;
 if (sel) {
-canvas.fillRoundRect(7, y, 306, 26, 5, 0x2C77);
-canvas.drawRoundRect(7, y, 306, 26, 5, 0x67F0);
+canvas.fillRoundRect(7, y, 306, 23, 5, 0x2C77);
+canvas.drawRoundRect(7, y, 306, 23, 5, 0x67F0);
 }
-drawSourceIcon(i, 13, y + 1, sel ? TFT_WHITE : COL_ICE);
+drawSourceIcon(i == 6 ? 5 : i, 13, y, sel ? TFT_WHITE : COL_ICE);
 canvas.setTextColor(sel ? TFT_WHITE : COL_ICE);
-canvas.drawString(sourceNames[i], 42, y + 4);
-drawToggleSwitch(263, y + 3, sourceEnabled[i], sel);
+canvas.drawString(sourceNames[i], 42, y + 3);
+drawToggleSwitch(263, y + 1, sourceEnabled[i], sel);
 }
 // FIX: кириллица мелким U8g2-шрифтом
 setRussianFont(12);
@@ -10239,6 +10585,7 @@ loadWifiCreds();
 ym.init();
 mr.init();
 bookSource.begin();
+lbookSource.begin();
 mountAndScanSD();
 loadAllFavorites();
 #if ENABLE_USB_HOST
@@ -10305,6 +10652,9 @@ if (standbyOnBoot) {
   sourceMenuCursor = 0;
   beginWifiConnectionBackground(); // выбор источника доступен сразу, сеть поднимается в фоне
   needFullRedraw = true;
+} else if (activeMode == MODE_LBOOK) {
+  beginWifiConnectionBackground();
+  enterLocalBookMode();
 } else if (activeMode == MODE_MP3 || activeMode == MODE_USB) {
   beginWifiConnectionBackground(); // локальное воспроизведение не ждёт Wi-Fi
   activeLocalUsb = (activeMode == MODE_USB);
@@ -10425,7 +10775,7 @@ streamRawTitle = "";
 needFullRedraw = true;
 }
 if (uiState != STATE_STANDBY) {
-if (activeMode == MODE_USB) {
+if (activeMode == MODE_USB || (activeMode == MODE_LBOOK && lbookSource.isBookUsb())) {
   if (audio.isRunning() && !usbStreamReady) {
     for (int step = 0; step < 16 && audio.isRunning() && !usbStreamReady; ++step) {
       uint32_t beforeFill = audio.inBufferFilled();
@@ -10439,7 +10789,7 @@ if (activeMode == MODE_USB) {
       audio.loop();
     }
   }
-} else if (activeMode == MODE_MP3 || wifiNow) {
+} else if (activeMode == MODE_MP3 || activeMode == MODE_LBOOK || wifiNow) {
   audio.loop();
   if (activeMode == MODE_BOOK && audio.isRunning() && audio.inBufferFree() > 16384) {
     const uint32_t t0 = millis();
@@ -10525,6 +10875,44 @@ if (millis() - lastBookSaveMs > 60000UL) {
   lastBookSaveMs = millis();
   bookSource.saveProgress(audio.getAudioFilePosition());
 }
+}
+// Возобновление позиции внутри главы локальной аудиокниги (SD/USB)
+if (lbookResumePos > 0 && activeMode == MODE_LBOOK) {
+  if (audio.isRunning() && audio.getBitRate() > 0 && audio.getFileSize() > 0 && audio.getAudioFileDuration() > 0) {
+    uint32_t fsize = audio.getFileSize();
+    if (lbookResumePos < fsize) {
+      if (audio.setAudioFilePosition(lbookResumePos)) {
+        Serial.printf("[LBook] resumed at %u bytes\n", (unsigned)lbookResumePos);
+      }
+    }
+    lbookResumePos = 0;
+  } else if (lbookResumeWaitStartMs > 0 && millis() - lbookResumeWaitStartMs > 5000UL) {
+    lbookResumePos = 0;
+  }
+}
+// Автосохранение позиции локальной аудиокниги раз в 60 с
+if (activeMode == MODE_LBOOK && uiState != STATE_STANDBY && !audioPaused && audio.isRunning()) {
+  static unsigned long lastLbookSaveMs = 0;
+  if (millis() - lastLbookSaveMs > 60000UL) {
+    lastLbookSaveMs = millis();
+    lbookSource.saveProgress(audio.getAudioFilePosition());
+  }
+}
+// Автопереход к следующей главе локальной аудиокниги
+if (lbookEofPending) {
+  lbookEofPending = false;
+  if (activeMode == MODE_LBOOK && uiState != STATE_STANDBY) {
+    audio.stopSong();
+    cancelCoverArt();
+    lbookResumePos = 0;
+    if (lbookSource.nextChapter()) {
+      lbookPlayCurrentChapter(0);
+    } else {
+      lbookSource.saveProgress(0);
+      audioPaused = true;
+      needFullRedraw = true;
+    }
+  }
 }
 // Автопереход к следующему треку по окончании MP3
 if (mp3EofPending) {
@@ -10654,7 +11042,7 @@ if (uiState != STATE_STANDBY && encDelta != 0) {
 static unsigned long lastEncMenuMs = 0;
 unsigned long nowEnc = millis();
 if (uiState == STATE_SOURCE_MENU) {
-int total=2; for(int i=0;i<6;i++) if(sourceEnabled[i]) total++;
+int total=2; for(int i=0;i<7;i++) if(sourceEnabled[i]) total++;
 sourceMenuCursor=((sourceMenuCursor+encDelta)%total+total)%total;
 needFullRedraw=true;
 } else if (uiState == STATE_SETTINGS) {
@@ -10693,7 +11081,7 @@ autoOffCursor=((autoOffCursor+encDelta)%3+3)%3;
 }
 needFullRedraw=true;
 } else if (uiState == STATE_SOURCE_TOGGLE) {
-sourceToggleCursor=((sourceToggleCursor+encDelta)%6+6)%6; needFullRedraw=true;
+sourceToggleCursor=((sourceToggleCursor+encDelta)%7+7)%7; needFullRedraw=true;
 } else if (uiState == STATE_IR_LEARN) {
 #if ENABLE_IR_REMOTE
 if(!irLearning) { int n = IR_ACTION_COUNT + 1; irLearnCursor=((irLearnCursor+encDelta)%n+n)%n; }
@@ -10709,8 +11097,15 @@ if (bCount > 0) {
   menuLastActivity = nowEnc;
   needFullRedraw = true;
 }
+} else if (uiState == STATE_LBOOK_SHELF || uiState == STATE_LBOOK_CHAPTERS) {
+  int lbCount = (uiState == STATE_LBOOK_SHELF) ? ((int)lbookSource.getBookshelf().size() + 1) : ((int)lbookCardChapters.size() + 2);
+  if (lbCount > 0) {
+    lbookMenuCursor = ((lbookMenuCursor + encDelta) % lbCount + lbCount) % lbCount;
+    menuLastActivity = nowEnc;
+    needFullRedraw = true;
+  }
 } else if (uiState == STATE_RADIO || uiState == STATE_MP3 ||
-uiState == STATE_YANDEX || uiState == STATE_MAILRU || uiState == STATE_BOOK) {
+uiState == STATE_YANDEX || uiState == STATE_MAILRU || uiState == STATE_BOOK || uiState == STATE_LBOOK) {
 // На экранах воспроизведения вращение энкодера плавно регулирует громкость (1 щелчок = 1 шаг)
 int newVol = constrain(volume + encDelta, 0, 21);
 if (newVol != volume) {
@@ -10750,10 +11145,47 @@ lastEncMenuMs = nowEnc;
 }
 if (uiState != STATE_STANDBY) {
 bool isPlaybackScreen = (uiState == STATE_RADIO || uiState == STATE_MP3 ||
-uiState == STATE_YANDEX || uiState == STATE_MAILRU || uiState == STATE_BOOK);
+uiState == STATE_YANDEX || uiState == STATE_MAILRU || uiState == STATE_BOOK || uiState == STATE_LBOOK);
 bool isTrackCtxPopup  = (uiState == STATE_YANDEX_ACTION || uiState == STATE_MAILRU_ACTION || uiState == STATE_MP3_ACTION);
 if (isPlaybackScreen) {
-if (uiState == STATE_BOOK) {
+if (uiState == STATE_LBOOK) {
+  if (irUpSteps > 0 && !screensaverWakeGuardActive()) {
+    audio.setTimeOffset(30);
+    lbookSource.saveProgress(audio.getAudioFilePosition());
+    irUpSteps = 0;
+    needFullRedraw = true;
+  }
+  if (irDownSteps > 0 && !screensaverWakeGuardActive()) {
+    audio.setTimeOffset(-30);
+    lbookSource.saveProgress(audio.getAudioFilePosition());
+    irDownSteps = 0;
+    needFullRedraw = true;
+  }
+  BtnEvent upEvLb = btnUp.pollEventDouble(TRACK_LONG_PRESS_MS, DOUBLE_TAP_MS);
+  if (upEvLb != BTN_NONE) noteUserActivity();
+  if (!screensaverWakeGuardActive()) {
+    if (upEvLb == BTN_SHORT || upEvLb == BTN_DOUBLE) {
+      audio.setTimeOffset(30);
+      lbookSource.saveProgress(audio.getAudioFilePosition());
+      needFullRedraw = true;
+    } else if (upEvLb == BTN_LONG) {
+      if (lbookSource.nextChapter()) lbookPlayCurrentChapter(0);
+      needFullRedraw = true;
+    }
+  }
+  BtnEvent dnEvLb = btnDown.pollEventDouble(TRACK_LONG_PRESS_MS, DOUBLE_TAP_MS);
+  if (dnEvLb != BTN_NONE) noteUserActivity();
+  if (!screensaverWakeGuardActive()) {
+    if (dnEvLb == BTN_SHORT || dnEvLb == BTN_DOUBLE) {
+      audio.setTimeOffset(-30);
+      lbookSource.saveProgress(audio.getAudioFilePosition());
+      needFullRedraw = true;
+    } else if (dnEvLb == BTN_LONG) {
+      if (lbookSource.prevChapter()) lbookPlayCurrentChapter(0);
+      needFullRedraw = true;
+    }
+  }
+} else if (uiState == STATE_BOOK) {
   // Книга: короткий тап Prev/Next (и шаги ИК) — перемотка на 30 с внутри главы.
   // Долгое удержание — переход к предыдущей/следующей главе.
   if (irUpSteps > 0 && !screensaverWakeGuardActive()) {
@@ -10940,6 +11372,7 @@ else if(activeMode==MODE_RADIO) uiState=STATE_RADIO;
 else if(activeMode==MODE_YANDEX) uiState=STATE_YANDEX;
 else if(activeMode==MODE_MAILRU) uiState=STATE_MAILRU;
 else if(activeMode==MODE_BOOK) uiState=STATE_BOOK;
+else if(activeMode==MODE_LBOOK) uiState=STATE_LBOOK;
 else uiState=STATE_MP3;
 needFullRedraw=true;
 } else if (uiState == STATE_EQUALIZER) {
@@ -11067,6 +11500,10 @@ needFullRedraw = true;
 uiState = STATE_MP3_MENU;
 menuLastActivity = millis();
 needFullRedraw = true;
+} else if (uiState == STATE_LBOOK_SHELF || uiState == STATE_LBOOK_CHAPTERS) {
+  if (uiState == STATE_LBOOK_CHAPTERS) { uiState = STATE_LBOOK_SHELF; lbookMenuCursor = 0; }
+  else { uiState = STATE_LBOOK; }
+  needFullRedraw = true;
 } else if (uiState == STATE_BOOK_MENU || uiState == STATE_BOOK_CHAPTERS) {
 // Долгое нажатие в книжном списке = назад
 if (bookScreen == BOOK_SCR_CARD) {
@@ -11085,7 +11522,7 @@ cycleNextMode();
 }
 } else if (okEv == BTN_SHORT) {
 if (uiState == STATE_SOURCE_MENU) {
-int visible[8], n=0; for(int i=0;i<6;i++) if(sourceEnabled[i]) visible[n++]=i;
+int visible[9], n=0; for(int i=0;i<7;i++) if(sourceEnabled[i]) visible[n++]=i;
 if(sourceMenuCursor==n) { uiState=STATE_SETTINGS; settingsCursor=0; settingsScrollOffset=0; }
 else if(sourceMenuCursor==n+1) {
   // Плитка «Назад»: как долгое нажатие — возврат к текущему источнику.
@@ -11094,13 +11531,14 @@ else if(sourceMenuCursor==n+1) {
   else if(activeMode==MODE_YANDEX) uiState=STATE_YANDEX;
   else if(activeMode==MODE_MAILRU) uiState=STATE_MAILRU;
   else if(activeMode==MODE_BOOK) uiState=STATE_BOOK;
+  else if(activeMode==MODE_LBOOK) uiState=STATE_LBOOK;
   else uiState=STATE_MP3;
 }
 else if(n>0) {
   AppMode target = (AppMode)visible[sourceMenuCursor];
   if (startupSourceMenuActive) {
     startupSourceMenuActive = false;
-    if (target == MODE_MP3 || target == MODE_USB) {
+    if (target == MODE_MP3 || target == MODE_USB || target == MODE_LBOOK) {
       switchMode(target);
       if (target == MODE_USB && !usbMounted) localModeStartPending = true;
     } else if (WiFi.status() == WL_CONNECTED) {
@@ -11222,7 +11660,7 @@ needFullRedraw=true;
 } else if (uiState == STATE_SOURCE_TOGGLE) {
 bool was=sourceEnabled[sourceToggleCursor];
 sourceEnabled[sourceToggleCursor]=!was;
-bool any=false; for(int i=0;i<6;i++) any|=sourceEnabled[i];
+bool any=false; for(int i=0;i<7;i++) any|=sourceEnabled[i];
 if(!any) sourceEnabled[sourceToggleCursor]=true;
 saveSourceSettings();
 if(was && !sourceEnabled[sourceToggleCursor] && (int)activeMode==sourceToggleCursor) {
@@ -11266,6 +11704,53 @@ uiState = STATE_RADIO_MENU;
 menuLastActivity = millis();
 needFullRedraw = true;
 }
+} else if (uiState == STATE_LBOOK) {
+  lbookMenuCursor = 0;
+  uiState = STATE_LBOOK_SHELF;
+  menuLastActivity = millis();
+  needFullRedraw = true;
+} else if (uiState == STATE_LBOOK_SHELF) {
+  const auto& shelf = lbookSource.getBookshelf();
+  if (lbookMenuCursor == 0) {
+    uiState = STATE_LBOOK;
+  } else {
+    int sIdx = lbookMenuCursor - 1;
+    if (sIdx >= 0 && sIdx < (int)shelf.size()) {
+      lbookCardIsUsb = shelf[sIdx].isUsb;
+      lbookCardPath  = shelf[sIdx].path;
+      if (lbookCardIsUsb) { if (!usbMounted) mountAndScanUSB(); } else { if (!sdMounted) mountAndScanSD(); }
+      lbookCardChapters.clear();
+      if (lbookCardIsUsb ? usbMounted : sdMounted) {
+        fs::FS& fs = lbookCardIsUsb ? (fs::FS&)USBMSCFS : (fs::FS&)SD;
+        LocalBookSource::scanChapters(fs, lbookCardPath, lbookCardChapters);
+        lbookMenuCursor = 1 + constrain(shelf[sIdx].chapterIndex, 0, max(0, (int)lbookCardChapters.size() - 1));
+        uiState = STATE_LBOOK_CHAPTERS;
+      } else {
+        showToast(lbookCardIsUsb ? "USB не подключён" : "microSD не подключена", false);
+      }
+    }
+  }
+  menuLastActivity = millis();
+  needFullRedraw = true;
+} else if (uiState == STATE_LBOOK_CHAPTERS) {
+  int chCount = (int)lbookCardChapters.size();
+  if (lbookMenuCursor == 0) {
+    uiState = STATE_LBOOK_SHELF;
+    lbookMenuCursor = 0;
+  } else if (lbookMenuCursor > chCount) {
+    lbookSource.removeFromShelf(lbookCardIsUsb, lbookCardPath);
+    showToast("Книга удалена с полки", true);
+    uiState = STATE_LBOOK_SHELF;
+    lbookMenuCursor = 0;
+  } else {
+    int chIdx = lbookMenuCursor - 1;
+    if (lbookSource.openBook(lbookCardIsUsb, lbookCardPath, false) && lbookSource.setChapter((size_t)chIdx)) {
+      uiState = STATE_LBOOK;
+      lbookPlayCurrentChapter(0);
+    }
+  }
+  menuLastActivity = millis();
+  needFullRedraw = true;
 } else if (uiState == STATE_BOOK) {
 // На экране плеера книги: короткое нажатие = сразу книжная полка
 bookScreen = BOOK_SCR_SHELF;
@@ -11648,7 +12133,7 @@ if (activeMode == MODE_USB && uiState != STATE_STANDBY) audio.loop();
 } else if (musicSaverActive) {
 serviceMusicScreensaver();
 if (activeMode == MODE_USB && uiState != STATE_STANDBY) audio.loop();
-} else if (uiState == STATE_BOOK && (millis() - lastVuMs >= 1000UL)) {
+} else if ((uiState == STATE_BOOK || uiState == STATE_LBOOK) && (millis() - lastVuMs >= 1000UL)) {
 lastVuMs = millis();
 updateBookLiveBar();
 } else if ((uiState == STATE_RADIO || uiState == STATE_YANDEX ||

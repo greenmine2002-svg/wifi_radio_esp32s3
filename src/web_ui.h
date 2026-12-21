@@ -1086,7 +1086,8 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <button id="tabMailru" onclick="openTab('mailru')"><span class="tab-dot"></span>Облако</button>
       <button id="tabMp3" onclick="openTab('mp3')"><span class="tab-dot"></span>MP3 (SD)</button>
       <button id="tabUsb" onclick="openTab('usb')"><span class="tab-dot"></span>USB</button>
-      <button id="tabBook" onclick="openTab('book')"><span class="tab-dot"></span>Книги</button>
+      <button id="tabBook" onclick="openTab('book')"><span class="tab-dot"></span>Книга в ухе</button>
+      <button id="tabLbook" onclick="openTab('lbook')"><span class="tab-dot"></span>Аудиокниги</button>
       <button id="tabSettings" onclick="setSettingsView()">Настройки</button>
     </div>
   </div>
@@ -1513,6 +1514,69 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     </div>
     <div id="bookShelf" style="margin-bottom:6px;"></div>
   </div>
+
+  <!-- АУДИОКНИГИ (microSD / USB): ПЛЕЕР + ВЫБОР ПАПКИ + ПОЛКА -->
+  <div class="card" id="lbookCard" style="display:none;">
+    <h2 style="color:#e6c07b; display:flex; align-items:center; justify-content:space-between;">
+      <span>Аудиокниги (SD / USB)</span>
+      <button class="activate-src-btn" id="btnActivateLbook" style="display:none;" onclick="activateSource('lbook')">▶ Включить</button>
+    </h2>
+
+    <!-- Текущая локальная аудиокнига -->
+    <div class="book-now" id="lbookNowBox" style="display:none;">
+      <div class="book-now-cover" id="lbookNowIcon">🎧</div>
+      <div class="book-now-meta">
+        <div class="book-now-top">
+          <span class="book-now-badge" id="lbookNowBadge">Читаю</span>
+          <span style="font-size:0.75rem; color:#b5a389;" id="lbookNowChCount"></span>
+        </div>
+        <div class="book-now-title" id="lbookNowTitle">—</div>
+        <div class="book-now-author" id="lbookNowMedia"></div>
+        <div class="book-now-ch" id="lbookNowCh"></div>
+        <div class="book-prog-wrap">
+          <div class="book-prog-track"><div class="book-prog-fill" id="lbookProgFill"></div></div>
+          <div class="book-prog-time">
+            <span id="lbookTimeElapsed">0:00</span>
+            <span id="lbookTimeTotal">0:00</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Управление плеером -->
+    <div class="book-transport">
+      <button class="book-tr-btn" onclick="lbookCmd('rw')" title="Назад 30 сек">−30с</button>
+      <button class="book-tr-btn" onclick="lbookCmd('prev')" title="Предыдущая глава">⏮</button>
+      <button class="book-tr-btn main" onclick="lbookCmd('pause')" id="lbookPlayBtn" title="Пауза / Воспроизведение">⏯</button>
+      <button class="book-tr-btn" onclick="lbookCmd('next')" title="Следующая глава">⏭</button>
+      <button class="book-tr-btn" onclick="lbookCmd('ff')" title="Вперёд 30 сек">+30с</button>
+    </div>
+
+    <!-- Выбор папки на microSD или USB -->
+    <div class="book-shelf-head" style="margin-top:2px;">
+      <span>Выбрать книгу с носителя</span>
+      <div style="display:flex; gap:6px;">
+        <button class="sec-btn" id="lbMediaSd" style="padding:4px 10px; font-size:0.78rem;" onclick="lbookSetMedia('sd')">microSD</button>
+        <button class="sec-btn" id="lbMediaUsb" style="padding:4px 10px; font-size:0.78rem;" onclick="lbookSetMedia('usb')">USB</button>
+      </div>
+    </div>
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:6px;">
+      <div id="lbookBrowsePath" class="card-desc" style="margin:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">/</div>
+      <div style="display:flex; gap:6px; flex-shrink:0;">
+        <button class="sec-btn" id="lbUpBtn" style="padding:5px 10px; font-size:0.8rem;" onclick="lbookBrowseUp()">⬆ Вверх</button>
+        <button class="ok" id="lbOpenHereBtn" style="display:none; padding:5px 10px; font-size:0.8rem;" onclick="lbookOpenFolder(lbookBrowseCurPath)">📖 Слушать эту папку</button>
+      </div>
+    </div>
+    <div id="lbookStatusMsg" class="book-status-line">Выберите папку с аудиокнигой на microSD или USB-флешке</div>
+    <div id="lbookBrowserList" class="scroll-list" style="max-height:30vh; margin-bottom:10px;"></div>
+
+    <!-- Книжная полка локальных аудиокниг -->
+    <div class="book-shelf-head">
+      <span>Книжная полка (SD / USB)</span>
+      <span id="lbookShelfCount" style="color:#b5a389; font-weight:500;">0</span>
+    </div>
+    <div id="lbookShelf" style="margin-bottom:6px;"></div>
+  </div>
 </div>
 
 <script>
@@ -1542,6 +1606,7 @@ const PAGE_SIZE = 100;
 let mrLastVer = -1;
 let mrLastCurrent = -1;
 let mrLastPlayDir = '';
+let mrWasBusy = false;
 let mrLastStandby = false;
 let mrMatchedTracks = 0;
 let mrSearchTimer = null;
@@ -1911,6 +1976,7 @@ async function fetchState() {
     const vMp3    = (viewMode === 'mp3');
     const vUsb    = (viewMode === 'usb');
     const vBook   = (viewMode === 'book');
+    const vLbook  = (viewMode === 'lbook');
     const vLocal  = vMp3 || vUsb;
     localIsUsb = vUsb;
 
@@ -1920,7 +1986,8 @@ async function fetchState() {
       ['tabMailru', 'mailru', 'active-mr'],
       ['tabMp3', 'mp3', 'active-wa'],
       ['tabUsb', 'usb', 'active-wa'],
-      ['tabBook', 'book', 'active']
+      ['tabBook', 'book', 'active'],
+      ['tabLbook', 'lbook', 'active']
     ];
     tabMap.forEach(([id, modeKey, activeCls]) => {
       const btn = $(id);
@@ -1936,7 +2003,9 @@ async function fetchState() {
       : (activeMode === 'yandex' ? 'Яндекс Музыка'
       : (activeMode === 'mailru' ? 'Облако Mail.ru'
       : (activeMode === 'usb' ? 'USB-плеер'
-      : (activeMode === 'mp3' ? 'MP3 Плеер (Winamp)' : 'Wi-Fi Радио'))));
+      : (activeMode === 'book' ? 'Книга в ухе'
+      : (activeMode === 'lbook' ? 'Аудиокниги'
+      : (activeMode === 'mp3' ? 'MP3 Плеер (Winamp)' : 'Wi-Fi Радио'))))));
     $('modeHeader').textContent = hdr;
 
     $('jumpActiveBtn').style.display = (!data.standby && (settingsView || viewMode !== activeMode)) ? 'inline-block' : 'none';
@@ -2041,18 +2110,25 @@ async function fetchState() {
     $('mrListCard').style.display         = (!settingsView && vMailru) ? 'block' : 'none';
     $('mp3ListCard').style.display        = (!settingsView && vLocal)  ? 'block' : 'none';
     $('bookCard').style.display           = (!settingsView && vBook)   ? 'block' : 'none';
+    $('lbookCard').style.display          = (!settingsView && vLbook)  ? 'block' : 'none';
 
     $('btnActivateRadio').style.display = (data.standby || activeMode !== 'radio')  ? 'inline-block' : 'none';
     $('btnActivateYm').style.display    = (data.standby || activeMode !== 'yandex') ? 'inline-block' : 'none';
     $('btnActivateMr').style.display    = (data.standby || activeMode !== 'mailru') ? 'inline-block' : 'none';
     $('btnActivateBook').style.display  = (data.standby || activeMode !== 'book')   ? 'inline-block' : 'none';
+    $('btnActivateLbook').style.display = (data.standby || activeMode !== 'lbook')  ? 'inline-block' : 'none';
     const actLocBtn = $('btnActivateLocal');
     actLocBtn.style.display = (data.standby || activeMode !== viewMode) ? 'inline-block' : 'none';
     actLocBtn.textContent = vUsb ? '▶ Включить USB' : '▶ Включить SD';
 
-    // Автозагрузка книжной полки и синхронизация плеера при открытии вкладки «Книги»
+    // Автозагрузка книжных полок и синхронизация плееров
     updateBookNowUi(data);
+    updateLbookNowUi(data);
     if (vBook && !settingsView) loadBookChapters();
+    if (vLbook && !settingsView) {
+      loadLbookShelf();
+      if (!lbookBrowseLoaded) lbookBrowse(lbookBrowseCurPath);
+    }
 
     $('localPlaylistTitle').textContent = vUsb ? 'WINAMP PLAYLIST (USB)' : 'WINAMP PLAYLIST (microSD)';
     $('sdSearchInput').placeholder = `Фильтр папок и MP3 на ${vUsb ? 'USB' : 'microSD'}...`;
@@ -2101,6 +2177,7 @@ async function fetchState() {
       const verChanged  = (data.mrBrowseVer !== mrLastVer);
       const curChanged  = (data.mrCurrent !== mrLastCurrent || data.standby !== mrLastStandby);
       const pdirChanged = ((data.mrPlayFolder || '') !== mrLastPlayDir);
+      const busyDone    = (mrWasBusy && !data.mrBusy);
       if (verChanged) {
         mrLastVer = data.mrBrowseVer;
         mrPageOffset = 0;
@@ -2109,7 +2186,8 @@ async function fetchState() {
       mrLastCurrent = data.mrCurrent;
       mrLastStandby = data.standby;
       mrLastPlayDir = data.mrPlayFolder || '';
-      if (!data.mrBusy && (verChanged || curChanged || pdirChanged)) fetchMrDir();
+      mrWasBusy     = !!data.mrBusy;
+      if (!data.mrBusy && (verChanged || curChanged || pdirChanged || busyDone)) fetchMrDir();
     }
 
     const ymBadge = $('ymAccBadge');
@@ -2790,6 +2868,258 @@ function renderBookShelf(books) {
       html += `<div class="book-chapters-wrap">
         <div class="book-chapters-list">${chaptersHtml}</div>
         <button class="book-del-btn" onclick="bookDelShelfIdx(${i})">✕ Удалить книгу с полки</button>
+      </div>`;
+    }
+    html += `</div>`;
+    return html;
+  }).join('');
+}
+
+/* Аудиокниги (microSD / USB) */
+let lbookMedia = 'sd';
+let lbookBrowseCurPath = '/';
+let lbookBrowseLoaded = false;
+let lbookBrowseDirs = [];
+let lbookShelfData = [];
+let lbookShelfLastMs = 0;
+let lbookShelfSig = '';
+let lbookOpenKey = '';
+let lbookOpenChapters = [];
+let lbookActiveKey = '';
+
+function setLbookStatus(text, cls) {
+  const el = $('lbookStatusMsg');
+  if (!el) return;
+  el.textContent = text;
+  el.className = 'book-status-line' + (cls ? (' ' + cls) : '');
+}
+
+function updateLbookNowUi(data) {
+  const isLb = (data.mode === 'lbook');
+  const hasBook = !!(data.lbookTitle && data.lbookPath);
+  lbookActiveKey = hasBook ? ((data.lbookUsb ? 'usb:' : 'sd:') + data.lbookPath) : '';
+
+  const playBtn = $('lbookPlayBtn');
+  if (playBtn) playBtn.innerHTML = data.paused ? SVG_PLAY : SVG_PAUSE;
+
+  const box = $('lbookNowBox');
+  if (box) {
+    if (hasBook) {
+      box.style.display = 'flex';
+      $('lbookNowTitle').textContent = data.lbookTitle || '—';
+      $('lbookNowMedia').textContent = (data.lbookUsb ? 'USB-накопитель · ' : 'microSD · ') + (data.lbookPath || '');
+      const ch = Number(data.lbookChapter) || 0;
+      const tot = Number(data.lbookChapterCount) || 0;
+      $('lbookNowChCount').textContent = tot > 0 ? `Глава ${ch} из ${tot}` : '';
+      $('lbookNowCh').textContent = data.lbookChapterTitle || '';
+      const badge = $('lbookNowBadge');
+      if (!isLb || data.standby || data.paused) {
+        badge.textContent = 'Пауза';
+        badge.className = 'book-now-badge paused';
+      } else {
+        badge.textContent = 'Читаю';
+        badge.className = 'book-now-badge';
+      }
+      const elap = Number(data.lbookElapsed) || 0;
+      const dur = Number(data.lbookDuration) || 0;
+      const pct = dur > 0 ? Math.min(100, Math.round((elap * 100) / dur)) : 0;
+      $('lbookProgFill').style.width = pct + '%';
+      $('lbookTimeElapsed').textContent = fmtBookSec(elap);
+      $('lbookTimeTotal').textContent = dur > 0 ? fmtBookSec(dur) : '--:--';
+    } else {
+      box.style.display = 'none';
+    }
+  }
+  const sdBtn = $('lbMediaSd'), usbBtn = $('lbMediaUsb');
+  if (sdBtn) sdBtn.style.borderColor = (lbookMedia === 'sd') ? '#e6c07b' : '';
+  if (usbBtn) usbBtn.style.borderColor = (lbookMedia === 'usb') ? '#e6c07b' : '';
+  if (lbookShelfData.length && viewMode === 'lbook') renderLbookShelf(lbookShelfData);
+}
+
+function lbookSetMedia(m) {
+  lbookMedia = (m === 'usb') ? 'usb' : 'sd';
+  lbookBrowseCurPath = '/';
+  lbookBrowse('/');
+}
+
+function lbookBrowseUp() {
+  if (lbookBrowseCurPath === '/' || !lbookBrowseCurPath) return;
+  let p = lbookBrowseCurPath.replace(/\/+$/, '');
+  const sl = p.lastIndexOf('/');
+  lbookBrowse(sl > 0 ? p.substring(0, sl) : '/');
+}
+
+async function lbookBrowse(path) {
+  lbookBrowseLoaded = true;
+  lbookBrowseCurPath = path || '/';
+  const listEl = $('lbookBrowserList');
+  if (listEl) listEl.innerHTML = '<div class="card-desc">Сканирование папок…</div>';
+  try {
+    const r = await fetch(`/api/lbook/browse?media=${lbookMedia}&path=${encodeURIComponent(lbookBrowseCurPath)}`);
+    const d = await r.json();
+    $('lbookBrowsePath').textContent = (lbookMedia === 'usb' ? 'USB:' : 'SD:') + (d.path || '/');
+    $('lbUpBtn').disabled = (!d.path || d.path === '/');
+    const openHere = $('lbOpenHereBtn');
+    if (openHere) {
+      openHere.style.display = (d.mounted && d.audioHere > 0) ? 'inline-block' : 'none';
+      openHere.textContent = `📖 Слушать (${d.audioHere} гл.)`;
+    }
+    if (!d.mounted) {
+      setLbookStatus(lbookMedia === 'usb' ? 'USB-флешка не подключена' : 'microSD карта не найдена', 'err');
+      if (listEl) listEl.innerHTML = `<div class="card-desc">Вставьте ${lbookMedia === 'usb' ? 'USB-флешку' : 'карту microSD'} и нажмите кнопку носителя ещё раз.</div>`;
+      return;
+    }
+    lbookBrowseDirs = d.dirs || [];
+    if (!lbookBrowseDirs.length) {
+      if (listEl) listEl.innerHTML = d.audioHere > 0
+        ? `<div class="card-desc">В этой папке ${d.audioHere} аудиофайлов — нажмите «Слушать» выше.</div>`
+        : `<div class="card-desc">Папка пуста</div>`;
+      return;
+    }
+    listEl.innerHTML = lbookBrowseDirs.map((dir, i) => `
+      <div class="station-item">
+        <div class="st-info folder-row" onclick="lbookBrowse(lbookBrowseDirs[${i}].path)">
+          <div class="folder-name">📁 ${escapeHtml(dir.name)}</div>
+          ${dir.cnt > 0 ? `<div class="st-url" style="color:#e6c07b;">Аудиофайлов: ${dir.cnt}${dir.cnt >= 99 ? '+' : ''}</div>` : ''}
+        </div>
+        <div class="st-actions">
+          <button class="sec-btn" onclick="lbookBrowse(lbookBrowseDirs[${i}].path)">Открыть</button>
+          ${dir.cnt > 0 ? `<button class="play" title="Открыть папку как аудиокнигу" onclick="lbookOpenFolder(lbookBrowseDirs[${i}].path)">📖</button>` : ''}
+        </div>
+      </div>`).join('');
+  } catch (e) {
+    if (listEl) listEl.innerHTML = '<div class="card-desc">Ошибка чтения носителя</div>';
+  }
+}
+
+async function lbookOpenFolder(path) {
+  setLbookStatus('Открываю аудиокнигу…', 'busy');
+  try {
+    const r = await fetch(`/api/lbook/open?media=${lbookMedia}&path=${encodeURIComponent(path)}`, { method: 'POST' });
+    const d = await r.json();
+    if (!d.ok) {
+      setLbookStatus(d.err || 'Не удалось открыть книгу', 'err');
+      return;
+    }
+    setLbookStatus(`Открыто: ${d.title} (глав: ${d.chapters})`, 'ok');
+    await loadLbookShelf(true);
+    setTimeout(fetchState, 300);
+  } catch (e) {
+    setLbookStatus('Ошибка связи с устройством', 'err');
+  }
+}
+
+async function lbookCmd(c) {
+  try {
+    await fetch('/api/lbook/cmd?c=' + encodeURIComponent(c), { method: 'POST' });
+    setTimeout(fetchState, c === 'pause' ? 150 : 350);
+  } catch (e) {}
+}
+
+async function lbookPlayChapter(media, path, chIdx) {
+  try {
+    await fetch(`/api/lbook/play?media=${encodeURIComponent(media)}&path=${encodeURIComponent(path)}&idx=${chIdx}`, { method: 'POST' });
+    setTimeout(fetchState, 300);
+  } catch (e) {}
+}
+
+function lbookPlayShelfIdx(ev, idx) {
+  if (ev) ev.stopPropagation();
+  const b = lbookShelfData[idx];
+  if (!b) return;
+  lbookMedia = b.media;
+  lbookOpenFolder(b.path);
+}
+
+async function lbookDelShelfIdx(idx) {
+  const b = lbookShelfData[idx];
+  if (!b) return;
+  if (!confirm(`Удалить «${b.title}» с полки? (Файлы на носителе не удаляются)`)) return;
+  try {
+    await fetch(`/api/lbook/del?media=${encodeURIComponent(b.media)}&path=${encodeURIComponent(b.path)}`, { method: 'POST' });
+    if (lbookOpenKey === (b.media + ':' + b.path)) { lbookOpenKey = ''; lbookOpenChapters = []; }
+    await loadLbookShelf(true);
+  } catch (e) {}
+}
+
+async function loadLbookShelf(force) {
+  const now = Date.now();
+  if (!force && now - lbookShelfLastMs < 2000) return;
+  lbookShelfLastMs = now;
+  try {
+    const r = await fetch('/api/lbook/shelf');
+    const d = await r.json();
+    lbookShelfData = d.books || [];
+    const cnt = $('lbookShelfCount');
+    if (cnt) cnt.textContent = String(lbookShelfData.length);
+    renderLbookShelf(lbookShelfData);
+  } catch (e) {}
+}
+
+async function lbookToggleShelfIdx(idx) {
+  const b = lbookShelfData[idx];
+  if (!b) return;
+  const key = b.media + ':' + b.path;
+  if (lbookOpenKey === key) {
+    lbookOpenKey = '';
+    lbookOpenChapters = [];
+    renderLbookShelf(lbookShelfData);
+    return;
+  }
+  lbookOpenKey = key;
+  lbookOpenChapters = [];
+  renderLbookShelf(lbookShelfData);
+  try {
+    const r = await fetch(`/api/lbook/chapters?media=${encodeURIComponent(b.media)}&path=${encodeURIComponent(b.path)}`);
+    const d = await r.json();
+    if (lbookOpenKey === key) {
+      lbookOpenChapters = d.chapters || [];
+      renderLbookShelf(lbookShelfData);
+    }
+  } catch (e) {}
+}
+
+function renderLbookShelf(books) {
+  const sig = JSON.stringify([books, lbookOpenKey, lbookActiveKey, lbookOpenChapters.length]);
+  if (sig === lbookShelfSig) return;
+  lbookShelfSig = sig;
+  if (!books.length) {
+    $('lbookShelf').innerHTML = `<div class="card-desc">Полка пуста — выберите папку с аудиокнигой выше.</div>`;
+    return;
+  }
+  $('lbookShelf').innerHTML = books.map((b, i) => {
+    const key = b.media + ':' + b.path;
+    const opened = (lbookOpenKey === key);
+    const isAct = (lbookActiveKey && lbookActiveKey === key);
+    const tot = Math.max(1, Number(b.total) || 1);
+    const ch = Math.max(1, Number(b.ch) || 1);
+    const pct = Math.min(100, Math.round((ch * 100) / tot));
+    const tag = b.media === 'usb' ? 'USB' : 'SD';
+    let html = `<div class="book-shelf-item${isAct ? ' active' : ''}">
+      <div class="book-card-row" onclick="lbookToggleShelfIdx(${i})">
+        <div class="book-mini-cov" style="font-size:0.78rem; font-weight:700;">${tag}</div>
+        <div class="book-card-info">
+          <div class="book-card-title">${escapeHtml(b.title)}${isAct ? '<span class="active-badge">●</span>' : ''}</div>
+          <div class="book-card-author">${escapeHtml(b.path)}</div>
+          <div class="book-card-progress">
+            <span>${opened ? '▾' : '▸'} Глава ${ch} из ${tot}</span>
+            <span class="book-card-bar"><i style="width:${pct}%"></i></span>
+          </div>
+        </div>
+        <button class="book-card-play" onclick="lbookPlayShelfIdx(event,${i})" title="Слушать с сохранённого места">${SVG_PLAY}</button>
+      </div>`;
+    if (opened) {
+      const chaptersHtml = lbookOpenChapters.length
+        ? lbookOpenChapters.map(c => {
+            const isCur = (ch - 1 === c.idx);
+            return `<button class="book-chapter-item${isCur ? ' current' : ''}" onclick="lbookPlayChapter(lbookShelfData[${i}].media,lbookShelfData[${i}].path,${c.idx})">
+              <span class="book-chapter-name">${isCur ? '▶ ' : ''}${c.idx + 1}. ${escapeHtml(c.title)}</span>
+            </button>`;
+          }).join('')
+        : `<div class="card-desc" style="padding:10px 6px;">Нет доступных глав (проверьте носитель).</div>`;
+      html += `<div class="book-chapters-wrap">
+        <div class="book-chapters-list">${chaptersHtml}</div>
+        <button class="book-del-btn" onclick="lbookDelShelfIdx(${i})">✕ Удалить с полки</button>
       </div>`;
     }
     html += `</div>`;
