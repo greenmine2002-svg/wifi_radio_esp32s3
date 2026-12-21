@@ -379,6 +379,7 @@ String utf8ToLower(const char* s);
 String jsonEscape(const String& s);
 void renderFullScreen();
 void updateLiveElements();
+void updateBookLiveBar();
 
 int  nextEnabledSource(int from, int direction);
 void loadAutoOffSettings();
@@ -2942,8 +2943,22 @@ if (bCmd != BOOK_CMD_NONE) {
       ok = bookSource.setChapter((size_t)bCh);
     }
     String err = ok ? "" : bookSource.getLastError();
+    String preCovUrl = ok ? bookSource.getBookCoverUrl() : "";
+    size_t preCovLen = 0;
+    #if ENABLE_COVER_ART
+    if (ok && preCovUrl.length() > 10 && preCovUrl != currentCoverUrl && localBuf && coverJpgBuf && ESP.getFreeHeap() >= 55000) {
+      preCovLen = downloadJpgToBuffer(preCovUrl, localBuf, COVER_MAX_BYTES);
+    }
+    #endif
     xSemaphoreTake(netMutex, portMAX_DELAY);
     if (bGen == bookCmdGen) {
+      if (preCovLen > 0 && coverJpgBuf) {
+        memcpy(coverJpgBuf, localBuf, preCovLen);
+        coverJpgLen     = preCovLen;
+        pendingCoverUrl = preCovUrl;
+        coverJpgReady   = true;
+        coverReqPending = false;
+      }
       bookBusy         = false;
       bookResultOk     = ok;
       bookResultAction = bCmd;
@@ -3969,6 +3984,24 @@ canvas.endWrite();
 drawToastOverlay();
 canvas.pushSprite(0, 0);
 }
+// Быстрое частичное обновление нижней полосы прогресса плеера книги (60 строк вместо 240)
+void updateBookLiveBar() {
+  if (musicSaverActive || uiState != STATE_BOOK) return;
+  if (toastUntilMs > 0 && millis() < toastUntilMs) return;
+  BookSkinState bs;
+  const BookChapter* bch = bookSource.getCurrentChapter();
+  bs.elapsedSec = (uint32_t)audio.getAudioCurrentTime();
+  uint32_t fileDur = audio.getAudioFileDuration();
+  bs.totalSec = fileDur > 0 ? fileDur : (bch ? bch->duration : 0);
+  bs.isBusy = bookBusy;
+  bs.isPlaying = !audioPaused && audio.isRunning() && !bookBusy;
+  canvas.startWrite();
+  BookSkin::drawBookBottomDeck(canvas, bs);
+  canvas.endWrite();
+  tft.setClipRect(0, 180, 320, 60);
+  canvas.pushSprite(0, 0);
+  tft.clearClipRect();
+}
 // --- Отрисовка книжных экранов-списков (книжная полка, карточка книги) ---
 void drawBookListScreen() {
 canvas.startWrite();
@@ -4115,6 +4148,9 @@ break;
 case Audio::evt_info: {
 if (info.msg) {
 String s = String(info.msg);
+if (activeMode == MODE_BOOK && (s.indexOf("slow") >= 0 || s.indexOf("lost") >= 0 || s.indexOf("timeout") >= 0 || s.indexOf("BitRate") >= 0 || s.indexOf("SampleRate") >= 0 || s.indexOf("stream ready") >= 0)) {
+  Serial.printf("[Book Audio] %s (buf=%u/%u heap=%u)\n", info.msg, (unsigned)audio.inBufferFilled(), (unsigned)audio.getInBufferSize(), (unsigned)ESP.getFreeHeap());
+}
 if (s.indexOf("stream ready") >= 0) usbStreamReady = true;
 if (s.indexOf("SampleRate:") >= 0) {
 uint32_t sr = s.substring(s.indexOf("SampleRate:") + 11).toInt();
@@ -5394,6 +5430,7 @@ if (!retry) return;
 continue;
 }
 WiFi.mode(WIFI_STA);
+WiFi.setSleep(false);
 WiFi.setAutoReconnect(true);
 int credIdx = 0;
 activeWifiSsid = wifiCreds[credIdx].ssid;
@@ -5488,6 +5525,7 @@ void beginWifiConnectionBackground() {
     return;
   }
   WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
   WiFi.setAutoReconnect(true);
   wifiBackgroundCredIndex = 0;
   activeWifiSsid = wifiCreds[0].ssid;
@@ -5828,7 +5866,9 @@ streamRawTitle = bookSource.getBookTitle();
 streamStationName = "Книга в ухе";
 String coverUrl = bookSource.getBookCoverUrl();
 if (coverUrl.length() > 10) {
-  requestDirectCoverUrl(coverUrl, bookSource.getBookAuthor(), bookSource.getBookTitle());
+  if (coverUrl != currentCoverUrl && coverUrl != pendingCoverUrl) {
+    requestDirectCoverUrl(coverUrl, bookSource.getBookAuthor(), bookSource.getBookTitle());
+  }
 } else {
   requestCoverArt("", "");
 }
@@ -10401,6 +10441,14 @@ if (activeMode == MODE_USB) {
   }
 } else if (activeMode == MODE_MP3 || wifiNow) {
   audio.loop();
+  if (activeMode == MODE_BOOK && audio.isRunning() && audio.inBufferFree() > 16384) {
+    const uint32_t t0 = millis();
+    for (int step = 0; step < 3 && audio.isRunning() && audio.inBufferFree() > 16384 && (millis() - t0) < 12; ++step) {
+      uint32_t before = audio.inBufferFilled();
+      audio.loop();
+      if (audio.inBufferFilled() == before) break;
+    }
+  }
 }
 }
 // Возобновление позиции внутри главы аудиокниги после старта потока.
@@ -11602,7 +11650,7 @@ serviceMusicScreensaver();
 if (activeMode == MODE_USB && uiState != STATE_STANDBY) audio.loop();
 } else if (uiState == STATE_BOOK && (millis() - lastVuMs >= 1000UL)) {
 lastVuMs = millis();
-renderFullScreen();
+updateBookLiveBar();
 } else if ((uiState == STATE_RADIO || uiState == STATE_YANDEX ||
 uiState == STATE_MAILRU || uiState == STATE_MP3) &&
 (millis() - lastVuMs >= VU_REFRESH_MS)) {
