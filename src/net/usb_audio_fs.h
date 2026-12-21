@@ -7,14 +7,16 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/semphr.h>
-#include <stdio.h>
+#include <fcntl.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 // Буферизованная обёртка FS поверх VFS (/usb) для плавного и быстрого воспроизведения
-// аудио с USB без блокировки loop() и UI. Чтение с USB-флешки идёт в фоновой задаче
-// блоками по 16 КБ в кольцевой буфер в PSRAM (512 КБ), а read() возвращает данные
-// сразу без ожидания (0, если буфер временно пуст).
+// аудио с USB без блокировки loop() и UI. Чтение идёт напрямую через POSIX fd
+// (::open/::read/::lseek/::close) в обход newlib stdio, чтобы каждый запрос на 16 КБ
+// уходил в FatFs/USB MSC одним крупным многосекторным READ10. Кольцевой буфер 512 КБ
+// в PSRAM; read() неблокирующий (возвращает 0, если буфер временно пуст).
 
 static constexpr size_t USB_AUDIO_RING_SIZE    = 512 * 1024;
 static constexpr size_t USB_AUDIO_CHUNK_SIZE   = 16 * 1024;
@@ -32,7 +34,8 @@ SemaphoreHandle_t g_usbStateMutex   = nullptr;
 SemaphoreHandle_t g_usbIoMutex      = nullptr;
 TaskHandle_t      g_usbReaderTask   = nullptr;
 
-FILE*    g_usbFp            = nullptr;
+int      g_usbFd            = -1;
+size_t   g_usbFdPos         = 0;
 uint32_t g_usbFileGen       = 0;
 size_t   g_usbFileSize      = 0;
 size_t   g_usbReadPos       = 0;
@@ -94,7 +97,7 @@ void usbReadAheadTask(void* /*arg*/) {
     size_t toRead = 0;
 
     xSemaphoreTake(g_usbStateMutex, portMAX_DELAY);
-    if (g_usbFp != nullptr && !g_usbEofReached && g_usbRingBuf != nullptr && g_usbRingCap > 0 && g_usbChunkBuf != nullptr) {
+    if (g_usbFd >= 0 && !g_usbEofReached && g_usbRingBuf != nullptr && g_usbRingCap > 0 && g_usbChunkBuf != nullptr) {
       if (!g_usbScanActive || g_usbBufUsed < 65536) {
         size_t maxWritable = g_usbRingCap - g_usbBufUsed - g_usbBufBackAvail;
         if (maxWritable < USB_AUDIO_CHUNK_SIZE && g_usbBufBackAvail > 0) {
@@ -134,20 +137,24 @@ void usbReadAheadTask(void* /*arg*/) {
     size_t rd = 0;
     bool hitFileEof = false;
     xSemaphoreTake(g_usbIoMutex, portMAX_DELAY);
-    if (g_usbFp != nullptr && g_usbFileGen == expectedGen) {
-      // Проверяем, не сдвинулась ли позиция файла из-за seek
-      long cur = ftell(g_usbFp);
-      if (cur < 0 || (size_t)cur != expectedWritePos) {
-        fseek(g_usbFp, (long)expectedWritePos, SEEK_SET);
+    if (g_usbFd >= 0 && g_usbFileGen == expectedGen) {
+      if (g_usbFdPos != expectedWritePos) {
+        off_t sres = ::lseek(g_usbFd, (off_t)expectedWritePos, SEEK_SET);
+        if (sres >= 0) g_usbFdPos = (size_t)sres;
       }
-      rd = fread(g_usbChunkBuf, 1, toRead, g_usbFp);
-      hitFileEof = (rd < toRead) && (feof(g_usbFp) != 0);
+      ssize_t n = ::read(g_usbFd, g_usbChunkBuf, toRead);
+      if (n > 0) {
+        rd = (size_t)n;
+        g_usbFdPos += rd;
+      } else if (n == 0) {
+        hitFileEof = true;
+      }
     }
     xSemaphoreGive(g_usbIoMutex);
 
     size_t bufUsedNow = 0;
     xSemaphoreTake(g_usbStateMutex, portMAX_DELAY);
-    if (g_usbFp != nullptr && g_usbFileGen == expectedGen && g_usbWritePos == expectedWritePos) {
+    if (g_usbFd >= 0 && g_usbFileGen == expectedGen && g_usbWritePos == expectedWritePos) {
       if (rd > 0) {
         ioErrStreak = 0;
         size_t freeNow = g_usbRingCap - g_usbBufUsed - g_usbBufBackAvail;
@@ -221,9 +228,10 @@ public:
 
     xSemaphoreTake(g_usbIoMutex, portMAX_DELAY);
     xSemaphoreTake(g_usbStateMutex, portMAX_DELAY);
-    if (g_usbFp) {
-      fclose(g_usbFp);
-      g_usbFp = nullptr;
+    if (g_usbFd >= 0) {
+      ::close(g_usbFd);
+      g_usbFd = -1;
+      g_usbFdPos = 0;
     }
     g_usbFileGen++;
     g_usbFileSize     = 0;
@@ -235,49 +243,48 @@ public:
     g_usbBufBackAvail = 0;
     g_usbEofReached   = false;
 
-    FILE* fp = fopen(fullVfs.c_str(), "rb");
-    if (fp) {
-      // Отключаем внутреннюю буферизацию newlib (двойное копирование)
-      setvbuf(fp, nullptr, _IONBF, 0);
-
+    int fd = ::open(fullVfs.c_str(), O_RDONLY);
+    if (fd >= 0) {
       // Используем свежий результат stat() из exists(), иначе вызываем stat()
       long sz = 0;
       if (g_usbStatPath == fullVfs && g_usbStatSize > 0 && (uint32_t)(millis() - g_usbStatMs) < 3000UL) {
         sz = (long)g_usbStatSize;
       } else {
         struct stat st;
-        if (stat(fullVfs.c_str(), &st) == 0 && st.st_size > 0) {
+        if (::stat(fullVfs.c_str(), &st) == 0 && st.st_size > 0) {
           sz = (long)st.st_size;
           g_usbStatPath = fullVfs;
           g_usbStatSize = (size_t)sz;
           g_usbStatMs   = millis();
         } else {
           // Запасной путь для файлов без корректного stat (не должен срабатывать на FAT)
-          fseek(fp, 0, SEEK_END);
-          sz = ftell(fp);
-          fseek(fp, 0, SEEK_SET);
+          off_t endPos = ::lseek(fd, 0, SEEK_END);
+          sz = (endPos > 0) ? (long)endPos : 0;
+          ::lseek(fd, 0, SEEK_SET);
         }
       }
 
       if (sz > 0) {
-        g_usbFp       = fp;
+        g_usbFd       = fd;
+        g_usbFdPos    = 0;
         g_usbFileSize = (size_t)sz;
         _myGen        = g_usbFileGen;
         _size         = (size_t)sz;
         _open         = true;
-        // Быстрое синхронное предзаполнение первого блока (16 КБ ~90 мс)
+        // Быстрое синхронное предзаполнение первого блока (16 КБ одним READ10)
         if (g_usbChunkBuf && g_usbRingBuf && g_usbRingCap > 0) {
           size_t first = (g_usbFileSize < USB_AUDIO_PREFILL_SIZE) ? g_usbFileSize : USB_AUDIO_PREFILL_SIZE;
           if (first > USB_AUDIO_CHUNK_SIZE) first = USB_AUDIO_CHUNK_SIZE;
           if (first > g_usbRingCap) first = g_usbRingCap;
-          size_t rd = fread(g_usbChunkBuf, 1, first, fp);
-          if (rd > 0) {
-            usbRingCopyIn(g_usbChunkBuf, rd);
+          ssize_t n = ::read(fd, g_usbChunkBuf, first);
+          if (n > 0) {
+            g_usbFdPos += (size_t)n;
+            usbRingCopyIn(g_usbChunkBuf, (size_t)n);
           }
           g_usbEofReached = (g_usbWritePos >= g_usbFileSize);
         }
       } else {
-        fclose(fp);
+        ::close(fd);
       }
     }
     xSemaphoreGive(g_usbStateMutex);
@@ -293,7 +300,7 @@ public:
     if (!_open || !buf || size == 0) return 0;
     size_t copied = 0;
     xSemaphoreTake(g_usbStateMutex, portMAX_DELAY);
-    if (_open && g_usbFp != nullptr && g_usbFileGen == _myGen && g_usbBufUsed > 0) {
+    if (_open && g_usbFd >= 0 && g_usbFileGen == _myGen && g_usbBufUsed > 0) {
       copied = min(size, g_usbBufUsed);
       usbRingCopyOut(buf, copied);
     }
@@ -307,7 +314,7 @@ public:
     if (!_open) return false;
     bool ok = false;
     xSemaphoreTake(g_usbStateMutex, portMAX_DELAY);
-    if (g_usbFp != nullptr && g_usbFileGen == _myGen && g_usbRingCap > 0) {
+    if (g_usbFd >= 0 && g_usbFileGen == _myGen && g_usbRingCap > 0) {
       int64_t target = 0;
       if (mode == fs::SeekSet)      target = (int64_t)pos;
       else if (mode == fs::SeekCur) target = (int64_t)g_usbReadPos + (int32_t)pos;
@@ -369,9 +376,10 @@ public:
     _open = false;
     xSemaphoreTake(g_usbIoMutex, portMAX_DELAY);
     xSemaphoreTake(g_usbStateMutex, portMAX_DELAY);
-    if (g_usbFp != nullptr && g_usbFileGen == _myGen) {
-      fclose(g_usbFp);
-      g_usbFp = nullptr;
+    if (g_usbFd >= 0 && g_usbFileGen == _myGen) {
+      ::close(g_usbFd);
+      g_usbFd = -1;
+      g_usbFdPos = 0;
       g_usbFileGen++;
       g_usbBufUsed = 0;
       g_usbBufBackAvail = 0;
@@ -413,7 +421,7 @@ public:
     if (path && path[0] != '/') full += "/";
     if (path) full += path;
     struct stat st;
-    if (stat(full.c_str(), &st) == 0 && S_ISREG(st.st_mode)) {
+    if (::stat(full.c_str(), &st) == 0 && S_ISREG(st.st_mode)) {
       if (g_usbStateMutex) {
         xSemaphoreTake(g_usbStateMutex, portMAX_DELAY);
         g_usbStatPath = full;
@@ -458,7 +466,7 @@ inline size_t usbAudioPeekAt(size_t offset, uint8_t* dst, size_t len, uint32_t m
   const uint32_t start = millis();
   for (;;) {
     xSemaphoreTake(g_usbStateMutex, portMAX_DELAY);
-    if (g_usbFp == nullptr || g_usbReadPos != 0 || g_usbBufTail != 0 || offset >= g_usbFileSize) {
+    if (g_usbFd < 0 || g_usbReadPos != 0 || g_usbBufTail != 0 || offset >= g_usbFileSize) {
       xSemaphoreGive(g_usbStateMutex);
       return 0;
     }
@@ -482,7 +490,7 @@ inline size_t usbAudioPeekAt(size_t offset, uint8_t* dst, size_t len, uint32_t m
 
   xSemaphoreTake(g_usbStateMutex, portMAX_DELAY);
   size_t avail = 0;
-  if (g_usbFp != nullptr && g_usbReadPos == 0 && g_usbBufTail == 0 && offset < g_usbFileSize && g_usbBufUsed > offset) {
+  if (g_usbFd >= 0 && g_usbReadPos == 0 && g_usbBufTail == 0 && offset < g_usbFileSize && g_usbBufUsed > offset) {
     size_t want = min(len, g_usbFileSize - offset);
     avail = min(want, g_usbBufUsed - offset);
     if (avail > 0 && dst != nullptr) memcpy(dst, g_usbRingBuf + offset, avail);
