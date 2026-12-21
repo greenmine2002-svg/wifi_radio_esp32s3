@@ -923,6 +923,7 @@ bool usbMounted = false;
 bool usbMountAttempted = false;
 uint32_t usbMountLastAttemptMs = 0;
 bool activeLocalUsb = false;
+bool usbStreamReady = false;
 String usbBrowsePath = "/";
 String usbPlayPath = "";
 String usbPlayTitle = "";
@@ -2986,84 +2987,89 @@ bool loadLocalMp3Cover(const String& mp3Path) {
 return false;
 #endif
 if (!localMounted() || !coverJpgBuf) return false;
-// Быстрый путь для USB: читаем ID3v2-заголовок одним крупным read() через USBMSCFS
-// (отдельный дескриптор localOpen, не конфликтует с буферизованной обёрткой аудио),
-// а не множеством мелких read/seek (каждое = отдельная USB-транзакция, FatFs кэширует 1 сектор).
+// Быстрый путь для USB: читаем ID3v2-заголовок прямо из уже открытого буфера usbAudioFS
+// через usbAudioPeekAt() — без повторного fopen/fread через USBMSCFS.
+// Поддерживает обложки до COVER_MAX_BYTES (160 КБ).
 if (activeLocalUsb) {
-  static uint8_t* id3ScanBuf = nullptr;
-  if (!id3ScanBuf) id3ScanBuf = (uint8_t*)ps_malloc(64 * 1024);
-  if (id3ScanBuf) {
-    File uf = localOpen(mp3Path.c_str(), FILE_READ);
-    if (uf) {
-      uint8_t hdr[10];
-      size_t hrd = uf.read(hdr, 10);
-      if (hrd == 10 && hdr[0] == 'I' && hdr[1] == 'D' && hdr[2] == '3') {
-        uint8_t ver = hdr[3];
-        uint32_t tagSize = ((uint32_t)(hdr[6] & 0x7F) << 21) |
-                           ((uint32_t)(hdr[7] & 0x7F) << 14) |
-                           ((uint32_t)(hdr[8] & 0x7F) << 7)  |
-                           ((uint32_t)(hdr[9] & 0x7F));
-        // Обложка почти всегда в начале тега — читаем не более 64 КБ.
-        if (tagSize > 64 * 1024) tagSize = 64 * 1024;
-        size_t got = uf.read(id3ScanBuf, tagSize);
-        uf.close();
-        // Парсим APIC/PIC в памяти
-        uint32_t pos = 0;
-        uint32_t tagEnd = got;
-        if (hdr[5] & 0x40 && pos + 4 <= tagEnd) {
-          uint32_t extSize = (ver == 4)
-            ? (((uint32_t)(id3ScanBuf[pos] & 0x7F) << 21) | ((uint32_t)(id3ScanBuf[pos+1] & 0x7F) << 14) |
-               ((uint32_t)(id3ScanBuf[pos+2] & 0x7F) << 7) | (uint32_t)(id3ScanBuf[pos+3] & 0x7F))
-            : (((uint32_t)id3ScanBuf[pos] << 24) | ((uint32_t)id3ScanBuf[pos+1] << 16) |
-               ((uint32_t)id3ScanBuf[pos+2] << 8) | id3ScanBuf[pos+3]);
-          if (extSize >= 4 && pos + extSize <= tagEnd) pos += extSize;
-        }
-        while (pos < tagEnd) {
-          uint32_t fsize;
-          bool isPic;
-          if (ver == 2) {
-            if (pos + 6 > tagEnd) break;
-            const uint8_t* fhdr = id3ScanBuf + pos;
-            if (fhdr[0] == 0) break;
-            fsize = ((uint32_t)fhdr[3] << 16) | ((uint32_t)fhdr[4] << 8) | (uint32_t)fhdr[5];
-            isPic = (memcmp(fhdr, "PIC", 3) == 0);
-            pos += 6;
-          } else {
-            if (pos + 10 > tagEnd) break;
-            const uint8_t* fhdr = id3ScanBuf + pos;
-            if (fhdr[0] == 0) break;
-            fsize = (ver == 4)
-              ? (((uint32_t)(fhdr[4] & 0x7F) << 21) | ((uint32_t)(fhdr[5] & 0x7F) << 14) |
-                 ((uint32_t)(fhdr[6] & 0x7F) << 7) | (uint32_t)(fhdr[7] & 0x7F))
-              : (((uint32_t)fhdr[4] << 24) | ((uint32_t)fhdr[5] << 16) | ((uint32_t)fhdr[6] << 8) | fhdr[7]);
-            isPic = (memcmp(fhdr, "APIC", 4) == 0);
-            pos += 10;
-          }
-          if (fsize == 0 || pos + fsize > tagEnd) break;
-          if (isPic && fsize > 32 && fsize <= COVER_MAX_BYTES) {
-            const uint8_t* payload = id3ScanBuf + pos;
-            size_t len = fsize;
-            size_t scanLimit = min(len, (size_t)256);
-            for (size_t i = 0; i + 3 < scanLimit; i++) {
-              if (payload[i] == 0xFF && payload[i+1] == 0xD8 && payload[i+2] == 0xFF) {
-                if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
-                bool ok = decodeJpgToCoverSprite(payload + i, len - i);
-                if (netMutex) xSemaphoreGive(netMutex);
-                if (ok) { hasCoverArt = true; return true; }
-                break;
-              }
-            }
-          }
-          pos += fsize;
-        }
-      } else {
-        uf.close();
-      }
+  uint8_t hdr[10];
+  if (usbAudioPeekAt(0, hdr, 10, 0) != 10) return false;
+  if (hdr[0] != 'I' || hdr[1] != 'D' || hdr[2] != '3') return false;
+
+  uint8_t ver = hdr[3];
+  uint32_t tagSize = ((uint32_t)(hdr[6] & 0x7F) << 21) |
+                     ((uint32_t)(hdr[7] & 0x7F) << 14) |
+                     ((uint32_t)(hdr[8] & 0x7F) << 7)  |
+                     ((uint32_t)(hdr[9] & 0x7F));
+  uint32_t tagLimit = min(tagSize, (uint32_t)(COVER_MAX_BYTES + 16 * 1024));
+  uint32_t tagEnd = 10 + tagLimit;
+  uint32_t pos = 10;
+  const uint32_t deadlineMs = millis() + 650UL;
+  auto remWait = [&]() -> uint32_t {
+    int32_t r = (int32_t)(deadlineMs - millis());
+    return (r > 0) ? (uint32_t)r : 0;
+  };
+
+  if ((hdr[5] & 0x40) && pos + 4 <= tagEnd) {
+    uint8_t ext[4];
+    if (usbAudioPeekAt(pos, ext, 4, remWait()) == 4) {
+      uint32_t extSize = (ver == 4)
+        ? (((uint32_t)(ext[0] & 0x7F) << 21) | ((uint32_t)(ext[1] & 0x7F) << 14) |
+           ((uint32_t)(ext[2] & 0x7F) << 7)  | (uint32_t)(ext[3] & 0x7F))
+        : (((uint32_t)ext[0] << 24) | ((uint32_t)ext[1] << 16) |
+           ((uint32_t)ext[2] << 8)  | (uint32_t)ext[3]);
+      if (extSize >= 4 && pos + extSize <= tagEnd) pos += extSize;
     }
+  }
+
+  while (pos < tagEnd) {
+    uint32_t fsize = 0;
+    bool isPic = false;
+    if (ver == 2) {
+      if (pos + 6 > tagEnd) break;
+      uint8_t fhdr[6];
+      if (usbAudioPeekAt(pos, fhdr, 6, remWait()) != 6) break;
+      if (fhdr[0] == 0) break;
+      fsize = ((uint32_t)fhdr[3] << 16) | ((uint32_t)fhdr[4] << 8) | (uint32_t)fhdr[5];
+      isPic = (memcmp(fhdr, "PIC", 3) == 0);
+      pos += 6;
+    } else {
+      if (pos + 10 > tagEnd) break;
+      uint8_t fhdr[10];
+      if (usbAudioPeekAt(pos, fhdr, 10, remWait()) != 10) break;
+      if (fhdr[0] == 0) break;
+      fsize = (ver == 4)
+        ? (((uint32_t)(fhdr[4] & 0x7F) << 21) | ((uint32_t)(fhdr[5] & 0x7F) << 14) |
+           ((uint32_t)(fhdr[6] & 0x7F) << 7)  | (uint32_t)(fhdr[7] & 0x7F))
+        : (((uint32_t)fhdr[4] << 24) | ((uint32_t)fhdr[5] << 16) |
+           ((uint32_t)fhdr[6] << 8)  | (uint32_t)fhdr[7]);
+      isPic = (memcmp(fhdr, "APIC", 4) == 0);
+      pos += 10;
+    }
+    if (fsize == 0 || pos + fsize > tagEnd) break;
+    if (isPic && fsize > 32 && fsize <= COVER_MAX_BYTES) {
+      // Ждём подкачки обложки БЕЗ захвата netMutex
+      if (usbAudioPeekAt(pos, nullptr, fsize, remWait()) < fsize) break;
+      if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
+      size_t rd = usbAudioPeekAt(pos, coverJpgBuf, fsize, 0);
+      bool ok = false;
+      size_t scanLimit = min(rd, (size_t)256);
+      for (size_t i = 0; i + 3 < scanLimit; i++) {
+        if (coverJpgBuf[i] == 0xFF && coverJpgBuf[i + 1] == 0xD8 && coverJpgBuf[i + 2] == 0xFF) {
+          if (decodeJpgToCoverSprite(coverJpgBuf + i, rd - i)) {
+            hasCoverArt = true;
+            ok = true;
+          }
+          break;
+        }
+      }
+      if (netMutex) xSemaphoreGive(netMutex);
+      if (ok) return true;
+      break;
+    }
+    pos += fsize;
   }
   // Для USB после быстрого пути (ID3-обложка не найдена) НЕ спускаемся в медленный
   // поиск cover.jpg/folder.jpg через USBMSCFS (каждый localExists/localOpen = USB-транзакция).
-  // Обложка из файла на USB почти всегда внутри ID3v2, а не отдельным файлом.
   return false;
 }
 File f = localOpen(mp3Path.c_str(), FILE_READ);
@@ -3318,7 +3324,7 @@ if (sdBrowseIsFavs) return (!sdPlayIsMix && sdPlayPath == "__favs__");
 return (!sdPlayIsMix && sdPlayPath.length() > 0 && sdBrowsePath == sdPlayPath);
 }
 int sdMenuHasShuffle() {
-if (sdBrowseIsFavs) return sdFavs.empty() ? 0 : 1;
+if (sdBrowseIsFavs) return localFavs().empty() ? 0 : 1;
 return (localMounted() && (!sdBrowseFolders.empty() || !sdBrowseTracks.empty())) ? 1 : 0;
 }
 int sdMenuHasFavFolder() {
@@ -3327,7 +3333,7 @@ return (localMounted() && sdIsAtRoot() && !sdBrowseIsFavs) ? 1 : 0;
 int sdMenuTotalItems() {
 if (!localMounted()) return 0;
 if (sdBrowseIsFavs) {
-return 1 + (sdFavs.empty() ? 0 : 1) + (int)sdFavs.size();
+return 1 + (localFavs().empty() ? 0 : 1) + (int)localFavs().size();
 }
 int hasUp   = sdIsAtRoot() ? 0 : 1;
 int hasShuf = sdMenuHasShuffle();
@@ -3940,7 +3946,7 @@ needFullRedraw = true;
 break;
 }
 case Audio::evt_id3data: {
-if ((activeMode == MODE_MP3 || activeMode == MODE_MAILRU) && info.msg && info.msg[0] != '\0') {
+if ((activeMode == MODE_MP3 || activeMode == MODE_USB || activeMode == MODE_MAILRU) && info.msg && info.msg[0] != '\0') {
 String rawMsg = String(info.msg);
 rawMsg.trim();
 bool updated = false;
@@ -4033,6 +4039,7 @@ break;
 case Audio::evt_info: {
 if (info.msg) {
 String s = String(info.msg);
+if (s.indexOf("stream ready") >= 0) usbStreamReady = true;
 if (s.indexOf("SampleRate:") >= 0) {
 uint32_t sr = s.substring(s.indexOf("SampleRate:") + 11).toInt();
 if (sr > 0) { streamSampleRate = sr; needFullRedraw = true; }
@@ -5810,6 +5817,7 @@ isScreenDimmed = false;
 tft.setBrightness(ACTIVE_BRIGHT);
 if (!localMounted()) { if(activeLocalUsb) mountAndScanUSB(); else mountAndScanSD(); }
 audio.stopSong();
+usbStreamReady = false;
 cancelCoverArt();
 vuTargetL = vuTargetR = vuPeakTargetL = vuPeakTargetR = 0.0f;
 vuSmoothL = vuSmoothR = vuPeakL = vuPeakR = 0.0f;
@@ -5837,8 +5845,21 @@ const Mp3Track& tr = mp3Tracks[currentMp3];
 sdCurTrackFolder = sdExtractTrackFolder(tr.path);
 streamRawTitle = tr.displayName;
 splitArtistAndTrack(tr.displayName, trackArtist, trackName);
-bool localArt = loadLocalMp3Cover(tr.path);
-audio.connecttoFS(activeLocalUsb ? usbAudioFS() : localFS(), tr.path.c_str());
+bool localArt = false;
+if (activeLocalUsb) {
+  audio.connecttoFS(usbAudioFS(), tr.path.c_str());
+  localArt = loadLocalMp3Cover(tr.path);
+  // Быстро прогоняем конечный автомат заголовка/ID3 пока данные уже в буфере (read() не блокирует)
+  for (int step = 0; step < 48 && audio.isRunning() && !usbStreamReady; ++step) {
+    uint32_t beforeFill = audio.inBufferFilled();
+    audio.loop();
+    if (usbStreamReady) break;
+    if (usbAudioBufferedBytes() == 0 && audio.inBufferFilled() <= 4096 && audio.inBufferFilled() == beforeFill) break;
+  }
+} else {
+  localArt = loadLocalMp3Cover(tr.path);
+  audio.connecttoFS(localFS(), tr.path.c_str());
+}
 if (!localArt && WiFi.status() == WL_CONNECTED) requestCoverArt(trackArtist, trackName);
 needFullRedraw = true;
 }
@@ -10199,11 +10220,22 @@ streamRawTitle = "";
 needFullRedraw = true;
 }
 if (uiState != STATE_STANDBY) {
-if (activeMode == MODE_MP3 || activeMode == MODE_USB || wifiNow) {
-audio.loop();
-if (activeMode == MODE_USB && audio.isRunning() && audio.inBufferFree() > 16384) {
+if (activeMode == MODE_USB) {
+  if (audio.isRunning() && !usbStreamReady) {
+    for (int step = 0; step < 16 && audio.isRunning() && !usbStreamReady; ++step) {
+      uint32_t beforeFill = audio.inBufferFilled();
+      audio.loop();
+      if (usbStreamReady) break;
+      if (usbAudioBufferedBytes() == 0 && audio.inBufferFilled() == beforeFill) break;
+    }
+  } else {
+    audio.loop();
+    if (audio.isRunning() && usbAudioBufferedBytes() > 0 && audio.inBufferFree() > 16384) {
+      audio.loop();
+    }
+  }
+} else if (activeMode == MODE_MP3 || wifiNow) {
   audio.loop();
-}
 }
 }
 // Возобновление позиции внутри главы аудиокниги после старта потока.
