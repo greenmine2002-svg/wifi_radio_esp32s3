@@ -116,9 +116,6 @@ inline void drawTopStatusBar(LovyanGFX &gfx, const PlayerState &st, const ThemeP
 inline void renderRadio(LovyanGFX &gfx, const PlayerState &st, Theme theme) {
   const ThemePalette pal = getPalette(theme);
 
-  // Внешняя рамка шкалы (рисуется до окна трека, чтобы трек-бокс был поверх).
-  gfx.drawRoundRect(8, 21, 304, 212, 6, pal.borderBright);
-
   // --- Окно из 7 станций вокруг текущей (пагинация) ---
   // Показываем до 7 станций на шкале. Окно сдвигается по 7, когда активная
   // станция выходит за правый край; красный указатель встаёт на активную.
@@ -145,6 +142,7 @@ inline void renderRadio(LovyanGFX &gfx, const PlayerState &st, Theme theme) {
   // Окно шкалы расширено до нижнего края экрана (VU-метр убран).
   gfx.fillRoundRect(4, 18, 312, 218, 7, pal.bezelDark);      // 18..236
   gfx.fillRoundRect(8, 21, 304, 212, 6, pal.scaleBg);        // 21..233
+  gfx.drawRoundRect(8, 21, 304, 212, 6, pal.borderBright);   // внешняя рамка шкалы
   gfx.drawRoundRect(9, 22, 302, 210, 5, pal.scaleGlow);      // 22..232
   gfx.drawRoundRect(10, 23, 300, 208, 4, pal.scaleGlow);     // 23..231
 
@@ -189,10 +187,12 @@ inline void renderRadio(LovyanGFX &gfx, const PlayerState &st, Theme theme) {
     static LGFX_Sprite* labelSprite = nullptr;
     if (!labelSprite) {
       labelSprite = new LGFX_Sprite(&gfx);
+      labelSprite->setPsram(true);
       labelSprite->setColorDepth(16);
       labelSprite->createSprite(160, 26);
     }
 
+    if (labelSprite && labelSprite->getBuffer())
     for (int i = 0; i < winCount; ++i) {
       int stationIdx = winStart + i;
       int sx;
@@ -292,8 +292,13 @@ inline void renderRadio(LovyanGFX &gfx, const PlayerState &st, Theme theme) {
   setSkinFont(gfx, 12);
   String trackText = st.title.length() ? st.title : (st.artist.length() ? st.artist : "");
   if (trackText.length() == 0) trackText = "В эфире...";
-  while (trackText.length() > 4 && gfx.textWidth(trackText) > 236) {
-    trackText = trackText.substring(0, trackText.length() - 4) + "...";
+  if (gfx.textWidth(trackText) > 236) {
+    while (trackText.length() > 0 && gfx.textWidth(trackText + "...") > 236) {
+      size_t cut = trackText.length() - 1;
+      while (cut > 0 && (((uint8_t)trackText[cut] & 0xC0) == 0x80)) cut--;
+      trackText.remove(cut);
+    }
+    trackText += "...";
   }
   gfx.drawString(trackText, textCenterX, 215);
 

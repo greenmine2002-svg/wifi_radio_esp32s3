@@ -160,16 +160,16 @@ inline void renderCassette(LovyanGFX &gfx, const PlayerState &state) {
   gfx.setTextDatum(lgfx::middle_left);
   setSkinFont(gfx, 16);
 
-  char mainTitle[96];
-  snprintf(mainTitle, sizeof(mainTitle), "%s - %s",
-           state.artist.length() ? state.artist.c_str() : "ARTIST",
-           state.title.length() ? state.title.c_str() : "TRACK");
-  while (strlen(mainTitle) > 4 && gfx.textWidth(mainTitle) > 196) {
-    size_t len = strlen(mainTitle);
-    mainTitle[len - 4] = '.';
-    mainTitle[len - 3] = '.';
-    mainTitle[len - 2] = '.';
-    mainTitle[len - 1] = '\0';
+  String mainTitle = (state.artist.length() ? state.artist : String("ARTIST")) +
+                     " - " +
+                     (state.title.length() ? state.title : String("TRACK"));
+  if (gfx.textWidth(mainTitle) > 196) {
+    while (mainTitle.length() > 0 && gfx.textWidth(mainTitle + "...") > 196) {
+      size_t cut = mainTitle.length() - 1;
+      while (cut > 0 && (((uint8_t)mainTitle[cut] & 0xC0) == 0x80)) cut--;
+      mainTitle.remove(cut);
+    }
+    mainTitle += "...";
   }
   gfx.drawString(mainTitle, 108, 23);
 

@@ -836,7 +836,7 @@ delay(60);
 // Ротационный энкодер (EC11 / KY-040) на прерываниях + код Грея (IRAM_ATTR)
 // Подавляет дребезг контактов и не теряет щелчки во время отрисовки TFT/Wi-Fi
 // =========================================================================
-static const int8_t ENC_QUAD_TABLE[16] = {
+static const DRAM_ATTR int8_t ENC_QUAD_TABLE[16] = {
 0, -1,  1,  0,
 1,  0,  0, -1,
 -1,  0,  0,  1,
@@ -847,7 +847,7 @@ volatile int32_t encRawCount  = 0;
 portMUX_TYPE     encMux       = portMUX_INITIALIZER_UNLOCKED;
 void IRAM_ATTR encISR() {
 #if ENABLE_ENCODER
-uint8_t cur   = ((uint8_t)digitalRead(ENC_CLK) << 1) | (uint8_t)digitalRead(ENC_DT);
+uint8_t cur   = ((uint8_t)gpio_get_level((gpio_num_t)ENC_CLK) << 1) | (uint8_t)gpio_get_level((gpio_num_t)ENC_DT);
 uint8_t idx   = (uint8_t)((encPrevState << 2) | cur);
 int8_t  delta = ENC_QUAD_TABLE[idx];
 if (delta != 0) {
@@ -6335,6 +6335,26 @@ bool isYandex = (activeMode == MODE_YANDEX);
 bool isMailru = (activeMode == MODE_MAILRU);
 bool isUsb    = (activeMode == MODE_USB);
 bool isMp3    = (activeMode == MODE_MP3);
+// Потокобезопасный снимок состояния Облака Mail.ru (изменяется в netBackgroundTask)
+String mrLinkCopy, mrPlayTitleCopy, mrBrowseTitleCopy, mrCurFolderCopy, mrStatusCopy, mrErrCopy;
+bool   mrPlayIsMixCopy = false, mrHasPlayCopy = false, mrBusyCopy = false;
+size_t mrPlayCountCopy = 0;
+uint32_t mrBrowseVerCopy = 0;
+int    mrTrackIdxCopy = -1;
+if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
+mrLinkCopy        = mr.fullPublicUrl();
+mrPlayTitleCopy   = mr.playTitle;
+mrBrowseTitleCopy = mr.browseTitle;
+mrPlayIsMixCopy   = mr.playIsMix;
+mrCurFolderCopy   = mrCurTrackFolder;
+mrHasPlayCopy     = mr.hasPlayTracks();
+mrPlayCountCopy   = mr.playCount();
+mrBrowseVerCopy   = mr.browseVer;
+mrTrackIdxCopy    = mrTrackIdx;
+mrBusyCopy        = mrBusy;
+mrStatusCopy      = mrStatusText;
+mrErrCopy         = mr.lastError;
+if (netMutex) xSemaphoreGive(netMutex);
 String stName;
 if (activeMode == MODE_USB) {
 stName = "USB флешка";
@@ -6346,11 +6366,11 @@ stName = ym.sources[ymSourceIdx].title;
 }
 if (netMutex) xSemaphoreGive(netMutex);
 } else if (isMailru) {
-String fn = (mr.playIsMix && mrCurTrackFolder.length() > 0)
-? ("🔀 " + mrCurTrackFolder)
-: (mr.playTitle.length() > 0 ? mr.playTitle
-: (mr.browseTitle.length() > 0 ? mr.browseTitle : "Облако Mail.ru"));
-stName = !mr.hasPlayTracks() ? fn : (fn + " (" + String(mrTrackIdx + 1) + "/" + String(mr.playCount()) + ")");
+String fn = (mrPlayIsMixCopy && mrCurFolderCopy.length() > 0)
+? ("🔀 " + mrCurFolderCopy)
+: (mrPlayTitleCopy.length() > 0 ? mrPlayTitleCopy
+: (mrBrowseTitleCopy.length() > 0 ? mrBrowseTitleCopy : "Облако Mail.ru"));
+stName = !mrHasPlayCopy ? fn : (fn + " (" + String(mrTrackIdxCopy + 1) + "/" + String(mrPlayCountCopy) + ")");
 } else if (isMp3) {
 String fn = (sdPlayIsMix && sdCurTrackFolder.length() > 0)
 ? ("🔀 " + sdCurTrackFolder)
@@ -6442,19 +6462,19 @@ json += "\"ymBusy\":" + String(ymBusyCopy ? "true" : "false") + ",";
 json += "\"ymError\":\"" + jsonEscape(ymErrCopy) + "\",";
 json += "\"ymSourceIdx\":" + String(ymSrcCopy) + ",";
 json += "\"ymTrackIdx\":" + String(ymTrCopy) + ",";
-// Статус Облака Mail.ru (файловый менеджер + случайный микс)
-json += "\"mrLink\":\"" + jsonEscape(mr.fullPublicUrl()) + "\",";
-json += "\"mrPlayFolder\":\"" + jsonEscape(mr.playTitle) + "\",";
-json += "\"mrPlayIsMix\":" + String(mr.playIsMix ? "true" : "false") + ",";
-json += "\"mrCurFolder\":\"" + jsonEscape(mrCurTrackFolder) + "\",";
-json += "\"mrPlayCount\":" + String(mr.playCount()) + ",";
-json += "\"mrBrowseTitle\":\"" + jsonEscape(mr.browseTitle) + "\",";
-json += "\"mrBrowseVer\":" + String(mr.browseVer) + ",";
-json += "\"mrCurrent\":" + String(mrTrackIdx) + ",";
-json += "\"mrBusy\":" + String(mrBusy ? "true" : "false") + ",";
-json += "\"mrStatus\":\"" + jsonEscape(mrStatusText) + "\",";
+// Статус Облака Mail.ru (файловый менеджер + случайный микс — из снимка под netMutex)
+json += "\"mrLink\":\"" + jsonEscape(mrLinkCopy) + "\",";
+json += "\"mrPlayFolder\":\"" + jsonEscape(mrPlayTitleCopy) + "\",";
+json += "\"mrPlayIsMix\":" + String(mrPlayIsMixCopy ? "true" : "false") + ",";
+json += "\"mrCurFolder\":\"" + jsonEscape(mrCurFolderCopy) + "\",";
+json += "\"mrPlayCount\":" + String(mrPlayCountCopy) + ",";
+json += "\"mrBrowseTitle\":\"" + jsonEscape(mrBrowseTitleCopy) + "\",";
+json += "\"mrBrowseVer\":" + String(mrBrowseVerCopy) + ",";
+json += "\"mrCurrent\":" + String(mrTrackIdxCopy) + ",";
+json += "\"mrBusy\":" + String(mrBusyCopy ? "true" : "false") + ",";
+json += "\"mrStatus\":\"" + jsonEscape(mrStatusCopy) + "\",";
 json += "\"mrShuffle\":" + String(mrShuffle ? "true" : "false") + ",";
-json += "\"mrError\":\"" + jsonEscape(mr.lastError) + "\"";
+json += "\"mrError\":\"" + jsonEscape(mrErrCopy) + "\"";
 if (isRadio) {
 json += ",\"stations\":[";
 for (size_t i = 0; i < stations.size(); i++) {

@@ -175,7 +175,7 @@ private:
     if (!pool || s.length() == 0) return 0;
     size_t need = s.length() + 1;
     if (poolLen + need > poolCap) {
-      if (poolCap >= POOL_MAX_CAP) return 0;
+      if (poolCap >= POOL_MAX_CAP || poolLen + need > POOL_MAX_CAP) return 0;
       size_t newCap = min(POOL_MAX_CAP, max(poolCap * 2, poolLen + need + 4096));
       char* grown = (char*)ps_realloc(pool, newCap);
       if (!grown) return 0;
