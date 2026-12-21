@@ -132,9 +132,9 @@ inline void renderRadio(LovyanGFX &gfx, const PlayerState &st, Theme theme) {
   }
   int winCount = (total > 0) ? min(WINDOW, total - winStart) : 0;
 
-  // X-координаты станций на шкале (равномерно по всей ширине шкалы)
-  const int scaleLeft = 38;
-  const int scaleRight = 282;
+  // X-координаты станций на шкале (угол -63°, сдвиг от красной линии -5px)
+  const int scaleLeft = 62;
+  const int scaleRight = 305;
 
   gfx.fillScreen(pal.caseBg);
 
@@ -175,10 +175,10 @@ inline void renderRadio(LovyanGFX &gfx, const PlayerState &st, Theme theme) {
     }
   }
 
-  // Красная стрелка-визир на активной станции
-  gfx.drawFastVLine(activeX - 1, 22, 126, pal.needleHalo);
-  gfx.fillRect(activeX, 22, 2, 126, pal.needleCore);
-  gfx.drawFastVLine(activeX + 2, 22, 126, pal.needleHalo);
+  // Красная стрелка-визир на активной станции (до верхнего края окна трека y=184)
+  gfx.drawFastVLine(activeX - 1, 22, 162, pal.needleHalo);
+  gfx.fillRect(activeX, 22, 2, 162, pal.needleCore);
+  gfx.drawFastVLine(activeX + 2, 22, 162, pal.needleHalo);
 
   // Отрисовка станций из окна под углом ~60°
   if (winCount > 0 && st.stationNames) {
@@ -212,7 +212,9 @@ inline void renderRadio(LovyanGFX &gfx, const PlayerState &st, Theme theme) {
 
       if (isActive) {
         gfx.drawCircle(sx, scaleY, 5, pal.textPrimary);
-        gfx.drawFastHLine(sx - 8, scaleY, 17, pal.textPrimary);
+        int hLeft = max(12, sx - 8);
+        int hRight = min(314, sx + 8);
+        gfx.drawFastHLine(hLeft, scaleY, hRight - hLeft + 1, pal.textPrimary);
       }
 
       // Первые два слова названия станции; длинные названия обрезаем до 11 знаков,
@@ -239,15 +241,21 @@ inline void renderRadio(LovyanGFX &gfx, const PlayerState &st, Theme theme) {
       labelSprite->setTextColor(stCol, TRANSPARENT_KEY);
       setSkinFont(*labelSprite, 16);   // шрифт увеличен на 1 порядок (12 -> 16)
       labelSprite->drawString(name, 80, 13);   // центр спрайта (160x26)
-      // Подпись повернута вертикально (90°), центрируется по X относительно
-      // белой засечки (sx). Верх текста — на 4px ниже низа засечки, чтобы
-      // название не наезжало на засечку.
+      // Подпись перевёрнута (читается снизу вверх) и наклонена под -63°
+      // (верх смещён вправо к засечке, низ уходит влево-вниз), со сдвигом
+      // верхнего конца на 5px левее засечки — красная линия не перекрывает текст.
       int textW = labelSprite->textWidth(name);
-      float pivotY = (float)tickBottom + 4.0f + textW / 2.0f;
+      const float angleDeg = -63.0f;
+      const float rad = angleDeg * 3.14159265f / 180.0f;
+      const float halfW = textW * 0.5f;
+      float topX = (float)sx - 5.0f;
+      float topY = (float)tickBottom + 6.0f;
+      float pivotX = topX - halfW * cosf(rad);
+      float pivotY = topY - halfW * sinf(rad);
       if (isActive) {
-        labelSprite->pushRotateZoomWithAA(&gfx, (float)sx, pivotY, 90.0f, 1.0f, 1.0f, TRANSPARENT_KEY);
+        labelSprite->pushRotateZoomWithAA(&gfx, pivotX, pivotY, angleDeg, 1.0f, 1.0f, TRANSPARENT_KEY);
       } else {
-        labelSprite->pushRotateZoom(&gfx, (float)sx, pivotY, 90.0f, 1.0f, 1.0f, TRANSPARENT_KEY);
+        labelSprite->pushRotateZoom(&gfx, pivotX, pivotY, angleDeg, 1.0f, 1.0f, TRANSPARENT_KEY);
       }
     }
   }
