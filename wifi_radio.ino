@@ -10791,7 +10791,7 @@ if (activeMode == MODE_USB || (activeMode == MODE_LBOOK && lbookSource.isBookUsb
   }
 } else if (activeMode == MODE_MP3 || activeMode == MODE_LBOOK || wifiNow) {
   audio.loop();
-  if (activeMode == MODE_BOOK && audio.isRunning() && audio.inBufferFree() > 16384) {
+  if ((activeMode == MODE_BOOK || activeMode == MODE_RADIO || activeMode == MODE_YANDEX || activeMode == MODE_MAILRU) && audio.isRunning() && audio.inBufferFree() > 16384) {
     const uint32_t t0 = millis();
     for (int step = 0; step < 3 && audio.isRunning() && audio.inBufferFree() > 16384 && (millis() - t0) < 12; ++step) {
       uint32_t before = audio.inBufferFilled();
@@ -12138,7 +12138,7 @@ lastVuMs = millis();
 updateBookLiveBar();
 } else if ((uiState == STATE_RADIO || uiState == STATE_YANDEX ||
 uiState == STATE_MAILRU || uiState == STATE_MP3) &&
-(millis() - lastVuMs >= VU_REFRESH_MS)) {
+(millis() - lastVuMs >= ((uiState == STATE_RADIO && (activeSourceSkin() == 21 || activeSourceSkin() == 22)) ? 5000UL : VU_REFRESH_MS))) {
 lastVuMs = millis();
 updateLiveElements();
 if (activeMode == MODE_USB && uiState != STATE_STANDBY) audio.loop();
