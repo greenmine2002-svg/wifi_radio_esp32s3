@@ -357,7 +357,8 @@ void enterYandexMode();
 void enterMailruMode();
 void enterBookMode();
 void bookPlayCurrentChapter(uint32_t resumeBytePos = 0);
-bool bookOpenByUrl(const String& url, bool autoPlay = true);
+void queueBookCmd(int cmd, const String& rawUrl, int chapterIdx = -1);
+void processBookReady();
 void drawBookListScreen();
 void playMp3Track(int index);
 void playNextMp3Track();
@@ -1081,11 +1082,32 @@ enum BookScreen {
 };
 BookScreen bookScreen = BOOK_SCR_PLAYER;
 int bookMenuCursor = 0;
-int bookGenreIdx = 0;
-std::vector<BookSearchItem> bookList; // текущий список книг (ветка веб/каталог)
 String bookStatusText = "";
 String bookCardUrl = "";      // URL книги, открытой в карточке
 int bookCardChapterCursor = 0; // курсор списка глав в карточке
+// Фоновая очередь команд «Книга в ухе» (выполняется в netBackgroundTask без блокировки loop())
+enum BookCmdType {
+  BOOK_CMD_NONE = 0,
+  BOOK_CMD_OPEN_PLAY,
+  BOOK_CMD_PLAY_CHAPTER,
+  BOOK_CMD_OPEN_CARD,
+  BOOK_CMD_FETCH_CHAPTERS
+};
+volatile bool bookBusy = false;
+BookCmdType bookPendingCmd = BOOK_CMD_NONE;
+String bookPendingUrl = "";
+int bookPendingChapter = -1;
+uint32_t bookCmdGen = 0;
+bool bookResultReady = false;
+bool bookResultOk = false;
+BookCmdType bookResultAction = BOOK_CMD_NONE;
+String bookResultUrl = "";
+String bookResultErr = "";
+// Кэш фоновой загрузки глав для веб-интерфейса (/api/book/chapters)
+bool bookChaptersBusy = false;
+String bookFetchedChaptersUrl = "";
+String bookFetchedChaptersTitle = "";
+std::vector<BookChapter> bookFetchedChapters;
 // Файловый менеджер microSD (Winamp)
 String   sdBrowsePath     = "/";
 String   sdPlayPath       = "";
@@ -2886,6 +2908,56 @@ executeMailruCommand(mrCmd, mrArg, mrGen);
 vTaskDelay(pdMS_TO_TICKS(40));
 continue;
 }
+// 2.5. Команды аудиокниг «Книга в ухе» (HTTPS в фоне без зависания UI)
+BookCmdType bCmd = BOOK_CMD_NONE;
+String bUrl;
+int bCh = -1;
+uint32_t bGen = 0;
+xSemaphoreTake(netMutex, portMAX_DELAY);
+if (bookPendingCmd != BOOK_CMD_NONE) {
+  bCmd           = bookPendingCmd;
+  bUrl           = bookPendingUrl;
+  bCh            = bookPendingChapter;
+  bGen           = bookCmdGen;
+  bookPendingCmd = BOOK_CMD_NONE;
+}
+xSemaphoreGive(netMutex);
+if (bCmd != BOOK_CMD_NONE) {
+  if (bCmd == BOOK_CMD_FETCH_CHAPTERS) {
+    std::vector<BookChapter> chs;
+    String ttl;
+    bool ok = bookSource.fetchChaptersList(bUrl, chs, ttl);
+    xSemaphoreTake(netMutex, portMAX_DELAY);
+    if (ok) {
+      bookFetchedChaptersUrl   = bUrl;
+      bookFetchedChaptersTitle = ttl;
+      bookFetchedChapters      = std::move(chs);
+    }
+    bookChaptersBusy = false;
+    xSemaphoreGive(netMutex);
+  } else {
+    bool resume = (bCmd == BOOK_CMD_OPEN_PLAY || bCmd == BOOK_CMD_OPEN_CARD);
+    bool ok = bookSource.loadBook(bUrl, resume, false);
+    if (ok && bCmd == BOOK_CMD_PLAY_CHAPTER && bCh >= 0) {
+      ok = bookSource.setChapter((size_t)bCh);
+    }
+    String err = ok ? "" : bookSource.getLastError();
+    xSemaphoreTake(netMutex, portMAX_DELAY);
+    if (bGen == bookCmdGen) {
+      bookBusy         = false;
+      bookResultOk     = ok;
+      bookResultAction = bCmd;
+      bookResultUrl    = bUrl;
+      bookResultErr    = err;
+      bookResultReady  = true;
+      bookStatusText   = ok ? "" : err;
+    }
+    xSemaphoreGive(netMutex);
+    needFullRedraw = true;
+  }
+  vTaskDelay(pdMS_TO_TICKS(40));
+  continue;
+}
 // 3. Обновление погоды Open-Meteo
 bool needWeather = false;
 xSemaphoreTake(netMutex, portMAX_DELAY);
@@ -2909,7 +2981,7 @@ continue;
 bool doCover = false;
 String directUrl, artist, track;
 uint32_t gen = 0;
-if (localBuf && uiState != STATE_STANDBY && !ymStreamReady && !mrStreamReady && ESP.getFreeHeap() >= 55000) {
+if (localBuf && uiState != STATE_STANDBY && !ymStreamReady && !mrStreamReady && !bookBusy && ESP.getFreeHeap() >= 55000) {
 xSemaphoreTake(netMutex, portMAX_DELAY);
 if (coverReqPending && millis() >= coverNotBeforeMs) {
 doCover         = true;
@@ -3878,7 +3950,11 @@ if (activeMode == MODE_BOOK) {
   uint32_t fileDur = audio.getAudioFileDuration();
   bs.totalSec = fileDur > 0 ? fileDur : (bch ? bch->duration : 0);
   bs.volume = (volume * 100 + 10) / 21;
-  bs.isPlaying = !audioPaused && audio.isRunning();
+  bs.timeStr = state.timeStr;
+  bs.wifiRssi = state.wifiRssi;
+  bs.isBusy = bookBusy;
+  bs.statusText = bookStatusText;
+  bs.isPlaying = !audioPaused && audio.isRunning() && !bookBusy;
   bs.wifiConnected = (WiFi.status() == WL_CONNECTED);
   if (hasCoverArt && coverSprite.width() > 0 && coverSprite.height() > 0) {
     bs.cover565 = static_cast<const uint16_t*>(coverSprite.getBuffer());
@@ -5725,14 +5801,17 @@ vuSmoothL = vuSmoothR = vuPeakL = vuPeakR = 0.0f;
 bufPercent = 0;
 marqueeOffset = 0;
 
-if (!bookSource.hasChapters()) {
-  // Пытаемся восстановить последнюю начатую книгу с полки.
-  if (bookSource.getBookshelf().empty()) {
-    trackName = "";
-    trackArtist = "";
-    streamRawTitle = "";
-    streamStationName = "Книга в ухе";
-  }
+bookScreen = BOOK_SCR_PLAYER;
+streamStationName = "Книга в ухе";
+if (bookSource.hasChapters()) {
+  bookPlayCurrentChapter(bookSource.getSavedBytePos());
+} else if (!bookSource.getBookshelf().empty()) {
+  // Автоматически подгружаем в фоне последнюю книгу с полки
+  queueBookCmd(BOOK_CMD_OPEN_PLAY, bookSource.getBookshelf()[0].url);
+} else {
+  trackName = "";
+  trackArtist = "";
+  streamRawTitle = "";
 }
 needFullRedraw = true;
 }
@@ -5772,39 +5851,95 @@ needFullRedraw = true;
 // приводятся к основному https://knigavuhe.org/...
 String normalizeBookUrl(String url) {
   url.trim();
+  int hashPos = url.indexOf('#');
+  if (hashPos >= 0) url = url.substring(0, hashPos);
+  int qPos = url.indexOf('?');
+  if (qPos >= 0) url = url.substring(0, qPos);
   url.replace("://m.knigavuhe.org", "://knigavuhe.org");
   url.replace("://www.knigavuhe.org", "://knigavuhe.org");
-  // Если пользователь вставил ссылку без схемы — добавим https://
   if (url.length() > 0 && url.startsWith("knigavuhe.")) url = "https://" + url;
   if (url.length() > 0 && url.startsWith("/book/")) url = "https://knigavuhe.org" + url;
+  if (url.length() > 10 && !url.endsWith("/")) url += "/";
   return url;
 }
-// Открыть книгу по URL (загружает список глав). Возвращает true при успехе.
-// При autoPlay=false книга только загружается (для карточки), не начинает играть.
-bool bookOpenByUrl(const String& rawUrl, bool autoPlay) {
-String url = normalizeBookUrl(rawUrl);
-audio.stopSong();
-cancelCoverArt();
-audioPaused = false;
-trackName = "";
-trackArtist = "";
-streamRawTitle = "";
-delay(200); // дать аудиодекодеру освободить внутреннюю RAM перед TLS
-if (!bookSource.loadBook(url, true)) {
-  showToast("Ошибка загрузки книги", false);
-  needFullRedraw = true;
-  return false;
-}
-if (autoPlay) {
-  bookPlayCurrentChapter(bookSource.getSavedBytePos());
-} else {
-  // Загружаем обложку книги для карточки
-  String coverUrl = bookSource.getBookCoverUrl();
-  if (coverUrl.length() > 10) {
-    requestDirectCoverUrl(coverUrl, bookSource.getBookAuthor(), bookSource.getBookTitle());
+// Поставить фоновую загрузку книги в netBackgroundTask (без блокировки loop/WebServer)
+void queueBookCmd(int cmdInt, const String& rawUrl, int chapterIdx) {
+  BookCmdType cmd = (BookCmdType)cmdInt;
+  String url = normalizeBookUrl(rawUrl);
+  if (url.length() == 0) return;
+
+  if (cmd == BOOK_CMD_FETCH_CHAPTERS) {
+    if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
+    bookChaptersBusy   = true;
+    bookPendingCmd     = BOOK_CMD_FETCH_CHAPTERS;
+    bookPendingUrl     = url;
+    bookPendingChapter = -1;
+    if (netMutex) xSemaphoreGive(netMutex);
+    return;
   }
+
+  audio.stopSong();
+  cancelCoverArt();
+  audioPaused = false;
+  bookEofPending = false;
+  if (cmd == BOOK_CMD_OPEN_PLAY || cmd == BOOK_CMD_PLAY_CHAPTER) {
+    activeMode = MODE_BOOK;
+    uiState    = STATE_BOOK;
+    bookScreen = BOOK_SCR_PLAYER;
+    saveLastPlaybackCommon(MODE_BOOK);
+  }
+  if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
+  bookCmdGen++;
+  bookBusy           = true;
+  bookResultReady    = false;
+  bookStatusText     = "Загрузка книги...";
+  bookPendingCmd     = cmd;
+  bookPendingUrl     = url;
+  bookPendingChapter = chapterIdx;
+  if (netMutex) xSemaphoreGive(netMutex);
+  needFullRedraw = true;
 }
-return true;
+void processBookReady() {
+  bool ready = false, ok = false;
+  BookCmdType act = BOOK_CMD_NONE;
+  String url, err;
+  if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
+  if (bookResultReady) {
+    ready           = true;
+    ok              = bookResultOk;
+    act             = bookResultAction;
+    url             = bookResultUrl;
+    err             = bookResultErr;
+    bookResultReady = false;
+  }
+  if (netMutex) xSemaphoreGive(netMutex);
+  if (!ready) return;
+
+  if (!ok) {
+    showToast(err.length() ? err : "Ошибка загрузки книги", false);
+    needFullRedraw = true;
+    return;
+  }
+  if (act == BOOK_CMD_OPEN_PLAY) {
+    bookScreen = BOOK_SCR_PLAYER;
+    uiState    = STATE_BOOK;
+    bookPlayCurrentChapter(bookSource.getSavedBytePos());
+  } else if (act == BOOK_CMD_PLAY_CHAPTER) {
+    bookScreen = BOOK_SCR_PLAYER;
+    uiState    = STATE_BOOK;
+    bookPlayCurrentChapter(0);
+  } else if (act == BOOK_CMD_OPEN_CARD) {
+    bookCardUrl           = url;
+    bookCardChapterCursor = max(0, bookSource.getCurrentIndex());
+    bookScreen            = BOOK_SCR_CARD;
+    bookMenuCursor        = bookCardChapterCursor;
+    uiState               = STATE_BOOK_CHAPTERS;
+    String coverUrl       = bookSource.getBookCoverUrl();
+    if (coverUrl.length() > 10) {
+      requestDirectCoverUrl(coverUrl, bookSource.getBookAuthor(), bookSource.getBookTitle());
+    }
+    needFullRedraw = true;
+  }
 }
 void playMp3Track(int index) {
 activeMode    = activeLocalUsb ? MODE_USB : MODE_MP3;
@@ -6053,6 +6188,9 @@ if(next==(int)activeMode) return;
 switchMode((AppMode)next);
 }
 void enterStandby() {
+if (activeMode == MODE_BOOK && audio.isRunning() && bookSource.hasChapters()) {
+  bookSource.saveProgress(audio.getAudioFilePosition());
+}
 cancelCoverArt();
 uiState = STATE_STANDBY;
 saveStandbySettings(true);
@@ -6335,6 +6473,7 @@ bool isYandex = (activeMode == MODE_YANDEX);
 bool isMailru = (activeMode == MODE_MAILRU);
 bool isUsb    = (activeMode == MODE_USB);
 bool isMp3    = (activeMode == MODE_MP3);
+bool isBook   = (activeMode == MODE_BOOK);
 // Потокобезопасный снимок состояния Облака Mail.ru (изменяется в netBackgroundTask)
 String mrLinkCopy, mrPlayTitleCopy, mrBrowseTitleCopy, mrCurFolderCopy, mrStatusCopy, mrErrCopy;
 bool   mrPlayIsMixCopy = false, mrHasPlayCopy = false, mrBusyCopy = false;
@@ -6371,6 +6510,11 @@ String fn = (mrPlayIsMixCopy && mrCurFolderCopy.length() > 0)
 : (mrPlayTitleCopy.length() > 0 ? mrPlayTitleCopy
 : (mrBrowseTitleCopy.length() > 0 ? mrBrowseTitleCopy : "Облако Mail.ru"));
 stName = !mrHasPlayCopy ? fn : (fn + " (" + String(mrTrackIdxCopy + 1) + "/" + String(mrPlayCountCopy) + ")");
+} else if (isBook) {
+stName = bookSource.getBookTitle().length() ? bookSource.getBookTitle() : "Книга в ухе";
+if (bookSource.getChapterCount() > 0) {
+  stName += " (" + String(bookSource.getCurrentIndex() + 1) + "/" + String(bookSource.getChapterCount()) + ")";
+}
 } else if (isMp3) {
 String fn = (sdPlayIsMix && sdCurTrackFolder.length() > 0)
 ? ("🔀 " + sdCurTrackFolder)
@@ -6379,7 +6523,7 @@ stName = mp3Tracks.empty() ? fn : (fn + " (" + String(currentMp3 + 1) + "/" + St
 } else {
 stName = stations.empty() ? "Нет станций" : stations[currentStation].name;
 }
-String modeStr = isUsb ? "usb" : (isYandex ? "yandex" : (isMailru ? "mailru" : (isMp3 ? "mp3" : "radio")));
+String modeStr = isBook ? "book" : (isUsb ? "usb" : (isYandex ? "yandex" : (isMailru ? "mailru" : (isMp3 ? "mp3" : "radio"))));
 String json;
 json.reserve(isRadio ? 16384 : 4096);
 json += "{";
@@ -6432,10 +6576,26 @@ json += "\"autoOffMinutes\":" + String(autoOffMinutes) + ",";
 json += "\"station\":\"" + jsonEscape(stName) + "\",";
 json += "\"title\":\"" + jsonEscape(streamRawTitle) + "\",";
 json += "\"meta\":\"" + jsonEscape(formatStreamInfoLine()) + "\",";
+const BookChapter* curBookCh = bookSource.getCurrentChapter();
+uint32_t bookElSec  = isBook ? (uint32_t)audio.getAudioCurrentTime() : 0;
+uint32_t bookDurSec = isBook ? (audio.getAudioFileDuration() > 0 ? audio.getAudioFileDuration() : (curBookCh ? curBookCh->duration : 0)) : 0;
+bool bookBusyCopy = false;
+String bookStatusCopy;
+if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
+bookBusyCopy   = bookBusy;
+bookStatusCopy = bookStatusText;
+if (netMutex) xSemaphoreGive(netMutex);
 json += "\"bookTitle\":\"" + jsonEscape(bookSource.getBookTitle()) + "\",";
 json += "\"bookAuthor\":\"" + jsonEscape(bookSource.getBookAuthor()) + "\",";
+json += "\"bookUrl\":\"" + jsonEscape(bookSource.getBookUrl()) + "\",";
+json += "\"bookCover\":\"" + jsonEscape(bookSource.getBookCoverUrl()) + "\",";
+json += "\"bookChapterTitle\":\"" + jsonEscape(curBookCh ? curBookCh->title : String("")) + "\",";
 json += "\"bookChapter\":" + String(bookSource.getCurrentIndex() + 1) + ",";
 json += "\"bookChapterCount\":" + String(bookSource.getChapterCount()) + ",";
+json += "\"bookElapsed\":" + String(bookElSec) + ",";
+json += "\"bookDuration\":" + String(bookDurSec) + ",";
+json += "\"bookBusy\":" + String(bookBusyCopy ? "true" : "false") + ",";
+json += "\"bookStatus\":\"" + jsonEscape(bookStatusCopy) + "\",";
 json += "\"cover\":\"" + jsonEscape(currentCoverUrl) + "\",";
 json += "\"city\":\"" + jsonEscape(weatherCity) + "\",";
 json += "\"weatherOk\":" + String(weatherValid ? "true" : "false") + ",";
@@ -6783,69 +6943,32 @@ queueMailruCmd(MR_CMD_REFRESH_DIR, 0);
 }
 server.send(200, "text/plain", "OK");
 });
-// --- API аудиокниг «Книга в ухе» ---
-server.on("/api/book/search", HTTP_GET, []() {
-String q = server.hasArg("q") ? server.arg("q") : "";
-if (q.length() == 0) { server.send(400, "text/plain", "Empty query"); return; }
-audio.stopSong(); cancelCoverArt(); delay(150); // освободить RAM перед TLS
-std::vector<BookSearchItem> results;
-String json = "{\"results\":[";
-if (bookSource.searchBooks(q, results, 15)) {
-  for (size_t i = 0; i < results.size(); ++i) {
-    if (i) json += ",";
-    String label = results[i].title;
-    if (results[i].author.length() > 0) label += " — " + results[i].author;
-    json += "{\"title\":\"" + jsonEscape(label) + "\",\"url\":\"" + jsonEscape(results[i].url) + "\"}";
-  }
-}
-json += "]}";
-server.send(200, "application/json", json);
-});
-server.on("/api/book/genres", HTTP_GET, []() {
-size_t count = 0;
-const GenreItem* genres = KnigaVUhSource::getGenres(count);
-String json = "{\"genres\":[";
-for (size_t i = 0; i < count; ++i) {
-  if (i) json += ",";
-  json += "{\"name\":\"" + String(genres[i].name) + "\",\"slug\":\"" + String(genres[i].slug) + "\"}";
-}
-json += "]}";
-server.send(200, "application/json", json);
-});
-server.on("/api/book/list", HTTP_GET, []() {
-String slug = server.hasArg("slug") ? server.arg("slug") : "__popular__";
-uint16_t page = server.hasArg("page") ? (uint16_t)server.arg("page").toInt() : 1;
-if (page < 1) page = 1;
-audio.stopSong(); cancelCoverArt(); delay(150); // освободить RAM перед TLS
-std::vector<BookSearchItem> results;
-String json = "{\"results\":[";
-if (bookSource.loadGenre(slug.c_str(), results, page, true, 20)) {
-  for (size_t i = 0; i < results.size(); ++i) {
-    if (i) json += ",";
-    String label = results[i].title;
-    if (results[i].author.length() > 0) label += " — " + results[i].author;
-    json += "{\"title\":\"" + jsonEscape(label) + "\",\"url\":\"" + jsonEscape(results[i].url) + "\"}";
-  }
-}
-json += "]}";
-server.send(200, "application/json", json);
-});
+// --- API аудиокниг «Книга в ухе» (неблокирующая загрузка через netBackgroundTask) ---
 server.on("/api/book/open", HTTP_POST, []() {
 if (!server.hasArg("url")) { server.send(400, "text/plain", "No url"); return; }
-String url = server.arg("url");
-activeMode = MODE_BOOK;
-if (bookOpenByUrl(url)) {
-  server.send(200, "application/json", "{\"ok\":true,\"chapters\":" + String(bookSource.getChapterCount()) + ",\"title\":\"" + jsonEscape(bookSource.getBookTitle()) + "\",\"author\":\"" + jsonEscape(bookSource.getBookAuthor()) + "\",\"cover\":\"" + jsonEscape(bookSource.getBookCoverUrl()) + "\",\"description\":\"" + jsonEscape(bookSource.getBookDescription()) + "\"}");
-} else {
-  server.send(500, "text/plain", "Failed to load book");
-}
+String url = normalizeBookUrl(server.arg("url"));
+if (url.length() < 12) { server.send(400, "text/plain", "Bad url"); return; }
+queueBookCmd(BOOK_CMD_OPEN_PLAY, url);
+server.send(200, "application/json", "{\"ok\":true,\"busy\":true}");
 });
 server.on("/api/book/play", HTTP_POST, []() {
 if (!server.hasArg("idx")) { server.send(400, "text/plain", "No idx"); return; }
 int idx = server.arg("idx").toInt();
+String url = server.hasArg("url") ? normalizeBookUrl(server.arg("url")) : bookSource.getBookUrl();
+if (url.length() > 0 && url != bookSource.getBookUrl()) {
+  queueBookCmd(BOOK_CMD_PLAY_CHAPTER, url, idx);
+  server.send(200, "application/json", "{\"ok\":true,\"busy\":true}");
+  return;
+}
 if (bookSource.setChapter((size_t)idx)) {
+  activeMode = MODE_BOOK;
+  uiState    = STATE_BOOK;
+  bookScreen = BOOK_SCR_PLAYER;
   bookPlayCurrentChapter(0);
-  server.send(200, "text/plain", "OK");
+  server.send(200, "application/json", "{\"ok\":true,\"busy\":false}");
+} else if (url.length() > 0) {
+  queueBookCmd(BOOK_CMD_PLAY_CHAPTER, url, idx);
+  server.send(200, "application/json", "{\"ok\":true,\"busy\":true}");
 } else {
   server.send(400, "text/plain", "Bad idx");
 }
@@ -6861,19 +6984,20 @@ if (c == "next") {
   audioPaused = !audioPaused;
   if (audioPaused) bookSource.saveProgress(audio.getAudioFilePosition());
 } else if (c == "ff") {
-  // Перемотка вперёд на 30 секунд внутри главы
   audio.setTimeOffset(30);
-  bookSource.saveProgress(audio.getAudioFilePosition());
+  bookWatchPos = audio.getAudioFilePosition();
+  bookRestorePos = 0;
+  bookSource.saveProgress(bookWatchPos);
 } else if (c == "rw") {
-  // Перемотка назад на 30 секунд внутри главы
   audio.setTimeOffset(-30);
-  bookSource.saveProgress(audio.getAudioFilePosition());
+  bookWatchPos = audio.getAudioFilePosition();
+  bookRestorePos = 0;
+  bookSource.saveProgress(bookWatchPos);
 }
 needFullRedraw = true;
 server.send(200, "text/plain", "OK");
 });
 server.on("/api/book/add", HTTP_POST, []() {
-// Добавить текущую открытую книгу на полку
 bookSource.addCurrentToShelf();
 server.send(200, "text/plain", "OK");
 });
@@ -6888,7 +7012,7 @@ const auto& shelf = bookSource.getBookshelf();
 String json = "{\"books\":[";
 for (size_t i = 0; i < shelf.size(); ++i) {
   if (i) json += ",";
-  json += "{\"title\":\"" + jsonEscape(shelf[i].title) + "\",\"author\":\"" + jsonEscape(shelf[i].author) + "\",\"url\":\"" + jsonEscape(shelf[i].url) + "\",\"ch\":" + String(shelf[i].chapterIndex + 1) + ",\"total\":" + String(shelf[i].totalChapters) + "}";
+  json += "{\"title\":\"" + jsonEscape(shelf[i].title) + "\",\"author\":\"" + jsonEscape(shelf[i].author) + "\",\"url\":\"" + jsonEscape(shelf[i].url) + "\",\"cover\":\"" + jsonEscape(shelf[i].coverUrl) + "\",\"ch\":" + String(shelf[i].chapterIndex + 1) + ",\"total\":" + String(shelf[i].totalChapters) + "}";
 }
 json += "]}";
 server.send(200, "application/json", json);
@@ -6899,16 +7023,33 @@ if (url.length() == 0) { server.send(400, "text/plain", "No url"); return; }
 url = normalizeBookUrl(url);
 std::vector<BookChapter> chapters;
 String title;
-String json = "{\"ok\":false,\"title\":\"\",\"chapters\":[";
-if (bookSource.fetchChaptersList(url, chapters, title)) {
-  json = "{\"ok\":true,\"title\":\"" + jsonEscape(title) + "\",\"chapters\":[";
+// 1) Мгновенно из RAM / дискового кэша (0 мс, без сети)
+bool found = bookSource.getCachedChaptersList(url, chapters, title);
+// 2) Или из результата фоновой загрузки
+bool busyNow = false;
+if (!found) {
+  if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
+  if (bookFetchedChaptersUrl == url && !bookFetchedChapters.empty()) {
+    chapters = bookFetchedChapters;
+    title    = bookFetchedChaptersTitle;
+    found    = true;
+  } else {
+    busyNow = bookChaptersBusy;
+  }
+  if (netMutex) xSemaphoreGive(netMutex);
+}
+if (found) {
+  String json = "{\"ok\":true,\"busy\":false,\"title\":\"" + jsonEscape(title) + "\",\"chapters\":[";
   for (size_t i = 0; i < chapters.size(); ++i) {
     if (i) json += ",";
     json += "{\"title\":\"" + jsonEscape(chapters[i].title) + "\",\"idx\":" + String(i) + ",\"dur\":" + String(chapters[i].duration) + "}";
   }
+  json += "]}";
+  server.send(200, "application/json", json);
+  return;
 }
-json += "]}";
-server.send(200, "application/json", json);
+if (!busyNow) queueBookCmd(BOOK_CMD_FETCH_CHAPTERS, url);
+server.send(200, "application/json", "{\"ok\":true,\"busy\":true,\"title\":\"\",\"chapters\":[]}");
 });
 // --- API Яндекс Музыки ---
 server.on("/api/ym/token", HTTP_POST, []() {
@@ -9595,16 +9736,16 @@ canvas.setTextDatum(TL_DATUM);
 canvas.drawFastHLine(8, 40, 304, COL_DIVIDER);
 sourceToggleCursor = constrain(sourceToggleCursor, 0, 5);
 for (int i = 0; i < 6; ++i) {
-int y = 48 + i * 34;
+int y = 44 + i * 29;
 bool sel = i == sourceToggleCursor;
 if (sel) {
-canvas.fillRoundRect(7, y, 306, 29, 6, 0x2C77);
-canvas.drawRoundRect(7, y, 306, 29, 6, 0x67F0);
+canvas.fillRoundRect(7, y, 306, 26, 5, 0x2C77);
+canvas.drawRoundRect(7, y, 306, 26, 5, 0x67F0);
 }
-drawSourceIcon(i, 13, y + 2, sel ? TFT_WHITE : COL_ICE);
+drawSourceIcon(i, 13, y + 1, sel ? TFT_WHITE : COL_ICE);
 canvas.setTextColor(sel ? TFT_WHITE : COL_ICE);
-canvas.drawString(sourceNames[i], 42, y + 5);
-drawToggleSwitch(263, y + 4, sourceEnabled[i], sel);
+canvas.drawString(sourceNames[i], 42, y + 4);
+drawToggleSwitch(263, y + 3, sourceEnabled[i], sel);
 }
 // FIX: кириллица мелким U8g2-шрифтом
 setRussianFont(12);
@@ -10160,6 +10301,8 @@ if (standbyOnBoot) {
   } else if (activeMode == MODE_MAILRU) {
     startupRestoreMailruPending = lastPlaybackValid && lastPlayedMode == MODE_MAILRU && lastMrTrackWeblink.length() > 0;
     enterMailruMode();
+  } else if (activeMode == MODE_BOOK) {
+    enterBookMode();
   } else {
     playStation(currentStation);
   }
@@ -10217,10 +10360,12 @@ if (uiState != STATE_STANDBY && startupNetworkModePending) {
   if (activeMode == MODE_RADIO) playStation(currentStation);
   else if (activeMode == MODE_YANDEX) enterYandexMode();
   else if (activeMode == MODE_MAILRU) enterMailruMode();
+  else if (activeMode == MODE_BOOK) enterBookMode();
 } else if (uiState != STATE_STANDBY && !startupSourceMenuActive) {
   if (activeMode == MODE_RADIO) playStation(currentStation);
   else if (activeMode == MODE_YANDEX) enterYandexMode();
   else if (activeMode == MODE_MAILRU) enterMailruMode();
+  else if (activeMode == MODE_BOOK) enterBookMode();
 }
 needFullRedraw = true;
 }
@@ -10325,10 +10470,10 @@ if (activeMode == MODE_BOOK && uiState != STATE_STANDBY && !audioPaused) {
     }
   }
 }
-// Периодическое сохранение позиции внутри главы аудиокниги
+// Периодическое сохранение позиции внутри главы аудиокниги (раз в 60 с для бережного ресурса Flash)
 if (activeMode == MODE_BOOK && uiState != STATE_STANDBY && !audioPaused && audio.isRunning()) {
 static unsigned long lastBookSaveMs = 0;
-if (millis() - lastBookSaveMs > 20000) {
+if (millis() - lastBookSaveMs > 60000UL) {
   lastBookSaveMs = millis();
   bookSource.saveProgress(audio.getAudioFilePosition());
 }
@@ -10388,6 +10533,7 @@ if (bookSource.nextChapter()) {
 }
 processYandexStreamReady();
 processMailruStreamReady();
+processBookReady();
 processReadyCover();
 serviceRadioCoverFallback();
 if (mrMenuResetPending || mrOpenMenuPending) {
@@ -10499,7 +10645,7 @@ autoOffCursor=((autoOffCursor+encDelta)%3+3)%3;
 }
 needFullRedraw=true;
 } else if (uiState == STATE_SOURCE_TOGGLE) {
-sourceToggleCursor=((sourceToggleCursor+encDelta)%5+5)%5; needFullRedraw=true;
+sourceToggleCursor=((sourceToggleCursor+encDelta)%6+6)%6; needFullRedraw=true;
 } else if (uiState == STATE_IR_LEARN) {
 #if ENABLE_IR_REMOTE
 if(!irLearning) { int n = IR_ACTION_COUNT + 1; irLearnCursor=((irLearnCursor+encDelta)%n+n)%n; }
@@ -11092,14 +11238,9 @@ if (bookScreen == BOOK_SCR_SHELF) {
     int sIdx = bookMenuCursor - 1;
     if (sIdx >= 0 && sIdx < (int)shelf.size()) {
       String url = shelf[sIdx].url;
-      // Открываем книгу (главы) без автовоспроизведения → показываем карточку
-      if (bookOpenByUrl(url, false)) {
-        bookCardUrl = url;
-        bookCardChapterCursor = bookSource.getCurrentIndex();
-        bookScreen = BOOK_SCR_CARD;
-        bookMenuCursor = bookSource.getCurrentIndex();
-        uiState = STATE_BOOK_CHAPTERS;
-      }
+      // Открываем карточку книги асинхронно (без зависания UI)
+      queueBookCmd(BOOK_CMD_OPEN_CARD, url);
+      showToast("Загрузка глав...", false);
     }
     needFullRedraw = true;
   }
@@ -11459,6 +11600,9 @@ if (activeMode == MODE_USB && uiState != STATE_STANDBY) audio.loop();
 } else if (musicSaverActive) {
 serviceMusicScreensaver();
 if (activeMode == MODE_USB && uiState != STATE_STANDBY) audio.loop();
+} else if (uiState == STATE_BOOK && (millis() - lastVuMs >= 1000UL)) {
+lastVuMs = millis();
+renderFullScreen();
 } else if ((uiState == STATE_RADIO || uiState == STATE_YANDEX ||
 uiState == STATE_MAILRU || uiState == STATE_MP3) &&
 (millis() - lastVuMs >= VU_REFRESH_MS)) {

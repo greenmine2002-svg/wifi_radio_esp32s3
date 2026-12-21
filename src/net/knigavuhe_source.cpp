@@ -4,355 +4,34 @@
 #include <HTTPClient.h>
 #include <LittleFS.h>
 
-static constexpr GenreItem GENRE_LIST[] = {
-    { "Популярное",             "__popular__" },
-    { "Новинки",                "__new__" },
-    { "Фантастика и фэнтези",   "fantastika" },
-    { "Детективы и триллеры",   "detektivy-trillery" },
-    { "Приключения и боевики",  "prikljuchenija" },
-    { "Классика",               "klassika" },
-    { "Ужасы и мистика",        "uzhasy-mistika" },
-    { "История",                "istorija" },
-    { "Романы и проза",         "romany-proza" },
-    { "Биографии и мемуары",    "biografii-memuary" },
-    { "Аудиоспектакли",         "audiospektakli" },
-    { "Детские книги и сказки", "skazki" },
-    { "Психология и развитие",  "psihologija" },
-    { "Юмор и сатира",          "jumor" }
-};
+namespace {
 
-bool KnigaVUhSource::begin() {
-    if (!LittleFS.begin(true)) {
-        Serial.println("[KnigaVUh] LittleFS mount failed");
-        return false;
-    }
-    loadBookshelfFromFS();
-    return true;
+// Очистка строки от табуляций и переносов для безопасного хранения в TSV (/bookshelf.txt, /bookcache.txt)
+String sanitizeTsvField(String s) {
+    s.replace('\t', ' ');
+    s.replace('\r', ' ');
+    s.replace('\n', ' ');
+    s.trim();
+    return s;
 }
-
-const GenreItem* KnigaVUhSource::getGenres(size_t& outCount) {
-    outCount = sizeof(GENRE_LIST) / sizeof(GENRE_LIST[0]);
-    return GENRE_LIST;
-}
-
-bool KnigaVUhSource::fetchHtml(const String& url, char*& outBuf, size_t& outLen) {
-    outBuf = nullptr;
-    outLen = 0;
-
-    WiFiClientSecure client;
-    client.setInsecure();
-
-    HTTPClient http;
-    http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-    http.setUserAgent(USER_AGENT);
-    http.setTimeout(15000);
-
-    if (!http.begin(client, url)) {
-        Serial.println("[KnigaVUh] HTTP begin failed");
-        return false;
-    }
-
-    int code = http.GET();
-    if (code != HTTP_CODE_OK) {
-        Serial.printf("[KnigaVUh] HTTP error: %d (%s)\n", code, url.c_str());
-        http.end();
-        return false;
-    }
-
-    int contentLen = http.getSize();
-    const size_t maxBufSize = psramFound() ? (350 * 1024) : (110 * 1024);
-    size_t allocSize = (contentLen > 0 && (size_t)contentLen < maxBufSize) ? (contentLen + 1) : maxBufSize;
-
-    char* buf = psramFound() ? (char*)ps_malloc(allocSize) : (char*)malloc(allocSize);
-    if (!buf) {
-        Serial.println("[KnigaVUh] Out of memory for HTML buffer");
-        http.end();
-        return false;
-    }
-
-    WiFiClient* stream = http.getStreamPtr();
-    size_t totalRead = 0;
-    unsigned long lastDataTime = millis();
-
-    while (http.connected() && totalRead < allocSize - 1) {
-        size_t avail = stream->available();
-        if (avail > 0) {
-            size_t toRead = min(avail, allocSize - 1 - totalRead);
-            int bytesRead = stream->readBytes(buf + totalRead, toRead);
-            totalRead += bytesRead;
-            lastDataTime = millis();
-        } else {
-            if (contentLen > 0 && totalRead >= (size_t)contentLen) break;
-            if (millis() - lastDataTime > 4000) break;
-            delay(5);
-        }
-    }
-
-    buf[totalRead] = '\0';
-    http.end(); // Освобождаем TLS-буферы до запуска аудио
-
-    if (totalRead == 0) {
-        free(buf);
-        return false;
-    }
-
-    outBuf = buf;
-    outLen = totalRead;
-    return true;
-}
-
-bool KnigaVUhSource::loadGenre(const char* genreSlug,
-                               std::vector<BookSearchItem>& results,
-                               uint16_t page,
-                               bool onlyPopular,
-                               size_t maxResults) {
-    String url = String(BASE_URL);
-    if (strcmp(genreSlug, "__popular__") == 0) {
-        url += "/popular/";
-    } else if (strcmp(genreSlug, "__new__") == 0) {
-        url += "/new/";
-    } else {
-        url += "/genre/";
-        url += genreSlug;
-        url += "/";
-        if (onlyPopular) url += "popular/";
-    }
-    if (page > 1) url += String(page) + "/";
-    return loadBookListByUrl(url, results, maxResults);
-}
-
-bool KnigaVUhSource::loadBookListByUrl(const String& listUrl,
-                                       std::vector<BookSearchItem>& results,
-                                       size_t maxResults) {
-    results.clear();
-    char* html = nullptr;
-    size_t len = 0;
-    if (!fetchHtml(listUrl, html, len)) return false;
-    bool ok = parseBookListFromHtml(html, results, maxResults);
-    free(html);
-    return ok;
-}
-
-bool KnigaVUhSource::searchBooks(const String& query,
-                                 std::vector<BookSearchItem>& results,
-                                 size_t maxResults) {
-    String url = String(BASE_URL) + "/search/?q=" + urlEncode(query);
-    return loadBookListByUrl(url, results, maxResults);
-}
-
-bool KnigaVUhSource::parseBookListFromHtml(const char* html,
-                                           std::vector<BookSearchItem>& results,
-                                           size_t maxResults) {
-    const char* cursor = html;
-    const char* htmlEnd = html + strlen(html);
-
-    while (results.size() < maxResults) {
-        // Ищем карточку книги
-        const char* itemStart = strstr(cursor, "class=\"bookitem\"");
-        if (!itemStart || itemStart >= htmlEnd) break;
-
-        // Ищем ссылку с названием книги (class="bookitem_name")
-        const char* nameAnchor = strstr(itemStart, "class=\"bookitem_name\"");
-        if (!nameAnchor || nameAnchor >= htmlEnd) { cursor = itemStart + 1; continue; }
-
-        // Ищем href="/book/..." в этой ссылке (назад от nameAnchor)
-        const char* hrefPos = nullptr;
-        const char* scan = nameAnchor;
-        while (scan > itemStart) {
-            scan--;
-            if (strncmp(scan, "href=\"/book/", 12) == 0) { hrefPos = scan; break; }
-        }
-        if (!hrefPos) { cursor = itemStart + 1; continue; }
-
-        hrefPos += 6; // после href="
-        const char* hrefEnd = strchr(hrefPos, '"');
-        if (!hrefEnd) { cursor = itemStart + 1; continue; }
-
-        String path(hrefPos, hrefEnd - hrefPos);
-        String fullUrl = String(BASE_URL) + path;
-
-        // Название книги: текст между > и </a> у nameAnchor
-        const char* nameTagClose = strchr(nameAnchor, '>');
-        const char* nameAClose = nameTagClose ? strstr(nameTagClose, "</a>") : nullptr;
-        String title = "Книга";
-        if (nameTagClose && nameAClose && nameAClose < nameTagClose + 400) {
-            title = String(nameTagClose + 1, nameAClose - (nameTagClose + 1));
-            int lt;
-            while ((lt = title.indexOf('<')) != -1) {
-                int gt = title.indexOf('>', lt);
-                if (gt == -1) break;
-                title.remove(lt, gt - lt + 1);
-            }
-            title = decodeHtmlEntities(title);
-            title.trim();
-        }
-
-        // Автор: <span class="bookitem_author"> ... <a href="/author/...">Имя</a>
-        String author = "";
-        const char* authorSpan = strstr(itemStart, "bookitem_author");
-        if (authorSpan && authorSpan < htmlEnd) {
-            const char* authorAnchor = strstr(authorSpan, "href=\"/author/");
-            if (authorAnchor && authorAnchor < htmlEnd) {
-                authorAnchor += 15; // после href="/author/
-                const char* authorHrefEnd = strchr(authorAnchor, '"');
-                const char* authorTagClose = authorHrefEnd ? strchr(authorHrefEnd, '>') : nullptr;
-                const char* authorAClose = authorTagClose ? strstr(authorTagClose, "</a>") : nullptr;
-                if (authorTagClose && authorAClose) {
-                    author = String(authorTagClose + 1, authorAClose - (authorTagClose + 1));
-                    author = decodeHtmlEntities(author);
-                    author.trim();
-                }
-            }
-        }
-
-        // Обложка: <img class="bookitem_cover_img" src="...">
-        String coverUrl = "";
-        const char* coverImg = strstr(itemStart, "bookitem_cover_img");
-        if (coverImg && coverImg < htmlEnd) {
-            const char* srcPos = strstr(coverImg, "src=\"");
-            if (srcPos && srcPos < htmlEnd) {
-                srcPos += 5; // после src="
-                const char* srcEnd = strchr(srcPos, '"');
-                if (srcEnd && srcEnd < htmlEnd) {
-                    coverUrl = String(srcPos, srcEnd - srcPos);
-                    coverUrl = decodeHtmlEntities(coverUrl);
-                }
-            }
-        }
-
-        // Аннотация: <div class="bookitem_about">...</div>
-        String about = "";
-        const char* aboutDiv = strstr(itemStart, "bookitem_about");
-        if (aboutDiv && aboutDiv < htmlEnd) {
-            const char* aboutOpen = strchr(aboutDiv, '>');
-            const char* aboutClose = aboutOpen ? strstr(aboutOpen, "</div>") : nullptr;
-            if (aboutOpen && aboutClose && aboutClose < aboutOpen + 1200) {
-                about = String(aboutOpen + 1, aboutClose - (aboutOpen + 1));
-                int lt;
-                while ((lt = about.indexOf('<')) != -1) {
-                    int gt = about.indexOf('>', lt);
-                    if (gt == -1) break;
-                    about.remove(lt, gt - lt + 1);
-                }
-                about = decodeHtmlEntities(about);
-                about.trim();
-            }
-        }
-
-        if (title.length() > 1) {
-            bool duplicate = false;
-            for (const auto& item : results) {
-                if (item.url == fullUrl) { duplicate = true; break; }
-            }
-            if (!duplicate) {
-                BookSearchItem bi;
-                bi.title = title;
-                bi.author = author;
-                bi.url = fullUrl;
-                bi.coverUrl = coverUrl;
-                bi.about = about;
-                results.push_back(bi);
-            }
-        }
-
-        cursor = itemStart + 1;
-    }
-
-    return !results.empty();
-}
-
-bool KnigaVUhSource::loadBook(const String& bookUrl, bool resumeFromShelf) {
-    // Кэш в RAM: если книга уже загружена — не грузим HTML заново.
-    if (_bookUrl == bookUrl && !_chapters.empty()) {
-        if (resumeFromShelf) {
-            _currentIndex = 0;
-            _savedBytePos = 0;
-            for (const auto& entry : _bookshelf) {
-                if (entry.url == bookUrl) {
-                    if (entry.chapterIndex >= 0 && entry.chapterIndex < (int)_chapters.size()) {
-                        _currentIndex = entry.chapterIndex;
-                        _savedBytePos = entry.bytePos;
-                    }
-                    break;
-                }
-            }
-        }
-        Serial.printf("[KnigaVUh] Using cached chapters (%u)\n", (unsigned)_chapters.size());
-        return true;
-    }
-
-    // Дисковый кэш: пробуем загрузить список глав с LittleFS без сети.
-    if (loadChaptersCache(bookUrl)) {
-        if (resumeFromShelf) {
-            for (const auto& entry : _bookshelf) {
-                if (entry.url == bookUrl) {
-                    if (entry.chapterIndex >= 0 && entry.chapterIndex < (int)_chapters.size()) {
-                        _currentIndex = entry.chapterIndex;
-                        _savedBytePos = entry.bytePos;
-                    }
-                    break;
-                }
-            }
-        }
-        Serial.printf("[KnigaVUh] Loaded chapters from disk cache (%u)\n", (unsigned)_chapters.size());
-        return true;
-    }
-
-    char* html = nullptr;
-    size_t len = 0;
-    if (!fetchHtml(bookUrl, html, len)) return false;
-
-    _bookUrl = bookUrl;
-    _bookTitle = extractTitleFromHtml(html);
-    _bookCoverUrl = extractMetaTag(html, "og:image");
-    _bookDescription = extractMetaTag(html, "og:description");
-    bool ok = parsePlaylistFromHtml(html, len);
-    free(html);
-
-    if (ok && !_chapters.empty()) {
-        _currentIndex = 0;
-        _savedBytePos = 0;
-        if (resumeFromShelf) {
-            for (const auto& entry : _bookshelf) {
-                if (entry.url == bookUrl) {
-                    if (entry.chapterIndex >= 0 && entry.chapterIndex < (int)_chapters.size()) {
-                        _currentIndex = entry.chapterIndex;
-                        _savedBytePos = entry.bytePos;
-                    }
-                    break;
-                }
-            }
-        }
-        upsertCurrentBookToShelf(_savedBytePos);
-        saveChaptersCache(); // сохранить список глав на диск
-        return true;
-    }
-
-    _currentIndex = -1;
-    _savedBytePos = 0;
-    return false;
-}
-
-// Ручной парсер JSON-массива глав: [{"url":"...","title":"...","duration":N}, ...]
-// Работает без ArduinoJson — ищет объекты по маркеру "url":"http...".
 
 // Декодирует JSON-экранирование: \/ -> /, \uXXXX -> UTF-8, \" -> ", \\ -> \.
-static String jsonUnescape(const String& s) {
+String jsonUnescape(const char* data, size_t len) {
     String out;
-    out.reserve(s.length());
-    for (size_t i = 0; i < s.length(); ++i) {
-        char c = s[i];
-        if (c == '\\' && i + 1 < s.length()) {
-            char n = s[i + 1];
-            if (n == '/') { out += '/'; i++; continue; }
-            if (n == '"') { out += '"'; i++; continue; }
+    out.reserve(len);
+    for (size_t i = 0; i < len; ++i) {
+        char c = data[i];
+        if (c == '\\' && i + 1 < len) {
+            char n = data[i + 1];
+            if (n == '/')  { out += '/';  i++; continue; }
+            if (n == '"')  { out += '"';  i++; continue; }
             if (n == '\\') { out += '\\'; i++; continue; }
-            if (n == 'n') { out += '\n'; i++; continue; }
-            if (n == 't') { out += '\t'; i++; continue; }
-            if (n == 'u' && i + 5 < s.length()) {
-                // \uXXXX -> UTF-8
-                String hex = s.substring(i + 2, i + 6);
-                long cp = strtol(hex.c_str(), nullptr, 16);
+            if (n == 'n')  { out += ' ';  i++; continue; }
+            if (n == 'r')  { i++; continue; }
+            if (n == 't')  { out += ' ';  i++; continue; }
+            if (n == 'u' && i + 5 < len) {
+                char hex[5] = { data[i + 2], data[i + 3], data[i + 4], data[i + 5], '\0' };
+                long cp = strtol(hex, nullptr, 16);
                 if (cp >= 0 && cp <= 0x7F) {
                     out += (char)cp;
                 } else if (cp >= 0x80 && cp <= 0x7FF) {
@@ -372,195 +51,413 @@ static String jsonUnescape(const String& s) {
     return out;
 }
 
-bool KnigaVUhSource::parsePlaylistFromHtml(const char* html, size_t len) {
-    _chapters.clear();
-
-    // Обложка книги и автор берутся из player_data первой главы:
-    // "player_data":{"title":"...","cover":"https://.../covers/...jpg","authors":"...",...}
-    if (_bookCoverUrl.isEmpty()) {
-        const char* pdCover = strstr(html, "\"cover\":\"http");
-        if (pdCover) {
-            const char* cv = pdCover + 9; // после "cover":"
-            const char* cvEnd = strchr(cv, '"');
-            if (cvEnd) {
-                _bookCoverUrl = jsonUnescape(String(cv, cvEnd - cv));
-            }
+// Находит закрывающую кавычку JSON-строки с учётом экранирования \" и \\.
+const char* findJsonStringEnd(const char* start, const char* end) {
+    bool escaped = false;
+    for (const char* p = start; p < end; ++p) {
+        if (escaped) {
+            escaped = false;
+        } else if (*p == '\\') {
+            escaped = true;
+        } else if (*p == '"') {
+            return p;
         }
     }
-    if (_bookAuthor.isEmpty()) {
-        const char* pdAuthor = strstr(html, "\"authors\":\"");
-        if (pdAuthor) {
-            const char* av = pdAuthor + 11; // после "authors":"
-            const char* avEnd = strchr(av, '"');
-            if (avEnd) {
-                _bookAuthor = jsonUnescape(String(av, avEnd - av));
-                _bookAuthor = decodeHtmlEntities(_bookAuthor);
-                _bookAuthor.trim();
-            }
-        }
-    }
-    if (_bookReader.isEmpty()) {
-        const char* pdReader = strstr(html, "\"readers\":\"");
-        if (pdReader) {
-            const char* rv = pdReader + 11; // после "readers":"
-            const char* rvEnd = strchr(rv, '"');
-            if (rvEnd) {
-                _bookReader = jsonUnescape(String(rv, rvEnd - rv));
-                _bookReader = decodeHtmlEntities(_bookReader);
-                _bookReader.trim();
-            }
-        }
-    }
-
-    const char* cursor = html;
-    const char* htmlEnd = html + len;
-    int index = 0;
-
-    while (cursor < htmlEnd) {
-        const char* urlPos = strstr(cursor, "\"url\":\"http");
-        if (!urlPos || urlPos >= htmlEnd) break;
-        const char* urlVal = urlPos + 7; // после "url":"
-        const char* urlEnd = strchr(urlVal, '"');
-        if (!urlEnd || urlEnd >= htmlEnd) break;
-
-        String chUrl(urlVal, urlEnd - urlVal);
-        chUrl = jsonUnescape(chUrl);
-
-        // Ищем title (опционально) и duration в пределах ~512 байт после url
-        String chTitle = "Глава " + String(index + 1);
-        uint32_t chDuration = 0;
-        const char* probeEnd = min(urlEnd + 512, htmlEnd);
-        const char* titlePos = strstr(urlEnd, "\"title\":\"");
-        if (titlePos && titlePos < probeEnd) {
-            const char* titleVal = titlePos + 9;
-            const char* titleEnd = strchr(titleVal, '"');
-            if (titleEnd && titleEnd < probeEnd) {
-                String raw(titleVal, titleEnd - titleVal);
-                raw = jsonUnescape(raw);
-                raw = decodeHtmlEntities(raw);
-                raw.trim();
-                if (raw.length() > 0) chTitle = raw;
-            }
-        }
-        const char* durPos = strstr(urlEnd, "\"duration\":");
-        if (durPos && durPos < probeEnd) {
-            chDuration = (uint32_t)atol(durPos + 11);
-        }
-
-        BookChapter ch;
-        ch.url = chUrl;
-        ch.title = chTitle;
-        ch.duration = chDuration;
-        _chapters.push_back(ch);
-        index++;
-
-        cursor = urlEnd + 1;
-        if (_chapters.size() >= 300) break;
-    }
-
-    Serial.printf("[KnigaVUh] Loaded %u chapters\n", (unsigned)_chapters.size());
-    if (!_chapters.empty()) {
-        Serial.printf("[KnigaVUh] first chapter url: %s\n", _chapters[0].url.c_str());
-    }
-    return !_chapters.empty();
+    return nullptr;
 }
 
-// Загрузить список глав книги по URL без изменения текущего состояния плеера.
-bool KnigaVUhSource::fetchChaptersList(const String& bookUrl,
-                                       std::vector<BookChapter>& outChapters,
-                                       String& outTitle) {
+// Извлекает строковое значение JSON-поля "key":"value" в пределах [rangeStart, rangeEnd).
+bool extractJsonStringField(const char* rangeStart, const char* rangeEnd, const char* key, String& out) {
+    String needle = String("\"") + key + "\":\"";
+    const size_t nlen = needle.length();
+    const char* p = rangeStart;
+    while (p < rangeEnd) {
+        const char* found = strstr(p, needle.c_str());
+        if (!found || found >= rangeEnd) return false;
+        const char* valStart = found + nlen;
+        const char* valEnd = findJsonStringEnd(valStart, rangeEnd);
+        if (!valEnd) return false;
+        out = jsonUnescape(valStart, (size_t)(valEnd - valStart));
+        return true;
+    }
+    return false;
+}
+
+// Извлекает числовое значение JSON-поля "key":123 в пределах [rangeStart, rangeEnd).
+bool extractJsonUintField(const char* rangeStart, const char* rangeEnd, const char* key, uint32_t& out) {
+    String needle = String("\"") + key + "\":";
+    const char* found = strstr(rangeStart, needle.c_str());
+    if (!found || found >= rangeEnd) return false;
+    const char* valStart = found + needle.length();
+    while (valStart < rangeEnd && (*valStart == ' ' || *valStart == '\t')) valStart++;
+    if (valStart >= rangeEnd || *valStart < '0' || *valStart > '9') return false;
+    out = (uint32_t)strtoul(valStart, nullptr, 10);
+    return true;
+}
+
+} // namespace
+
+bool KnigaVUhSource::begin() {
+    if (!LittleFS.begin(true)) {
+        Serial.println("[KnigaVUh] LittleFS mount failed");
+        return false;
+    }
+    loadBookshelfFromFS();
+    return true;
+}
+
+bool KnigaVUhSource::fetchHtml(const String& url, char*& outBuf, size_t& outLen) {
+    outBuf = nullptr;
+    outLen = 0;
+    _lastError = "";
+
+    if (WiFi.status() != WL_CONNECTED) {
+        _lastError = "Нет Wi-Fi";
+        return false;
+    }
+
+    WiFiClientSecure client;
+    client.setInsecure();
+
+    HTTPClient http;
+    http.setReuse(false);
+    http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+    http.setUserAgent(USER_AGENT);
+    http.setConnectTimeout(6000);
+    http.setTimeout(10000);
+
+    if (!http.begin(client, url)) {
+        _lastError = "Ошибка URL";
+        Serial.println("[KnigaVUh] HTTP begin failed");
+        return false;
+    }
+    // Connection: close убирает 4-секундное ожидание на keep-alive после chunked ответа;
+    // Accept-Encoding: identity гарантирует несжатый HTML.
+    http.addHeader("Connection", "close");
+    http.addHeader("Accept-Encoding", "identity");
+
+    int code = http.GET();
+    if (code != HTTP_CODE_OK) {
+        _lastError = "HTTP " + String(code);
+        Serial.printf("[KnigaVUh] HTTP error: %d (%s)\n", code, url.c_str());
+        http.end();
+        return false;
+    }
+
+    int contentLen = http.getSize();
+    const size_t maxBufSize = psramFound() ? (size_t)BOOK_HTML_BUF_PSRAM : (110 * 1024);
+    size_t allocSize = (contentLen > 0 && (size_t)contentLen < maxBufSize) ? ((size_t)contentLen + 1) : maxBufSize;
+
+    char* buf = psramFound() ? (char*)ps_malloc(allocSize) : (char*)malloc(allocSize);
+    if (!buf) {
+        _lastError = "Недостаточно памяти";
+        Serial.println("[KnigaVUh] Out of memory for HTML buffer");
+        http.end();
+        return false;
+    }
+
+    WiFiClient* stream = http.getStreamPtr();
+    size_t totalRead = 0;
+    unsigned long lastDataTime = millis();
+
+    while (totalRead < allocSize - 1) {
+        size_t avail = stream->available();
+        if (avail > 0) {
+            size_t toRead = min(avail, allocSize - 1 - totalRead);
+            int bytesRead = stream->readBytes(buf + totalRead, toRead);
+            if (bytesRead > 0) {
+                totalRead += (size_t)bytesRead;
+                lastDataTime = millis();
+            }
+        } else {
+            if (contentLen > 0 && totalRead >= (size_t)contentLen) break;
+            if (!http.connected()) break;
+            if (millis() - lastDataTime > 3000UL) break;
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+    }
+
+    buf[totalRead] = '\0';
+    http.end(); // Освобождаем TLS-буферы до запуска аудио
+
+    if (totalRead == 0) {
+        free(buf);
+        _lastError = "Пустой ответ сервера";
+        return false;
+    }
+
+    outBuf = buf;
+    outLen = totalRead;
+    return true;
+}
+
+void KnigaVUhSource::applyShelfResume(const String& bookUrl) {
+    _currentIndex = _chapters.empty() ? -1 : 0;
+    _savedBytePos = 0;
+    for (const auto& entry : _bookshelf) {
+        if (entry.url == bookUrl) {
+            if (entry.chapterIndex >= 0 && entry.chapterIndex < (int)_chapters.size()) {
+                _currentIndex = entry.chapterIndex;
+                _savedBytePos = entry.bytePos;
+            }
+            if (_bookAuthor.isEmpty() && !entry.author.isEmpty()) _bookAuthor = entry.author;
+            if (_bookCoverUrl.isEmpty() && !entry.coverUrl.isEmpty()) _bookCoverUrl = entry.coverUrl;
+            break;
+        }
+    }
+}
+
+bool KnigaVUhSource::loadBook(const String& bookUrl, bool resumeFromShelf, bool forceNetwork) {
+    _lastError = "";
+
+    // 1) Кэш в RAM: если эта же книга уже загружена и не форсируем сеть
+    if (!forceNetwork && _bookUrl == bookUrl && !_chapters.empty()) {
+        if (resumeFromShelf) applyShelfResume(bookUrl);
+        Serial.printf("[KnigaVUh] Using RAM chapters (%u)\n", (unsigned)_chapters.size());
+        return true;
+    }
+
+    // 2) Дисковый кэш: если не форсируем сеть и URL совпадает
+    if (!forceNetwork && loadChaptersCache(bookUrl)) {
+        if (resumeFromShelf) {
+            applyShelfResume(bookUrl);
+        } else {
+            _currentIndex = _chapters.empty() ? -1 : 0;
+            _savedBytePos = 0;
+        }
+        Serial.printf("[KnigaVUh] Loaded chapters from disk cache (%u)\n", (unsigned)_chapters.size());
+        return true;
+    }
+
+    // 3) Сетевая загрузка страницы книги
+    char* html = nullptr;
+    size_t len = 0;
+    if (!fetchHtml(bookUrl, html, len)) return false;
+
+    String newTitle  = extractTitleFromHtml(html);
+    String newCover  = extractMetaTag(html, "og:image");
+    String newDesc   = extractMetaTag(html, "og:description");
+    String newAuthor = "";
+    String newReader = "";
+    std::vector<BookChapter> newChapters;
+
+    bool ok = parsePlaylistFromHtml(html, len, newChapters, &newAuthor, &newReader, &newCover);
+    free(html);
+
+    if (ok && !newChapters.empty()) {
+        // Сбрасываем и атомарно заменяем все метаданные новой книгой
+        _bookUrl         = bookUrl;
+        _bookTitle       = newTitle;
+        _bookAuthor      = newAuthor;
+        _bookReader      = newReader;
+        _bookCoverUrl    = newCover;
+        _bookDescription = newDesc;
+        _chapters        = std::move(newChapters);
+        _currentIndex    = 0;
+        _savedBytePos    = 0;
+
+        if (resumeFromShelf) applyShelfResume(bookUrl);
+        upsertCurrentBookToShelf(_savedBytePos);
+        saveChaptersCache();
+        return true;
+    }
+
+    _lastError = "Не найдены главы на странице";
+    return false;
+}
+
+bool KnigaVUhSource::parsePlaylistFromHtml(const char* html, size_t len,
+                                           std::vector<BookChapter>& outChapters,
+                                           String* outAuthor,
+                                           String* outReader,
+                                           String* outCover) {
+    outChapters.clear();
+    const char* htmlEnd = html + len;
+
+    // Ищем начало инициализации плеера: BookPlayer(ID, [ ... ])
+    const char* bp = strstr(html, "BookPlayer(");
+    const char* arrStart = nullptr;
+    const char* arrEnd = htmlEnd;
+    if (bp && bp < htmlEnd) {
+        arrStart = strchr(bp, '[');
+        if (arrStart && arrStart < htmlEnd) {
+            // Находим соответствующую закрывающую ']' с учётом вложенных строк и скобок
+            int depth = 0;
+            bool inStr = false;
+            bool esc = false;
+            for (const char* p = arrStart; p < htmlEnd; ++p) {
+                char c = *p;
+                if (inStr) {
+                    if (esc) esc = false;
+                    else if (c == '\\') esc = true;
+                    else if (c == '"') inStr = false;
+                } else {
+                    if (c == '"') inStr = true;
+                    else if (c == '[') depth++;
+                    else if (c == ']') {
+                        depth--;
+                        if (depth == 0) { arrEnd = p + 1; break; }
+                    }
+                }
+            }
+        }
+    }
+
+    const char* scanStart = (arrStart && arrStart < htmlEnd) ? arrStart : html;
+    const char* scanEnd   = (arrStart && arrEnd <= htmlEnd)  ? arrEnd   : htmlEnd;
+
+    // Извлекаем метаданные (обложка, автор, чтец) из блока player_data внутри плейлиста
+    const char* pd = strstr(scanStart, "\"player_data\"");
+    if (pd && pd < scanEnd) {
+        const char* pdEnd = min(pd + 2048, scanEnd);
+        if (outCover && outCover->isEmpty()) {
+            String cv;
+            if (extractJsonStringField(pd, pdEnd, "cover", cv) && cv.startsWith("http")) {
+                *outCover = cv;
+            }
+        }
+        if (outAuthor && outAuthor->isEmpty()) {
+            String av;
+            if (extractJsonStringField(pd, pdEnd, "authors", av)) {
+                av = decodeHtmlEntities(av);
+                av.trim();
+                *outAuthor = av;
+            }
+        }
+        if (outReader && outReader->isEmpty()) {
+            String rv;
+            if (extractJsonStringField(pd, pdEnd, "readers", rv)) {
+                rv = decodeHtmlEntities(rv);
+                rv.trim();
+                *outReader = rv;
+            }
+        }
+    }
+
+    // Обходим объекты глав верхнего уровня { ... } внутри массива BookPlayer
+    const char* cur = scanStart;
+    int index = 0;
+    while (cur < scanEnd && outChapters.size() < BOOK_MAX_CHAPTERS) {
+        // Ищем начало очередного объекта главы '{'
+        const char* objStart = strchr(cur, '{');
+        if (!objStart || objStart >= scanEnd) break;
+
+        // Находим парную '}' объекта главы (учитывая вложенные {} и строки)
+        int depth = 0;
+        bool inStr = false;
+        bool esc = false;
+        const char* objEnd = nullptr;
+        for (const char* p = objStart; p < scanEnd; ++p) {
+            char c = *p;
+            if (inStr) {
+                if (esc) esc = false;
+                else if (c == '\\') esc = true;
+                else if (c == '"') inStr = false;
+            } else {
+                if (c == '"') inStr = true;
+                else if (c == '{') depth++;
+                else if (c == '}') {
+                    depth--;
+                    if (depth == 0) { objEnd = p + 1; break; }
+                }
+            }
+        }
+        if (!objEnd) break;
+
+        String chUrl;
+        if (extractJsonStringField(objStart, objEnd, "url", chUrl) && chUrl.startsWith("http")) {
+            // Название главы может идти ДО "url" (формат knigavuhe: {"id":...,"title":"...","url":"...","player_data":{...}})
+            // Ограничиваем поиск "title" до "player_data", чтобы не зацепить название книги вместо названия главы.
+            const char* pdInObj = strstr(objStart, "\"player_data\"");
+            const char* titleSearchEnd = (pdInObj && pdInObj < objEnd) ? pdInObj : objEnd;
+
+            String chTitle;
+            if (extractJsonStringField(objStart, titleSearchEnd, "title", chTitle)) {
+                chTitle = decodeHtmlEntities(chTitle);
+                chTitle.trim();
+            }
+            if (chTitle.isEmpty()) chTitle = "Глава " + String(index + 1);
+
+            uint32_t chDuration = 0;
+            extractJsonUintField(objStart, objEnd, "duration", chDuration);
+
+            BookChapter ch;
+            ch.url      = chUrl;
+            ch.title    = chTitle;
+            ch.duration = chDuration;
+            outChapters.push_back(std::move(ch));
+            index++;
+        }
+
+        cur = objEnd;
+    }
+
+    Serial.printf("[KnigaVUh] Parsed %u chapters\n", (unsigned)outChapters.size());
+    if (!outChapters.empty()) {
+        Serial.printf("[KnigaVUh] first chapter: %s\n  url=%s\n",
+                      outChapters[0].title.c_str(), outChapters[0].url.c_str());
+    }
+    return !outChapters.empty();
+}
+
+bool KnigaVUhSource::getCachedChaptersList(const String& bookUrl,
+                                           std::vector<BookChapter>& outChapters,
+                                           String& outTitle) const {
     outChapters.clear();
     outTitle = "";
 
-    // 1) Если эта книга уже загружена в RAM — используем её главы.
+    // 1) RAM кэш
     if (_bookUrl == bookUrl && !_chapters.empty()) {
         outChapters = _chapters;
         outTitle = _bookTitle;
         return true;
     }
 
-    // 2) Дисковый кэш глав — если совпадает URL.
-    if (LittleFS.exists("/bookcache.txt")) {
-        File f = LittleFS.open("/bookcache.txt", "r");
-        if (f) {
-            String header = f.readStringUntil('\n');
-            header.trim();
-            int htab = header.indexOf('\t');
-            if (htab >= 0) {
-                String cTitle = header.substring(0, htab);
-                String cUrl = header.substring(htab + 1);
-                if (cUrl == bookUrl) {
-                    outTitle = cTitle;
-                    while (f.available()) {
-                        String line = f.readStringUntil('\n');
-                        line.trim();
-                        if (line.length() == 0) continue;
-                        int p1 = line.indexOf('\t'); if (p1 < 0) continue;
-                        String t = line.substring(0, p1);
-                        int p2 = line.indexOf('\t', p1 + 1); if (p2 < 0) continue;
-                        String u = line.substring(p1 + 1, p2);
-                        uint32_t d = (uint32_t)line.substring(p2 + 1).toInt();
-                        BookChapter ch;
-                        ch.title = t; ch.url = u; ch.duration = d;
-                        outChapters.push_back(ch);
-                    }
-                    f.close();
-                    if (!outChapters.empty()) return true;
-                } else {
-                    f.close();
-                }
-            } else {
-                f.close();
-            }
-        }
-    }
+    // 2) Дисковый кэш (/bookcache.txt)
+    if (!LittleFS.exists(BOOKCACHE_PATH)) return false;
+    File f = LittleFS.open(BOOKCACHE_PATH, "r");
+    if (!f) return false;
 
-    // 3) Скачиваем страницу книги и парсим плейлист во временный вектор.
+    String header = f.readStringUntil('\n');
+    header.trim();
+    int p1 = header.indexOf('\t');
+    if (p1 < 0) { f.close(); return false; }
+    String cTitle = header.substring(0, p1);
+    int p2 = header.indexOf('\t', p1 + 1);
+    String cUrl = (p2 < 0) ? header.substring(p1 + 1) : header.substring(p1 + 1, p2);
+    if (cUrl != bookUrl) { f.close(); return false; }
+
+    outTitle = cTitle;
+    while (f.available()) {
+        String line = f.readStringUntil('\n');
+        line.trim();
+        if (line.length() == 0) continue;
+        int t1 = line.indexOf('\t'); if (t1 < 0) continue;
+        String t = line.substring(0, t1);
+        int t2 = line.indexOf('\t', t1 + 1); if (t2 < 0) continue;
+        String u = line.substring(t1 + 1, t2);
+        uint32_t d = (uint32_t)line.substring(t2 + 1).toInt();
+        BookChapter ch;
+        ch.title = t; ch.url = u; ch.duration = d;
+        outChapters.push_back(std::move(ch));
+    }
+    f.close();
+    return !outChapters.empty();
+}
+
+bool KnigaVUhSource::fetchChaptersList(const String& bookUrl,
+                                       std::vector<BookChapter>& outChapters,
+                                       String& outTitle) {
+    if (getCachedChaptersList(bookUrl, outChapters, outTitle)) return true;
+
     char* html = nullptr;
     size_t len = 0;
     if (!fetchHtml(bookUrl, html, len)) return false;
 
     outTitle = extractTitleFromHtml(html);
-
-    const char* cursor = html;
-    const char* htmlEnd = html + len;
-    int index = 0;
-    while (cursor < htmlEnd) {
-        const char* urlPos = strstr(cursor, "\"url\":\"http");
-        if (!urlPos || urlPos >= htmlEnd) break;
-        const char* urlVal = urlPos + 7;
-        const char* urlEnd = strchr(urlVal, '"');
-        if (!urlEnd || urlEnd >= htmlEnd) break;
-        String chUrl(urlVal, urlEnd - urlVal);
-        chUrl = jsonUnescape(chUrl);
-        String chTitle = "Глава " + String(index + 1);
-        uint32_t chDuration = 0;
-        const char* probeEnd = min(urlEnd + 512, htmlEnd);
-        const char* titlePos = strstr(urlEnd, "\"title\":\"");
-        if (titlePos && titlePos < probeEnd) {
-            const char* titleVal = titlePos + 9;
-            const char* titleEnd = strchr(titleVal, '"');
-            if (titleEnd && titleEnd < probeEnd) {
-                String raw(titleVal, titleEnd - titleVal);
-                raw = jsonUnescape(raw);
-                raw = decodeHtmlEntities(raw);
-                raw.trim();
-                if (raw.length() > 0) chTitle = raw;
-            }
-        }
-        const char* durPos = strstr(urlEnd, "\"duration\":");
-        if (durPos && durPos < probeEnd) {
-            chDuration = (uint32_t)atol(durPos + 11);
-        }
-        BookChapter ch;
-        ch.url = chUrl; ch.title = chTitle; ch.duration = chDuration;
-        outChapters.push_back(ch);
-        index++;
-        cursor = urlEnd + 1;
-        if (outChapters.size() >= 300) break;
-    }
+    bool ok = parsePlaylistFromHtml(html, len, outChapters);
     free(html);
-    return !outChapters.empty();
+    return ok && !outChapters.empty();
 }
 
 String KnigaVUhSource::extractTitleFromHtml(const char* html) {
@@ -582,17 +479,13 @@ String KnigaVUhSource::extractTitleFromHtml(const char* html) {
     return title.length() > 0 ? title : "Аудиокнига";
 }
 
-// Извлекает значение meta-тега вида:
-//   <meta property="og:description" content="...">
-//   <meta property="og:image" content="https://...jpg">
 String KnigaVUhSource::extractMetaTag(const char* html, const char* propName) {
-    // Собираем искомую подстроку property="<propName>"
     String needle = String("property=\"") + propName + "\"";
     const char* propPos = strstr(html, needle.c_str());
     if (!propPos) return "";
     const char* contentPos = strstr(propPos, "content=\"");
     if (!contentPos) return "";
-    contentPos += 9; // после content="
+    contentPos += 9;
     const char* contentEnd = strchr(contentPos, '"');
     if (!contentEnd) return "";
     String val(contentPos, contentEnd - contentPos);
@@ -602,10 +495,11 @@ String KnigaVUhSource::extractMetaTag(const char* html, const char* propName) {
 }
 
 const BookChapter* KnigaVUhSource::getCurrentChapter() const {
-    return getChapter(_currentIndex);
+    return getChapter((size_t)_currentIndex);
 }
 
 const BookChapter* KnigaVUhSource::getChapter(size_t index) const {
+    if (_currentIndex < 0 && index == (size_t)-1) return nullptr;
     if (index >= _chapters.size()) return nullptr;
     return &_chapters[index];
 }
@@ -648,29 +542,26 @@ void KnigaVUhSource::upsertCurrentBookToShelf(uint32_t bytePos) {
         if (it->url == _bookUrl) { _bookshelf.erase(it); break; }
     }
     BookshelfEntry entry;
-    entry.title = _bookTitle;
-    entry.author = _bookAuthor;
-    entry.url = _bookUrl;
-    entry.coverUrl = _bookCoverUrl;
-    entry.chapterIndex = _currentIndex;
+    entry.title         = _bookTitle;
+    entry.author        = _bookAuthor;
+    entry.url           = _bookUrl;
+    entry.coverUrl      = _bookCoverUrl;
+    entry.chapterIndex  = max(0, _currentIndex);
     entry.totalChapters = (int)_chapters.size();
-    entry.bytePos = bytePos;
+    entry.bytePos       = bytePos;
     _bookshelf.insert(_bookshelf.begin(), entry);
     if (_bookshelf.size() > MAX_BOOKSHELF_ITEMS) _bookshelf.resize(MAX_BOOKSHELF_ITEMS);
     saveBookshelfToFS();
 }
 
-// Добавить текущую книгу на полку (используется кнопкой «на полку» из веб-UI,
-// когда книга уже загружена, но прогресс ещё не сохранялся).
 void KnigaVUhSource::addCurrentToShelf() {
     if (_bookUrl.isEmpty()) return;
     for (const auto& e : _bookshelf) {
-        if (e.url == _bookUrl) return; // уже на полке
+        if (e.url == _bookUrl) return;
     }
     upsertCurrentBookToShelf(_savedBytePos);
 }
 
-// Удалить книгу с полки по URL.
 bool KnigaVUhSource::removeFromShelf(const String& url) {
     for (auto it = _bookshelf.begin(); it != _bookshelf.end(); ++it) {
         if (it->url == url) {
@@ -682,23 +573,19 @@ bool KnigaVUhSource::removeFromShelf(const String& url) {
     return false;
 }
 
-// «Книжная полка» хранится в TAB-формате:
-//   title<TAB>url<TAB>chapterIndex<TAB>totalChapters<TAB>bytePos<TAB>author<TAB>coverUrl
-// (последние два поля опциональны для совместимости со старым форматом из 5 полей).
 void KnigaVUhSource::loadBookshelfFromFS() {
     _bookshelf.clear();
-    if (!LittleFS.exists("/bookshelf.txt")) return;
+    if (!LittleFS.exists(BOOKSHELF_PATH)) return;
 
-    File f = LittleFS.open("/bookshelf.txt", "r");
+    File f = LittleFS.open(BOOKSHELF_PATH, "r");
     if (!f) return;
     while (f.available()) {
         String line = f.readStringUntil('\n');
         line.trim();
         if (line.length() == 0) continue;
         BookshelfEntry e;
-        int p0 = 0;
-        int p1 = line.indexOf('\t', p0); if (p1 < 0) continue;
-        e.title = line.substring(p0, p1);
+        int p1 = line.indexOf('\t'); if (p1 < 0) continue;
+        e.title = line.substring(0, p1);
         int p2 = line.indexOf('\t', p1 + 1); if (p2 < 0) continue;
         e.url = line.substring(p1 + 1, p2);
         int p3 = line.indexOf('\t', p2 + 1); if (p3 < 0) continue;
@@ -707,114 +594,116 @@ void KnigaVUhSource::loadBookshelfFromFS() {
         e.totalChapters = line.substring(p3 + 1, p4).toInt();
         int p5 = line.indexOf('\t', p4 + 1);
         if (p5 < 0) {
-            e.bytePos = (uint32_t)line.substring(p4 + 1).toInt();
+            e.bytePos = (uint32_t)strtoul(line.substring(p4 + 1).c_str(), nullptr, 10);
         } else {
-            e.bytePos = (uint32_t)line.substring(p4 + 1, p5).toInt();
+            e.bytePos = (uint32_t)strtoul(line.substring(p4 + 1, p5).c_str(), nullptr, 10);
             int p6 = line.indexOf('\t', p5 + 1);
             if (p6 < 0) {
                 e.author = line.substring(p5 + 1);
             } else {
-                e.author = line.substring(p5 + 1, p6);
+                e.author   = line.substring(p5 + 1, p6);
                 e.coverUrl = line.substring(p6 + 1);
             }
         }
-        if (!e.url.isEmpty()) _bookshelf.push_back(e);
+        if (!e.url.isEmpty()) _bookshelf.push_back(std::move(e));
     }
     f.close();
 }
 
 void KnigaVUhSource::saveBookshelfToFS() {
-    File f = LittleFS.open("/bookshelf.txt", "w");
+    File f = LittleFS.open(BOOKSHELF_PATH, "w");
     if (!f) return;
     for (const auto& e : _bookshelf) {
-        String line = e.title + "\t" + e.url + "\t" +
+        String line = sanitizeTsvField(e.title) + "\t" + sanitizeTsvField(e.url) + "\t" +
                       String(e.chapterIndex) + "\t" +
                       String(e.totalChapters) + "\t" +
-                      String((int)e.bytePos) + "\t" +
-                      e.author + "\t" + e.coverUrl + "\n";
+                      String((unsigned long)e.bytePos) + "\t" +
+                      sanitizeTsvField(e.author) + "\t" + sanitizeTsvField(e.coverUrl) + "\n";
         f.print(line);
     }
     f.close();
 }
 
-// Дисковый кэш списка глав текущей книги (/bookcache.txt).
-// Формат: строка 1 = title<TAB>url; далее по строке на главу: title<TAB>url<TAB>duration
+// Формат /bookcache.txt:
+//   строка 1: title<TAB>url[<TAB>author<TAB>coverUrl]
+//   далее:    chapterTitle<TAB>chapterUrl<TAB>duration
 bool KnigaVUhSource::loadChaptersCache(const String& bookUrl) {
-    if (!LittleFS.exists("/bookcache.txt")) return false;
-    File f = LittleFS.open("/bookcache.txt", "r");
+    if (!LittleFS.exists(BOOKCACHE_PATH)) return false;
+    File f = LittleFS.open(BOOKCACHE_PATH, "r");
     if (!f) return false;
 
     String header = f.readStringUntil('\n');
     header.trim();
-    int htab = header.indexOf('\t');
-    if (htab < 0) { f.close(); return false; }
-    String cachedTitle = header.substring(0, htab);
-    String cachedUrl = header.substring(htab + 1);
+    int p1 = header.indexOf('\t');
+    if (p1 < 0) { f.close(); return false; }
+    String cachedTitle = header.substring(0, p1);
+    int p2 = header.indexOf('\t', p1 + 1);
+    String cachedUrl = (p2 < 0) ? header.substring(p1 + 1) : header.substring(p1 + 1, p2);
     if (cachedUrl != bookUrl) { f.close(); return false; }
 
-    _bookUrl = cachedUrl;
-    _bookTitle = cachedTitle;
-    _chapters.clear();
+    String cachedAuthor, cachedCover;
+    if (p2 >= 0) {
+        int p3 = header.indexOf('\t', p2 + 1);
+        if (p3 < 0) {
+            cachedAuthor = header.substring(p2 + 1);
+        } else {
+            cachedAuthor = header.substring(p2 + 1, p3);
+            cachedCover  = header.substring(p3 + 1);
+        }
+    }
+
+    std::vector<BookChapter> loaded;
     while (f.available()) {
         String line = f.readStringUntil('\n');
         line.trim();
         if (line.length() == 0) continue;
-        int p1 = line.indexOf('\t'); if (p1 < 0) continue;
-        String t = line.substring(0, p1);
-        int p2 = line.indexOf('\t', p1 + 1); if (p2 < 0) continue;
-        String u = line.substring(p1 + 1, p2);
-        uint32_t d = (uint32_t)line.substring(p2 + 1).toInt();
+        int t1 = line.indexOf('\t'); if (t1 < 0) continue;
+        String t = line.substring(0, t1);
+        int t2 = line.indexOf('\t', t1 + 1); if (t2 < 0) continue;
+        String u = line.substring(t1 + 1, t2);
+        uint32_t d = (uint32_t)line.substring(t2 + 1).toInt();
         BookChapter ch;
-        ch.title = t;
-        ch.url = u;
-        ch.duration = d;
-        _chapters.push_back(ch);
+        ch.title = t; ch.url = u; ch.duration = d;
+        loaded.push_back(std::move(ch));
     }
     f.close();
-    return !_chapters.empty();
+    if (loaded.empty()) return false;
+
+    _bookUrl         = cachedUrl;
+    _bookTitle       = cachedTitle;
+    _bookAuthor      = cachedAuthor;
+    _bookReader      = "";
+    _bookCoverUrl    = cachedCover;
+    _bookDescription = "";
+    _chapters        = std::move(loaded);
+    return true;
 }
 
 void KnigaVUhSource::saveChaptersCache() {
     if (_bookUrl.isEmpty() || _chapters.empty()) return;
-    File f = LittleFS.open("/bookcache.txt", "w");
+    File f = LittleFS.open(BOOKCACHE_PATH, "w");
     if (!f) return;
-    f.print(_bookTitle + "\t" + _bookUrl + "\n");
+    f.print(sanitizeTsvField(_bookTitle) + "\t" + sanitizeTsvField(_bookUrl) + "\t" +
+            sanitizeTsvField(_bookAuthor) + "\t" + sanitizeTsvField(_bookCoverUrl) + "\n");
     for (const auto& ch : _chapters) {
-        f.print(ch.title + "\t" + ch.url + "\t" + String(ch.duration) + "\n");
+        f.print(sanitizeTsvField(ch.title) + "\t" + sanitizeTsvField(ch.url) + "\t" + String(ch.duration) + "\n");
     }
     f.close();
 }
 
-String KnigaVUhSource::urlEncode(const String& str) {
-    String encoded;
-    char hexBuf[4];
-    for (size_t i = 0; i < str.length(); i++) {
-        uint8_t c = (uint8_t)str[i];
-        if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
-            encoded += (char)c;
-        } else if (c == ' ') {
-            encoded += '+';
-        } else {
-            snprintf(hexBuf, sizeof(hexBuf), "%%%02X", c);
-            encoded += hexBuf;
-        }
-    }
-    return encoded;
+String KnigaVUhSource::decodeHtmlEntities(const String& src) {
+    String s = src;
+    s.replace("&amp;", "&");
+    s.replace("&quot;", "\"");
+    s.replace("&#039;", "'");
+    s.replace("&apos;", "'");
+    s.replace("&lt;", "<");
+    s.replace("&gt;", ">");
+    s.replace("&nbsp;", " ");
+    s.replace("&laquo;", "«");
+    s.replace("&raquo;", "»");
+    s.replace("&mdash;", "—");
+    s.replace("&ndash;", "–");
+    s.replace("&hellip;", "…");
+    return s;
 }
-
-String KnigaVUhSource::decodeHtmlEntities(String str) {
-    str.replace("&quot;", "\"");
-    str.replace("&amp;", "&");
-    str.replace("&lt;", "<");
-    str.replace("&gt;", ">");
-    str.replace("&#039;", "'");
-    str.replace("&laquo;", "«");
-    str.replace("&raquo;", "»");
-    str.replace("&mdash;", "—");
-    str.replace("&ndash;", "–");
-    str.replace("&nbsp;", " ");
-    return str;
-}
-
-
-
