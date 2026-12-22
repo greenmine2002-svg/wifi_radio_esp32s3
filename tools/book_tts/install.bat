@@ -46,13 +46,13 @@ if errorlevel 1 goto :pip_err
 
 :torch_ok
 echo Устанавливаю numpy, imageio-ffmpeg, ruaccent и edge-tts...
-"%PY_EXE%" -m pip install --no-warn-script-location numpy imageio-ffmpeg ruaccent edge-tts
+"%PY_EXE%" -m pip install --no-warn-script-location numpy scipy imageio-ffmpeg ruaccent edge-tts
 if errorlevel 1 goto :pip_err
 
-echo [4/5] Проверяю офлайн-модель Silero v4_ru.pt (~100 МБ)...
+echo [4/5] Проверяю офлайн-модель Silero v5_ru.pt (~145 МБ)...
 if not exist "models" mkdir models
-if exist "models\v4_ru.pt" goto :silero_ok
-"%PY_EXE%" -c "import urllib.request; urllib.request.urlretrieve('https://models.silero.ai/models/tts/ru/v4_ru.pt', 'models/v4_ru.pt'); print('Модель v4_ru.pt скачана!')"
+if exist "models\v5_ru.pt" goto :silero_ok
+"%PY_EXE%" -c "import urllib.request; urllib.request.urlretrieve('https://models.silero.ai/models/tts/ru/v5_ru.pt', 'models/v5_ru.pt'); print('Модель v5_ru.pt скачана!')"
 if errorlevel 1 goto :model_err
 
 :silero_ok

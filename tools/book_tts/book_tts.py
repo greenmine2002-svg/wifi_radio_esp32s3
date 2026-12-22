@@ -4,7 +4,7 @@
 GUI-конвертер текстовых книг (.fb2, .fb2.zip, .txt, .epub) в MP3
 для Wi-Fi Радио ESP32-S3 («Аудиокниги SD/USB»).
 Движки:
-  - Silero TTS v4 + RUAccent (100% офлайн, умная расстановка ударений и «ё»)
+  - Silero TTS v5 + RUAccent (100% офлайн, умная расстановка ударений и «ё»)
   - Microsoft Edge TTS (онлайн, нейронные голоса Дмитрий / Светлана)
 """
 
@@ -33,8 +33,8 @@ import numpy as np
 
 BASE_DIR = Path(__file__).resolve().parent
 MODELS_DIR = BASE_DIR / "models"
-MODEL_FILE = MODELS_DIR / "v4_ru.pt"
-MODEL_URL = "https://models.silero.ai/models/tts/ru/v4_ru.pt"
+MODEL_FILE = MODELS_DIR / "v5_ru.pt"
+MODEL_URL = "https://models.silero.ai/models/tts/ru/v5_ru.pt"
 RUACCENT_DIR = MODELS_DIR / "ruaccent"
 DEFAULT_OUT_DIR = BASE_DIR / "output"
 
@@ -161,8 +161,8 @@ def ensure_model_loaded(prefer_device: str = "auto"):
             return tts_model, tts_device
 
         MODELS_DIR.mkdir(parents=True, exist_ok=True)
-        if not MODEL_FILE.exists() or MODEL_FILE.stat().st_size < 10_000_000:
-            print(f"[TTS] Скачиваю модель Silero v4 ({MODEL_URL})...")
+        if not MODEL_FILE.exists() or MODEL_FILE.stat().st_size < 100_000_000:
+            print(f"[TTS] Скачиваю модель Silero v5 ({MODEL_URL})...")
             urllib.request.urlretrieve(MODEL_URL, str(MODEL_FILE))
 
         torch.set_num_threads(max(1, min(6, os.cpu_count() or 4)))
@@ -171,7 +171,7 @@ def ensure_model_loaded(prefer_device: str = "auto"):
         model.to(torch.device(target_dev))
         tts_model = model
         tts_device = target_dev
-        print(f"[TTS] Модель Silero v4 загружена на {target_dev.upper()}")
+        print(f"[TTS] Модель Silero v5 загружена на {target_dev.upper()}")
         return tts_model, tts_device
 
 
@@ -653,6 +653,8 @@ def synth_chunk_pcm16(
             sample_rate=sample_rate,
             put_accent=True,
             put_yo=True,
+            put_stress_homo=True,
+            put_yo_homo=True,
         )
     except Exception:
         # Фолбэк без SSML, если попался нестандартный символ
@@ -666,6 +668,8 @@ def synth_chunk_pcm16(
             sample_rate=sample_rate,
             put_accent=True,
             put_yo=True,
+            put_stress_homo=True,
+            put_yo_homo=True,
         )
     arr = audio.detach().cpu().numpy()
     arr = np.clip(arr, -1.0, 1.0)
@@ -785,7 +789,7 @@ def run_conversion_job(
         dev = "edge"
         if engine == "silero":
             with state_lock:
-                job_state["status"] = "Загрузка модели Silero v4..."
+                job_state["status"] = "Загрузка модели Silero v5..."
             model, dev = ensure_model_loaded(device_pref)
             if use_ruaccent:
                 with state_lock:
@@ -1018,7 +1022,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <div class="field">
           <label><span>Движок озвучки</span></label>
           <select id="engineSel" onchange="onEngineChange()">
-            <option value="silero" selected>Silero TTS v4 + RUAccent (100% офлайн)</option>
+            <option value="silero" selected>Silero TTS v5 + RUAccent (100% офлайн)</option>
             <option value="edge">Microsoft Edge TTS (онлайн, живой диктор)</option>
           </select>
         </div>
@@ -1108,7 +1112,7 @@ function onEngineChange() {
   document.getElementById('sileroOpts').style.display = (eng === 'silero') ? 'flex' : 'none';
   document.getElementById('devBox').style.display = (eng === 'silero') ? 'block' : 'none';
   document.getElementById('edgeOpts').style.display = (eng === 'edge') ? 'block' : 'none';
-  document.getElementById('voiceLbl').textContent = (eng === 'edge') ? 'Голос диктора (Edge TTS, онлайн)' : 'Голос диктора (Silero v4, офлайн)';
+  document.getElementById('voiceLbl').textContent = (eng === 'edge') ? 'Голос диктора (Edge TTS, онлайн)' : 'Голос диктора (Silero v5, офлайн)';
 }
 
 async function init() {
@@ -1476,7 +1480,7 @@ def main():
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     url = f"http://{HOST}:{PORT}"
     print("=" * 60)
-    print(f" Офлайн-конвертер книг в MP3 (Silero TTS v4)")
+    print(f" Конвертер книг в MP3 (Silero TTS v5 + RUAccent / Edge)")
     print(f" Откройте в браузере: {url}")
     print(" Для выхода закройте это окно или нажмите Ctrl+C")
     print("=" * 60)

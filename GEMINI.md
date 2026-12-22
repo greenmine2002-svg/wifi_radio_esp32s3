@@ -47,5 +47,5 @@
 
 ## 5. ПК-утилита: конвертер книг в MP3 (`tools/book_tts/`)
 - Локальный GUI-конвертер `.fb2` / `.fb2.zip` / `.txt` / `.epub` → MP3 (+ `cover.jpg`) в `tools/book_tts/output/<Книга>/` для источника «Аудиокниги (SD/USB)»: `book_tts.py`, `install.bat`, `run.bat`, `README.txt` (все `.bat` строго в `CRLF`).
-- **Движки**: `Silero TTS v4` (`models/v4_ru.pt`) + `RUAccent (turbo3.1)` (`models/ruaccent/`) — 100% офлайн с контекстными ударениями и «ё»; также добавлен переключатель на `Microsoft Edge TTS` (онлайн, с полем прокси и докачкой глав, но Microsoft периодически режет соединение `1006`).
-- **Окружение**: `.venv` (Python 3.12.10, `torch 2.5.1+cu121`, `numpy`, `imageio-ffmpeg`, `ruaccent`, `edge-tts`; игнорируется в `.gitignore` вместе с `models/` и `output/`). На ПК установлена **GTX 1050 Ti** — пользователь обновляет драйвер NVIDIA для активации CUDA.
+- **Движки**: `Silero TTS v5` (`models/v5_ru.pt`, `put_stress_homo=True`, `put_yo_homo=True`) + `RUAccent (turbo3.1)` (`models/ruaccent/`) — 100% офлайн с контекстными ударениями и «ё»; также добавлен переключатель на `Microsoft Edge TTS` (онлайн, с полем прокси и докачкой глав, но Microsoft периодически режет соединение `1006`).
+- **Окружение**: `.venv` (Python 3.12.10, `torch 2.5.1+cu121`, `numpy`, `scipy`, `imageio-ffmpeg`, `ruaccent`, `edge-tts`; игнорируется в `.gitignore` вместе с `python/`, `models/` и `output/`). `install.bat` поддерживает портативную установку без системного Python (embeddable Python 3.12 + автоопределение NVIDIA GPU/CPU). На ПК активна **GTX 1050 Ti (CUDA)**.
