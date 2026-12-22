@@ -591,6 +591,7 @@ def synth_edge_mp3_bytes(
             voice=voice,
             rate=rate_str,
             proxy=proxy_val,
+            max_retries=1,
         )
         parts = []
         async for msg in comm.stream():
@@ -598,7 +599,7 @@ def synth_edge_mp3_bytes(
                 parts.append(msg["data"])
         return b"".join(parts)
 
-    delays = (2, 4, 7, 12, 20)
+    delays = (2, 5)
     last_err = None
     for attempt in range(len(delays) + 1):
         if check_cancel:
@@ -614,6 +615,9 @@ def synth_edge_mp3_bytes(
             last_err = e
             if attempt < len(delays):
                 wait_s = delays[attempt]
+                if check_cancel:
+                    with state_lock:
+                        job_state["status"] = f"[EDGE] Повтор {attempt + 2}/{len(delays) + 1} через {wait_s} с (Microsoft сбросил соединение)…"
                 for _ in range(wait_s * 2):
                     if check_cancel:
                         with state_lock:
@@ -820,10 +824,10 @@ def run_conversion_job(
 
             # Добавляем озвучку названия главы в начало
             ch_text = f"{ch['title']}.\n{ch['text']}"
-            chunk_lim = 3500 if engine == "edge" else 700
+            chunk_lim = 2000 if engine == "edge" else 700
             chunks = split_into_tts_chunks(ch_text, max_chars=chunk_lim)
             if engine == "edge":
-                chunks = pack_chunks_for_edge(chunks, max_chars=3500)
+                chunks = pack_chunks_for_edge(chunks, max_chars=2000)
             if not chunks:
                 continue
 
@@ -1339,7 +1343,10 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(cov)
         elif parsed.path == "/api/status":
             with state_lock:
-                self._send_json(dict(job_state))
+                st = dict(job_state)
+                if st.get("running") and st.get("started_at"):
+                    st["elapsed_sec"] = int(time.time() - st["started_at"])
+                self._send_json(st)
         else:
             self.send_response(404)
             self.end_headers()
@@ -1427,7 +1434,7 @@ class Handler(BaseHTTPRequestHandler):
                     "running": True, "cancel": False, "done": False, "error": "",
                     "status": "Запуск…", "chapter_idx": 0, "chapter_total": 0,
                     "chapter_name": "", "chunk_idx": 0, "chunk_total": 0,
-                    "percent": 0, "elapsed_sec": 0,
+                    "percent": 0, "elapsed_sec": 0, "started_at": time.time(),
                 })
             t = threading.Thread(
                 target=run_conversion_job,
