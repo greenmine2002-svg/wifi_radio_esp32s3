@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Офлайн GUI-конвертер текстовых книг (.fb2, .fb2.zip, .txt, .epub) в MP3
-на базе Silero TTS v4 (v4_ru.pt) для Wi-Fi Радио ESP32-S3 («Аудиокниги SD/USB»).
+GUI-конвертер текстовых книг (.fb2, .fb2.zip, .txt, .epub) в MP3
+для Wi-Fi Радио ESP32-S3 («Аудиокниги SD/USB»).
+Движки:
+  - Silero TTS v4 + RUAccent (100% офлайн, умная расстановка ударений и «ё»)
+  - Microsoft Edge TTS (онлайн, нейронные голоса Дмитрий / Светлана)
 """
 
+import asyncio
 import base64
 import html
 import io
@@ -31,17 +35,23 @@ BASE_DIR = Path(__file__).resolve().parent
 MODELS_DIR = BASE_DIR / "models"
 MODEL_FILE = MODELS_DIR / "v4_ru.pt"
 MODEL_URL = "https://models.silero.ai/models/tts/ru/v4_ru.pt"
+RUACCENT_DIR = MODELS_DIR / "ruaccent"
 DEFAULT_OUT_DIR = BASE_DIR / "output"
 
 HOST = "127.0.0.1"
 PORT = 8765
 
-VOICES = [
+SILERO_VOICES = [
     {"id": "kseniya", "name": "Ксения (жен., мягкий дикторский)"},
     {"id": "xenia",   "name": "Ксения 2 (жен., выразительный)"},
     {"id": "baya",    "name": "Бая (жен., спокойный)"},
     {"id": "eugene",  "name": "Евгений (муж., спокойный дикторский)"},
     {"id": "aidar",   "name": "Айдар (муж., чёткий)"},
+]
+
+EDGE_VOICES = [
+    {"id": "ru-RU-DmitryNeural",   "name": "Дмитрий (муж., Edge Neural)"},
+    {"id": "ru-RU-SvetlanaNeural", "name": "Светлана (жен., Edge Neural)"},
 ]
 
 # ---------------------------------------------------------------------------
@@ -76,7 +86,46 @@ job_state = {
 tts_lock = threading.Lock()
 tts_model = None
 tts_device = None
+accent_lock = threading.Lock()
+accent_model = None
 ffmpeg_exe_cache = None
+
+
+def check_pkg_installed(mod_name: str) -> bool:
+    try:
+        __import__(mod_name)
+        return True
+    except Exception:
+        return False
+
+
+def ensure_ruaccent_loaded():
+    global accent_model
+    with accent_lock:
+        if accent_model is not None:
+            return accent_model
+        from ruaccent import RUAccent
+        RUACCENT_DIR.mkdir(parents=True, exist_ok=True)
+        print("[RUAccent] Загрузка модели ударений turbo3.1...")
+        acc = RUAccent()
+        acc.load(
+            omograph_model_size="turbo3.1",
+            use_dictionary=True,
+            workdir=str(RUACCENT_DIR),
+        )
+        accent_model = acc
+        print("[RUAccent] Готов к работе (офлайн)")
+        return accent_model
+
+
+def apply_ruaccent(text: str) -> str:
+    try:
+        acc = ensure_ruaccent_loaded()
+        out = acc.process_all(text)
+        return out if out else text
+    except Exception as e:
+        print(f"[RUAccent] Ошибка расстановки ударений: {e}")
+        return text
 
 
 def get_ffmpeg_exe() -> str:
@@ -499,8 +548,60 @@ def speed_to_ssml_rate(speed: float) -> str:
     return f"{pct}%"
 
 
-def synth_chunk_pcm16(model, text: str, speaker: str, speed: float, sample_rate: int = 48000) -> bytes:
-    escaped = html.escape(text, quote=False)
+def speed_to_edge_rate(speed: float) -> str:
+    delta = int(round((max(0.6, min(1.6, speed)) - 1.0) * 100))
+    return f"{delta:+d}%"
+
+
+def synth_edge_mp3_bytes(text: str, voice: str, speed: float, proxy: str = "") -> bytes:
+    import edge_tts
+
+    rate_str = speed_to_edge_rate(speed)
+    proxy_val = proxy.strip() or None
+
+    async def _run():
+        comm = edge_tts.Communicate(
+            text=text,
+            voice=voice,
+            rate=rate_str,
+            proxy=proxy_val,
+        )
+        parts = []
+        async for msg in comm.stream():
+            if msg["type"] == "audio":
+                parts.append(msg["data"])
+        return b"".join(parts)
+
+    last_err = None
+    for attempt in range(3):
+        try:
+            data = asyncio.run(_run())
+            if data:
+                return data
+            last_err = RuntimeError("Edge TTS вернул пустой аудиопоток")
+        except Exception as e:
+            last_err = e
+            time.sleep(0.8 * (attempt + 1))
+
+    err_s = str(last_err)
+    if "ConnectionClosedBeforeAudio" in err_s or "1006" in err_s or "403" in err_s:
+        raise RuntimeError(
+            "Edge TTS отклонил соединение (Microsoft ограничил IP или нужен прокси/VPN). "
+            "Укажите прокси или переключитесь на офлайн-движок Silero v4."
+        )
+    raise RuntimeError(f"Ошибка Edge TTS: {err_s}")
+
+
+def synth_chunk_pcm16(
+    model,
+    text: str,
+    speaker: str,
+    speed: float,
+    sample_rate: int = 48000,
+    use_ruaccent: bool = True,
+) -> bytes:
+    src_text = apply_ruaccent(text) if use_ruaccent else text
+    escaped = html.escape(src_text, quote=False)
     rate_str = speed_to_ssml_rate(speed)
     ssml = f'<speak><prosody rate="{rate_str}">{escaped}</prosody></speak>'
     try:
@@ -513,7 +614,7 @@ def synth_chunk_pcm16(model, text: str, speaker: str, speed: float, sample_rate:
         )
     except Exception:
         # Фолбэк без SSML, если попался нестандартный символ
-        plain = re.sub(r"[^а-яА-ЯёЁ\s.,!?;:\-]", " ", text)
+        plain = re.sub(r"[^а-яА-ЯёЁ+\s.,!?;:\-]", " ", src_text)
         plain = re.sub(r"\s+", " ", plain).strip()
         if not plain or not re.search(r"[а-яА-ЯёЁ]", plain):
             return b""
@@ -528,6 +629,42 @@ def synth_chunk_pcm16(model, text: str, speaker: str, speed: float, sample_rate:
     arr = np.clip(arr, -1.0, 1.0)
     pcm16 = (arr * 32767.0).astype(np.int16)
     return pcm16.tobytes()
+
+
+def encode_mp3_stream_to_file(
+    mp3_bytes: bytes,
+    out_path: Path,
+    bitrate_kbps: int,
+    title: str,
+    album: str,
+    artist: str,
+    track_num: int,
+):
+    ffmpeg = get_ffmpeg_exe()
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-f", "mp3",
+        "-i", "pipe:0",
+        "-codec:a", "libmp3lame",
+        "-b:a", f"{bitrate_kbps}k",
+        "-metadata", f"title={title}",
+        "-metadata", f"album={album}",
+        "-metadata", f"artist={artist}",
+        "-metadata", f"track={track_num}",
+        str(out_path),
+    ]
+    creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    proc = subprocess.run(
+        cmd,
+        input=mp3_bytes,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        creationflags=creationflags,
+    )
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", errors="ignore")[-300:]
+        raise RuntimeError(f"Ошибка ffmpeg: {err}")
 
 
 def pcm16_to_wav_bytes(pcm_bytes: bytes, sample_rate: int = 48000) -> bytes:
@@ -579,7 +716,17 @@ def encode_pcm16_to_mp3(
         raise RuntimeError(f"Ошибка ffmpeg: {err}")
 
 
-def run_conversion_job(indices, speaker, speed, bitrate, device_pref, out_root):
+def run_conversion_job(
+    indices,
+    engine,
+    speaker,
+    speed,
+    bitrate,
+    device_pref,
+    use_ruaccent,
+    proxy,
+    out_root,
+):
     t_start = time.time()
     try:
         with state_lock:
@@ -592,10 +739,19 @@ def run_conversion_job(indices, speaker, speed, bitrate, device_pref, out_root):
         if not selected:
             raise RuntimeError("Не выбрано ни одной главы")
 
-        with state_lock:
-            job_state["status"] = "Загрузка модели Silero v4..."
-
-        model, dev = ensure_model_loaded(device_pref)
+        model = None
+        dev = "edge"
+        if engine == "silero":
+            with state_lock:
+                job_state["status"] = "Загрузка модели Silero v4..."
+            model, dev = ensure_model_loaded(device_pref)
+            if use_ruaccent:
+                with state_lock:
+                    job_state["status"] = "Загрузка модели ударений RUAccent..."
+                ensure_ruaccent_loaded()
+        else:
+            with state_lock:
+                job_state["status"] = "Подготовка Edge TTS (онлайн)..."
 
         out_base = Path(out_root) if out_root else DEFAULT_OUT_DIR
         book_dir = out_base / sanitize_filename(book_title)
@@ -609,6 +765,7 @@ def run_conversion_job(indices, speaker, speed, bitrate, device_pref, out_root):
                 pass
 
         pause_pcm = bytes(int(48000 * 0.45) * 2)  # 0.45 сек тишины между абзацами
+        tag_label = "EDGE" if engine == "edge" else (f"{dev.upper()}+RUAccent" if use_ruaccent else dev.upper())
 
         total_ch = len(selected)
         for pos, (orig_idx, ch) in enumerate(selected, start=1):
@@ -620,46 +777,76 @@ def run_conversion_job(indices, speaker, speed, bitrate, device_pref, out_root):
                 job_state["chapter_idx"] = pos
                 job_state["chapter_total"] = total_ch
                 job_state["chapter_name"] = ch["title"]
-                job_state["status"] = f"[{dev.upper()}] Озвучка главы {pos}/{total_ch}: {ch['title']}"
+                job_state["status"] = f"[{tag_label}] Озвучка главы {pos}/{total_ch}: {ch['title']}"
                 job_state["out_dir"] = str(book_dir)
 
             # Добавляем озвучку названия главы в начало
             ch_text = f"{ch['title']}.\n{ch['text']}"
-            chunks = split_into_tts_chunks(ch_text)
+            chunk_lim = 2400 if engine == "edge" else 700
+            chunks = split_into_tts_chunks(ch_text, max_chars=chunk_lim)
             if not chunks:
                 continue
 
-            pcm_parts = []
-            for ci, chunk in enumerate(chunks, start=1):
-                with state_lock:
-                    if job_state["cancel"]:
-                        job_state["status"] = "Остановлено пользователем"
-                        job_state["running"] = False
-                        return
-                    job_state["chunk_idx"] = ci
-                    job_state["chunk_total"] = len(chunks)
-                    ch_frac = ((pos - 1) + (ci / max(1, len(chunks)))) / total_ch
-                    job_state["percent"] = min(99, int(ch_frac * 100))
-                    job_state["elapsed_sec"] = int(time.time() - t_start)
+            num_prefix = f"{pos:02d}" if total_ch < 100 else f"{pos:03d}"
+            mp3_name = f"{num_prefix} - {sanitize_filename(ch['title'], 55)}.mp3"
 
-                pcm = synth_chunk_pcm16(model, chunk, speaker, speed, 48000)
-                if pcm:
-                    pcm_parts.append(pcm)
-                    pcm_parts.append(pause_pcm)
+            if engine == "edge":
+                mp3_parts = []
+                for ci, chunk in enumerate(chunks, start=1):
+                    with state_lock:
+                        if job_state["cancel"]:
+                            job_state["status"] = "Остановлено пользователем"
+                            job_state["running"] = False
+                            return
+                        job_state["chunk_idx"] = ci
+                        job_state["chunk_total"] = len(chunks)
+                        ch_frac = ((pos - 1) + (ci / max(1, len(chunks)))) / total_ch
+                        job_state["percent"] = min(99, int(ch_frac * 100))
+                        job_state["elapsed_sec"] = int(time.time() - t_start)
 
-            if pcm_parts:
-                num_prefix = f"{pos:02d}" if total_ch < 100 else f"{pos:03d}"
-                mp3_name = f"{num_prefix} - {sanitize_filename(ch['title'], 55)}.mp3"
-                encode_pcm16_to_mp3(
-                    b"".join(pcm_parts),
-                    book_dir / mp3_name,
-                    bitrate_kbps=bitrate,
-                    title=ch["title"],
-                    album=book_title,
-                    artist=book_author or book_title,
-                    track_num=pos,
-                    sample_rate=48000,
-                )
+                    part = synth_edge_mp3_bytes(chunk, speaker, speed, proxy)
+                    if part:
+                        mp3_parts.append(part)
+                if mp3_parts:
+                    encode_mp3_stream_to_file(
+                        b"".join(mp3_parts),
+                        book_dir / mp3_name,
+                        bitrate_kbps=bitrate,
+                        title=ch["title"],
+                        album=book_title,
+                        artist=book_author or book_title,
+                        track_num=pos,
+                    )
+            else:
+                pcm_parts = []
+                for ci, chunk in enumerate(chunks, start=1):
+                    with state_lock:
+                        if job_state["cancel"]:
+                            job_state["status"] = "Остановлено пользователем"
+                            job_state["running"] = False
+                            return
+                        job_state["chunk_idx"] = ci
+                        job_state["chunk_total"] = len(chunks)
+                        ch_frac = ((pos - 1) + (ci / max(1, len(chunks)))) / total_ch
+                        job_state["percent"] = min(99, int(ch_frac * 100))
+                        job_state["elapsed_sec"] = int(time.time() - t_start)
+
+                    pcm = synth_chunk_pcm16(model, chunk, speaker, speed, 48000, use_ruaccent=use_ruaccent)
+                    if pcm:
+                        pcm_parts.append(pcm)
+                        pcm_parts.append(pause_pcm)
+
+                if pcm_parts:
+                    encode_pcm16_to_mp3(
+                        b"".join(pcm_parts),
+                        book_dir / mp3_name,
+                        bitrate_kbps=bitrate,
+                        title=ch["title"],
+                        album=book_title,
+                        artist=book_author or book_title,
+                        track_num=pos,
+                        sample_rate=48000,
+                    )
 
         with state_lock:
             job_state["percent"] = 100
@@ -682,7 +869,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Офлайн-конвертер книг в MP3 (Silero TTS v4)</title>
+<title>Конвертер книг в MP3 (Silero + RUAccent / Edge TTS)</title>
 <style>
   :root {
     --bg: #111318; --card: #1a1d24; --card2: #222630; --bd: #2e3442;
@@ -732,7 +919,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <body>
 <div class="wrap">
   <header>
-    <h1>📖 Офлайн-конвертер книг в MP3 (Silero TTS v4)</h1>
+    <h1>📖 Конвертер книг в MP3 (Silero + RUAccent / Edge)</h1>
     <span class="pill" id="hwBadge">Проверка устройства…</span>
   </header>
 
@@ -773,11 +960,29 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <!-- ПРАВАЯ КОЛОНКА: ГОЛОС, ПРОБА, КОНВЕРТАЦИЯ -->
     <div>
       <div class="card">
-        <h2><span>2. Голос и параметры</span></h2>
+        <h2><span>2. Движок, голос и параметры</span></h2>
 
         <div class="field">
-          <label><span>Голос диктора (Silero v4)</span></label>
+          <label><span>Движок озвучки</span></label>
+          <select id="engineSel" onchange="onEngineChange()">
+            <option value="silero" selected>Silero TTS v4 + RUAccent (100% офлайн)</option>
+            <option value="edge">Microsoft Edge TTS (онлайн, живой диктор)</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label><span id="voiceLbl">Голос диктора</span></label>
           <select id="voiceSel"></select>
+        </div>
+
+        <div id="sileroOpts" class="field" style="display:flex; align-items:center; gap:8px; margin-top:-4px;">
+          <input type="checkbox" id="ruaccentChk" checked style="width:auto; accent-color:var(--gold);">
+          <label for="ruaccentChk" style="margin:0; cursor:pointer; color:var(--fg); font-size:0.84rem;">Умные ударения RUAccent (офлайн, омографы и «ё»)</label>
+        </div>
+
+        <div id="edgeOpts" class="field" style="display:none;">
+          <label><span>Прокси для Edge TTS (необязательно, если нужен обход блокировки)</span></label>
+          <input type="text" id="proxyIn" placeholder="Например: http://127.0.0.1:10808 (или оставьте пустым)">
         </div>
 
         <div class="field">
@@ -795,7 +1000,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
               <option value="128">128 kbps (макс. качество)</option>
             </select>
           </div>
-          <div style="flex:1; min-width:120px;">
+          <div id="devBox" style="flex:1; min-width:120px;">
             <label style="display:block; font-size:0.83rem; color:var(--muted); margin-bottom:4px;">Устройство расчёта</label>
             <select id="devSel">
               <option value="auto" selected>Авто (GPU / CPU)</option>
@@ -807,7 +1012,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
         <div class="field">
           <label><span>Текст для прослушивания образца</span></label>
-          <textarea id="sampleText" rows="2">Здравствуйте! Это проверка голоса офлайн-озвучки книг для Wi-Fi радио. Вы можете менять диктора и скорость чтения.</textarea>
+          <textarea id="sampleText" rows="2">На старый замок повесили новый дверной замок. Это стоит дорого, он стоит у двери и проверяет голос для Wi-Fi радио.</textarea>
         </div>
 
         <div class="row">
@@ -840,14 +1045,30 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <script>
 let bookChapters = [];
 let pollTimer = null;
+let voicesByEngine = { silero: [], edge: [] };
+
+function onEngineChange() {
+  const eng = document.getElementById('engineSel').value;
+  const list = voicesByEngine[eng] || [];
+  const sel = document.getElementById('voiceSel');
+  sel.innerHTML = list.map(v => `<option value="${v.id}">${v.name}</option>`).join('');
+  document.getElementById('sileroOpts').style.display = (eng === 'silero') ? 'flex' : 'none';
+  document.getElementById('devBox').style.display = (eng === 'silero') ? 'block' : 'none';
+  document.getElementById('edgeOpts').style.display = (eng === 'edge') ? 'block' : 'none';
+  document.getElementById('voiceLbl').textContent = (eng === 'edge') ? 'Голос диктора (Edge TTS, онлайн)' : 'Голос диктора (Silero v4, офлайн)';
+}
 
 async function init() {
   const r = await fetch('/api/info');
   const d = await r.json();
   document.getElementById('hwBadge').textContent = d.cuda ? ('GPU: ' + d.gpuName + ' (CUDA)') : ('CPU (' + d.cpus + ' потоков)');
   document.getElementById('outDirIn').value = d.defaultOutDir;
-  const sel = document.getElementById('voiceSel');
-  sel.innerHTML = d.voices.map(v => `<option value="${v.id}">${v.name}</option>`).join('');
+  voicesByEngine.silero = d.sileroVoices || [];
+  voicesByEngine.edge = d.edgeVoices || [];
+  const accChk = document.getElementById('ruaccentChk');
+  accChk.checked = !!d.ruaccentReady;
+  accChk.disabled = !d.ruaccentInstalled;
+  onEngineChange();
 }
 
 const dropZone = document.getElementById('dropZone');
@@ -918,10 +1139,13 @@ async function playSample() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        engine: document.getElementById('engineSel').value,
         text: document.getElementById('sampleText').value,
         speaker: document.getElementById('voiceSel').value,
         speed: Number(document.getElementById('speedRange').value),
-        device: document.getElementById('devSel').value
+        device: document.getElementById('devSel').value,
+        useRuaccent: document.getElementById('ruaccentChk').checked,
+        proxy: document.getElementById('proxyIn').value.trim()
       })
     });
     if (!r.ok) {
@@ -961,10 +1185,13 @@ async function startConvert() {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       indices,
+      engine: document.getElementById('engineSel').value,
       speaker: document.getElementById('voiceSel').value,
       speed: Number(document.getElementById('speedRange').value),
       bitrate: Number(document.getElementById('bitrateSel').value),
       device: document.getElementById('devSel').value,
+      useRuaccent: document.getElementById('ruaccentChk').checked,
+      proxy: document.getElementById('proxyIn').value.trim(),
       outDir: document.getElementById('outDirIn').value.trim()
     })
   });
@@ -1035,11 +1262,16 @@ class Handler(BaseHTTPRequestHandler):
             import torch
             cuda_ok = torch.cuda.is_available()
             gpu_name = torch.cuda.get_device_name(0) if cuda_ok else ""
+            ruacc_ok = check_pkg_installed("ruaccent")
             self._send_json({
                 "cuda": cuda_ok,
                 "gpuName": gpu_name,
                 "cpus": os.cpu_count() or 4,
-                "voices": VOICES,
+                "sileroVoices": SILERO_VOICES,
+                "edgeVoices": EDGE_VOICES,
+                "ruaccentInstalled": ruacc_ok,
+                "ruaccentReady": ruacc_ok,
+                "edgeInstalled": check_pkg_installed("edge_tts"),
                 "defaultOutDir": str(DEFAULT_OUT_DIR),
                 "modelReady": MODEL_FILE.exists(),
             })
@@ -1102,21 +1334,32 @@ class Handler(BaseHTTPRequestHandler):
         elif parsed.path == "/api/sample":
             try:
                 req = json.loads(body.decode("utf-8"))
+                engine = req.get("engine", "silero")
                 txt = req.get("text", "").strip()
                 speaker = req.get("speaker", "kseniya")
                 speed = float(req.get("speed", 1.0))
                 dev_pref = req.get("device", "auto")
-                chunks = split_into_tts_chunks(txt, 500)
+                use_ruacc = bool(req.get("useRuaccent", True))
+                proxy = req.get("proxy", "")
+                chunks = split_into_tts_chunks(txt, 600 if engine == "edge" else 500)
                 if not chunks:
                     raise ValueError("Введите русский текст для образца")
-                model, _ = ensure_model_loaded(dev_pref)
-                pcm = synth_chunk_pcm16(model, chunks[0], speaker, speed, 48000)
-                wav_data = pcm16_to_wav_bytes(pcm, 48000)
-                self.send_response(200)
-                self.send_header("Content-Type", "audio/wav")
-                self.send_header("Content-Length", str(len(wav_data)))
-                self.end_headers()
-                self.wfile.write(wav_data)
+                if engine == "edge":
+                    mp3_data = synth_edge_mp3_bytes(chunks[0], speaker, speed, proxy)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "audio/mpeg")
+                    self.send_header("Content-Length", str(len(mp3_data)))
+                    self.end_headers()
+                    self.wfile.write(mp3_data)
+                else:
+                    model, _ = ensure_model_loaded(dev_pref)
+                    pcm = synth_chunk_pcm16(model, chunks[0], speaker, speed, 48000, use_ruaccent=use_ruacc)
+                    wav_data = pcm16_to_wav_bytes(pcm, 48000)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "audio/wav")
+                    self.send_header("Content-Length", str(len(wav_data)))
+                    self.end_headers()
+                    self.wfile.write(wav_data)
             except Exception as e:
                 msg = str(e).encode("utf-8")
                 self.send_response(500)
@@ -1141,10 +1384,13 @@ class Handler(BaseHTTPRequestHandler):
                 target=run_conversion_job,
                 args=(
                     req.get("indices", []),
+                    req.get("engine", "silero"),
                     req.get("speaker", "kseniya"),
                     float(req.get("speed", 1.0)),
                     int(req.get("bitrate", 96)),
                     req.get("device", "auto"),
+                    bool(req.get("useRuaccent", True)),
+                    req.get("proxy", ""),
                     req.get("outDir", ""),
                 ),
                 daemon=True,
