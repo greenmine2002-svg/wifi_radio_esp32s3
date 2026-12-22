@@ -543,6 +543,26 @@ def split_into_tts_chunks(text: str, max_chars: int = 700):
     return chunks
 
 
+def pack_chunks_for_edge(chunks, max_chars: int = 3500):
+    """Склеивает короткие абзацы в крупные блоки (~3500 знаков),
+    чтобы Edge TTS делал в 10-20 раз меньше запросов к серверу Microsoft."""
+    packed = []
+    cur = ""
+    for ch in chunks:
+        if not ch:
+            continue
+        if not cur:
+            cur = ch
+        elif len(cur) + len(ch) + 2 <= max_chars:
+            cur = cur + "\n\n" + ch
+        else:
+            packed.append(cur)
+            cur = ch
+    if cur:
+        packed.append(cur)
+    return packed
+
+
 def speed_to_ssml_rate(speed: float) -> str:
     pct = int(round(max(0.6, min(1.6, speed)) * 100))
     return f"{pct}%"
@@ -553,7 +573,13 @@ def speed_to_edge_rate(speed: float) -> str:
     return f"{delta:+d}%"
 
 
-def synth_edge_mp3_bytes(text: str, voice: str, speed: float, proxy: str = "") -> bytes:
+def synth_edge_mp3_bytes(
+    text: str,
+    voice: str,
+    speed: float,
+    proxy: str = "",
+    check_cancel: bool = False,
+) -> bytes:
     import edge_tts
 
     rate_str = speed_to_edge_rate(speed)
@@ -572,8 +598,13 @@ def synth_edge_mp3_bytes(text: str, voice: str, speed: float, proxy: str = "") -
                 parts.append(msg["data"])
         return b"".join(parts)
 
+    delays = (2, 4, 7, 12, 20)
     last_err = None
-    for attempt in range(3):
+    for attempt in range(len(delays) + 1):
+        if check_cancel:
+            with state_lock:
+                if job_state["cancel"]:
+                    return b""
         try:
             data = asyncio.run(_run())
             if data:
@@ -581,7 +612,14 @@ def synth_edge_mp3_bytes(text: str, voice: str, speed: float, proxy: str = "") -
             last_err = RuntimeError("Edge TTS вернул пустой аудиопоток")
         except Exception as e:
             last_err = e
-            time.sleep(0.8 * (attempt + 1))
+            if attempt < len(delays):
+                wait_s = delays[attempt]
+                for _ in range(wait_s * 2):
+                    if check_cancel:
+                        with state_lock:
+                            if job_state["cancel"]:
+                                return b""
+                    time.sleep(0.5)
 
     err_s = str(last_err)
     if "ConnectionClosedBeforeAudio" in err_s or "1006" in err_s or "403" in err_s:
@@ -782,13 +820,22 @@ def run_conversion_job(
 
             # Добавляем озвучку названия главы в начало
             ch_text = f"{ch['title']}.\n{ch['text']}"
-            chunk_lim = 2400 if engine == "edge" else 700
+            chunk_lim = 3500 if engine == "edge" else 700
             chunks = split_into_tts_chunks(ch_text, max_chars=chunk_lim)
+            if engine == "edge":
+                chunks = pack_chunks_for_edge(chunks, max_chars=3500)
             if not chunks:
                 continue
 
             num_prefix = f"{pos:02d}" if total_ch < 100 else f"{pos:03d}"
             mp3_name = f"{num_prefix} - {sanitize_filename(ch['title'], 55)}.mp3"
+            out_mp3 = book_dir / mp3_name
+
+            # Пропускаем уже готовые главы (удобно при докачке после обрыва сети)
+            if out_mp3.exists() and out_mp3.stat().st_size > 2048:
+                with state_lock:
+                    job_state["percent"] = min(99, int((pos / total_ch) * 100))
+                continue
 
             if engine == "edge":
                 mp3_parts = []
@@ -804,13 +851,15 @@ def run_conversion_job(
                         job_state["percent"] = min(99, int(ch_frac * 100))
                         job_state["elapsed_sec"] = int(time.time() - t_start)
 
-                    part = synth_edge_mp3_bytes(chunk, speaker, speed, proxy)
+                    part = synth_edge_mp3_bytes(chunk, speaker, speed, proxy, check_cancel=True)
                     if part:
                         mp3_parts.append(part)
+                    if ci < len(chunks):
+                        time.sleep(0.35)
                 if mp3_parts:
                     encode_mp3_stream_to_file(
                         b"".join(mp3_parts),
-                        book_dir / mp3_name,
+                        out_mp3,
                         bitrate_kbps=bitrate,
                         title=ch["title"],
                         album=book_title,
