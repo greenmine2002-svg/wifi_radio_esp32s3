@@ -3,6 +3,7 @@
 #include <WebServer.h>
 #include <DNSServer.h>
 #include <ESPmDNS.h>
+#include <Update.h>
 #include <LittleFS.h>
 #include <SPI.h>
 #include <SD.h>
@@ -82,6 +83,7 @@ MODE_USB    = 4,
 MODE_BOOK   = 5,
 MODE_LBOOK  = 6
 };
+static constexpr const char* FW_VERSION = "v39.1";
 constexpr uint8_t SOURCE_SKIN_CURRENT = 255;
 enum UIState {
 STATE_RADIO,
@@ -6108,8 +6110,13 @@ void lbookPlayCurrentChapter(uint32_t resumeBytePos) {
     needFullRedraw = true;
     return;
   }
+  if (uiState == STATE_STANDBY) saveStandbySettings(false);
+  isScreenDimmed = false;
+  tft.setBrightness(ACTIVE_BRIGHT);
+  if (!ampIsOn && !ampManualMute) scheduleAmpOn(AMP_ON_DELAY_MS);
   activeLocalUsb = isUsb;
   audio.stopSong();
+  audio.setVolume(volume);
   usbStreamReady = false;
   audioPaused = false;
   lbookEofPending = false;
@@ -6732,6 +6739,7 @@ String modeStr = isLbook ? "lbook" : (isBook ? "book" : (isUsb ? "usb" : (isYand
 String json;
 json.reserve(isRadio ? 16384 : 4096);
 json += "{";
+json += "\"fwVersion\":\"" + String(FW_VERSION) + "\",";
 json += "\"mode\":\"" + modeStr + "\",";
 json += "\"standby\":" + String(uiState == STATE_STANDBY ? "true" : "false") + ",";
 json += "\"paused\":" + String(audioPaused ? "true" : "false") + ",";
@@ -7821,6 +7829,82 @@ server.send(302, "text/plain", "");
 server.send(404, "text/plain", "Not Found");
 }
 });
+server.on("/api/ota", HTTP_POST,
+  []() {
+    bool ok = !Update.hasError();
+    server.sendHeader("Connection", "close");
+    if (ok) {
+      server.send(200, "application/json", "{\"ok\":true}");
+      canvas.fillScreen(0x0842);
+      setSkinFont(canvas, 16);
+      canvas.setTextDatum(MC_DATUM);
+      canvas.setTextColor(0x67F0);
+      canvas.drawString("Прошивка обновлена!", 160, 108);
+      setSkinFont(canvas, 12);
+      canvas.setTextColor(0xF7BE);
+      canvas.drawString("Перезагрузка устройства...", 160, 134);
+      canvas.pushSprite(0, 0);
+      delay(500);
+      ESP.restart();
+    } else {
+      String err = Update.errorString();
+      server.send(500, "application/json", "{\"ok\":false,\"err\":\"" + jsonEscape(err) + "\"}");
+      needFullRedraw = true;
+    }
+  },
+  []() {
+    HTTPUpload& upload = server.upload();
+    static size_t otaWritten = 0;
+    static size_t otaLastDraw = 0;
+    if (upload.status == UPLOAD_FILE_START) {
+      otaWritten = 0;
+      otaLastDraw = 0;
+      setAmpPower(false);
+      audio.stopSong();
+      cancelCoverArt();
+      isScreenDimmed = false;
+      tft.setBrightness(ACTIVE_BRIGHT);
+      Serial.printf("[OTA] Start: %s\n", upload.filename.c_str());
+      canvas.fillScreen(0x0842);
+      setSkinFont(canvas, 16);
+      canvas.setTextDatum(MC_DATUM);
+      canvas.setTextColor(0xFE60);
+      canvas.drawString("Обновление (OTA)", 160, 96);
+      setSkinFont(canvas, 12);
+      canvas.setTextColor(0xF7BE);
+      canvas.drawString("Не выключайте питание...", 160, 124);
+      canvas.pushSprite(0, 0);
+      if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
+        Serial.printf("[OTA] begin failed: %s\n", Update.errorString());
+      }
+    } else if (upload.status == UPLOAD_FILE_WRITE) {
+      if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
+        Serial.printf("[OTA] write failed: %s\n", Update.errorString());
+      } else {
+        otaWritten += upload.currentSize;
+        if (otaWritten - otaLastDraw >= 131072) {
+          otaLastDraw = otaWritten;
+          canvas.fillRect(40, 144, 240, 28, 0x0842);
+          setSkinFont(canvas, 12);
+          canvas.setTextDatum(MC_DATUM);
+          canvas.setTextColor(0x77FF);
+          canvas.drawString("Загружено: " + String((unsigned)(otaWritten / 1024)) + " КБ", 160, 158);
+          canvas.pushSprite(0, 0);
+        }
+      }
+    } else if (upload.status == UPLOAD_FILE_END) {
+      if (Update.end(true)) {
+        Serial.printf("[OTA] Success: %u bytes\n", (unsigned)otaWritten);
+      } else {
+        Serial.printf("[OTA] end failed: %s\n", Update.errorString());
+      }
+    } else if (upload.status == UPLOAD_FILE_ABORTED) {
+      Update.abort();
+      Serial.println("[OTA] Aborted");
+      needFullRedraw = true;
+    }
+  }
+);
 server.begin();
 }
 // --- Единственная музыкальная заставка: полноэкранный Spectrum. ---
@@ -10630,7 +10714,7 @@ applyEqualizerSettings();
 // Старый ЭЛТ-монитор -> BIOS POST -> Windows XP (~3 с, мелодия на последней секунде)
 bootSoundActive = standbyOnBoot ? false : runXpBootSequence(canvas, audio, sdMounted, usbMounted, volume, enableAmpBeforeBootSound);
 if (bootSoundActive) bootSoundEndMs = millis() + 2600UL;
-Serial.printf("[SYS] ResetReason=%d, freeDRAM=%u, freePSRAM=%u\n",
+Serial.printf("[SYS] FW=%s, ResetReason=%d, freeDRAM=%u, freePSRAM=%u\n", FW_VERSION,
 (int)esp_reset_reason(), (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getFreePsram());
 netMutex    = xSemaphoreCreateMutex();
 ym.setMutex(netMutex);
@@ -10723,7 +10807,7 @@ static unsigned long lastReconnectMs = 0;
 if (!wifiNow) {
 if (wasWifiConnected) {
 wasWifiConnected = false;
-if (activeMode != MODE_MP3 && activeMode != MODE_USB) audio.stopSong();
+if (activeMode != MODE_MP3 && activeMode != MODE_USB && activeMode != MODE_LBOOK) audio.stopSong();
 needFullRedraw = true;
 }
 if (wifiBackgroundConnect && !wifiCreds.empty()) {
@@ -12129,13 +12213,14 @@ if (needFullRedraw) {
 needFullRedraw = false;
 renderFullScreen();
 lastVuMs = millis();
-if (activeMode == MODE_USB && uiState != STATE_STANDBY) audio.loop();
+if ((activeMode == MODE_USB || (activeMode == MODE_LBOOK && lbookSource.isBookUsb())) && uiState != STATE_STANDBY) audio.loop();
 } else if (musicSaverActive) {
 serviceMusicScreensaver();
 if (activeMode == MODE_USB && uiState != STATE_STANDBY) audio.loop();
 } else if ((uiState == STATE_BOOK || uiState == STATE_LBOOK) && (millis() - lastVuMs >= 1000UL)) {
 lastVuMs = millis();
 updateBookLiveBar();
+if (activeMode == MODE_LBOOK && lbookSource.isBookUsb() && uiState != STATE_STANDBY) audio.loop();
 } else if ((uiState == STATE_RADIO || uiState == STATE_YANDEX ||
 uiState == STATE_MAILRU || uiState == STATE_MP3) &&
 (millis() - lastVuMs >= ((uiState == STATE_RADIO && (activeSourceSkin() == 21 || activeSourceSkin() == 22)) ? 5000UL : VU_REFRESH_MS))) {

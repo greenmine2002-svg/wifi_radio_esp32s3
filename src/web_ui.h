@@ -1241,6 +1241,8 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
         <div class="setting-row"><span>Облако Mail.ru</span><label class="switch"><input id="srcMailru" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
         <div class="setting-row"><span>microSD</span><label class="switch"><input id="srcSd" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
         <div class="setting-row"><span>USB</span><label class="switch"><input id="srcUsb" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
+        <div class="setting-row"><span>Книга в ухе</span><label class="switch"><input id="srcBook" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
+        <div class="setting-row"><span>Аудиокниги (SD/USB)</span><label class="switch"><input id="srcLbook" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
       </div>
     </div>
 
@@ -1347,6 +1349,22 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
           </div>
           <div id="wifiSaveMsg" class="card-desc"></div>
           <div id="wifiSavedList"></div>
+        </div>
+      </details>
+    </div>
+
+    <!-- ОБНОВЛЕНИЕ ПРОШИВКИ ПО WI-FI (OTA) -->
+    <div class="card">
+      <details>
+        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.1</span></summary>
+        <div class="form-group" style="margin-top:11px;">
+          <div class="card-desc" style="margin-bottom:6px;">Выберите файл прошивки <code>firmware.bin</code> (или <code>*_app.bin</code>). Настройки Wi-Fi, станции и полки сохранятся.</div>
+          <input type="file" id="otaFileIn" accept=".bin">
+          <div class="book-prog-wrap" id="otaProgWrap" style="display:none; margin:6px 0;">
+            <div class="book-prog-track"><div class="book-prog-fill" id="otaProgFill"></div></div>
+          </div>
+          <button id="otaUploadBtn" class="ok" onclick="uploadOtaFirmware()">Загрузить и обновить</button>
+          <div id="otaStatusMsg" class="card-desc"></div>
         </div>
       </details>
     </div>
@@ -2007,6 +2025,7 @@ async function fetchState() {
       : (activeMode === 'lbook' ? 'Аудиокниги'
       : (activeMode === 'mp3' ? 'MP3 Плеер (Winamp)' : 'Wi-Fi Радио'))))));
     $('modeHeader').textContent = hdr;
+    if (data.fwVersion && $('fwVerBadge')) $('fwVerBadge').textContent = data.fwVersion + ' ▼';
 
     $('jumpActiveBtn').style.display = (!data.standby && (settingsView || viewMode !== activeMode)) ? 'inline-block' : 'none';
 
@@ -2048,7 +2067,7 @@ async function fetchState() {
     updateEqLabels();
 
     const settingFields = [
-      ['srcRadio','srcRadio'],['srcYandex','srcYandex'],['srcMailru','srcMailru'],['srcSd','srcSd'],['srcUsb','srcUsb'],
+      ['srcRadio','srcRadio'],['srcYandex','srcYandex'],['srcMailru','srcMailru'],['srcSd','srcSd'],['srcUsb','srcUsb'],['srcBook','srcBook'],['srcLbook','srcLbook'],
       ['dimEnabled','screenDimEnabled'],['saverEnabled','screensaverEnabled'],['autoEnabled','autoOffEnabled']
     ];
     settingFields.forEach(([id,key]) => { const el = $(id); if (document.activeElement !== el) el.checked = !!data[key]; });
@@ -2334,7 +2353,7 @@ function updateDimControls() {
   $('saverSettingsGroup').classList.toggle('disabled-controls', !saverEnabled);
 }
 async function saveDeviceSettings() {
-  const ids = ['srcRadio','srcYandex','srcMailru','srcSd','srcUsb'];
+  const ids = ['srcRadio','srcYandex','srcMailru','srcSd','srcUsb','srcBook','srcLbook'];
   const body = new URLSearchParams();
   ids.forEach(id => body.set(id, $(id).checked ? '1' : '0'));
   ['skinRadio','skinYandex','skinMailru','skinSd','skinUsb'].forEach(id => body.set(id, $(id).value));
@@ -2365,6 +2384,50 @@ async function resetEq() {
   syncEqFrom(0, 'treble');
   syncEqFrom(0, 'loud');
   await saveEq();
+}
+
+function uploadOtaFirmware() {
+  const inp = $('otaFileIn');
+  const file = inp && inp.files && inp.files[0];
+  if (!file) { $('otaStatusMsg').textContent = 'Сначала выберите файл .bin'; return; }
+  if (!file.name.toLowerCase().endsWith('.bin')) { $('otaStatusMsg').textContent = 'Нужен файл с расширением .bin'; return; }
+  if (!confirm(`Обновить прошивку файлом «${file.name}» (${(file.size / 1048576).toFixed(2)} МБ)? Не выключайте питание во время загрузки.`)) return;
+
+  const btn = $('otaUploadBtn');
+  const wrap = $('otaProgWrap');
+  const fill = $('otaProgFill');
+  const msg = $('otaStatusMsg');
+  btn.disabled = true;
+  wrap.style.display = 'block';
+  fill.style.width = '0%';
+  msg.textContent = 'Загрузка прошивки… 0%';
+
+  const fd = new FormData();
+  fd.append('update', file, file.name);
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/api/ota', true);
+  xhr.upload.onprogress = e => {
+    if (e.lengthComputable) {
+      const pct = Math.min(100, Math.round((e.loaded * 100) / e.total));
+      fill.style.width = pct + '%';
+      msg.textContent = `Загрузка прошивки… ${pct}% (${Math.round(e.loaded / 1024)} КБ)`;
+    }
+  };
+  xhr.onload = () => {
+    btn.disabled = false;
+    if (xhr.status === 200) {
+      fill.style.width = '100%';
+      msg.textContent = 'Готово! Устройство перезагружается… Страница обновится через 8 сек.';
+      setTimeout(() => location.reload(), 8000);
+    } else {
+      msg.textContent = 'Ошибка OTA: ' + (xhr.responseText || xhr.status);
+    }
+  };
+  xhr.onerror = () => {
+    btn.disabled = false;
+    msg.textContent = 'Сбой соединения при загрузке прошивки';
+  };
+  xhr.send(fd);
 }
 
 // Mail.ru actions
