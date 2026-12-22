@@ -15,6 +15,7 @@ wifi_radio.ino.bak-*
 
 # Офлайн-конвертер аудиокниг (окружение, модели, готовые MP3)
 tools/book_tts/.venv/
+tools/book_tts/python/
 tools/book_tts/models/
 tools/book_tts/output/
 tools/book_tts/__pycache__/
