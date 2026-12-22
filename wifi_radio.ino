@@ -83,7 +83,7 @@ MODE_USB    = 4,
 MODE_BOOK   = 5,
 MODE_LBOOK  = 6
 };
-static constexpr const char* FW_VERSION = "v39.2";
+static constexpr const char* FW_VERSION = "v39.3";
 constexpr uint8_t SOURCE_SKIN_CURRENT = 255;
 enum UIState {
 STATE_RADIO,
@@ -1223,6 +1223,7 @@ unsigned long menuLastActivity = 0;
 bool needFullRedraw   = true;
 bool wasWifiConnected = false;
 bool standbyOnBoot = false;
+bool standbyWasPlaying = true;
 bool standbyLedPwmReady = false;
 // --- Общие данные фоновой сетевой задачи (Яндекс + Облако Mail.ru + Погода + Обложки) ---
 SemaphoreHandle_t netMutex = nullptr;
@@ -5954,6 +5955,16 @@ trackName = ch->title;
 trackArtist = bookSource.getBookTitle();
 streamRawTitle = bookSource.getBookTitle();
 streamStationName = "Книга в ухе";
+Serial.printf("[Book] play ch#%d/%d: %s\n  url=%s\n",
+  bookSource.getCurrentIndex() + 1,
+  (int)bookSource.getChapterCount(),
+  ch->title.c_str(), ch->url.c_str());
+bool started = audio.connecttohost(ch->url.c_str(), "", "");
+if (!started && bookSource.getBookUrl().length() > 10) {
+  Serial.println("[Book] connecttohost failed -> refresh book in background");
+  queueBookCmd(BOOK_CMD_OPEN_PLAY, bookSource.getBookUrl());
+  return;
+}
 String coverUrl = bookSource.getBookCoverUrl();
 if (coverUrl.length() > 10) {
   if (coverUrl != currentCoverUrl && coverUrl != pendingCoverUrl) {
@@ -5962,11 +5973,6 @@ if (coverUrl.length() > 10) {
 } else {
   requestCoverArt("", "");
 }
-Serial.printf("[Book] play ch#%d/%d: %s\n  url=%s\n",
-  bookSource.getCurrentIndex() + 1,
-  (int)bookSource.getChapterCount(),
-  ch->title.c_str(), ch->url.c_str());
-audio.connecttohost(ch->url.c_str(), "", "");
 bookResumePos = resumeBytePos; // применим setAudioFilePosition после старта потока
 bookResumeWaitStartMs = (resumeBytePos > 0) ? millis() : 0;
 // Новая глава — сброс «сторожа» позиции.
@@ -6362,7 +6368,10 @@ needFullRedraw = true;
 }
 }
 void switchMode(AppMode target) {
-if (uiState == STATE_STANDBY) saveStandbySettings(false);
+if (uiState == STATE_STANDBY) {
+  saveStandbySettings(false);
+  scheduleAmpOn(AMP_ON_DELAY_MS);
+}
 if (target == MODE_YANDEX) {
 enterYandexMode();
 } else if (target == MODE_MAILRU) {
@@ -6392,6 +6401,7 @@ if(next==(int)activeMode) return;
 switchMode((AppMode)next);
 }
 void enterStandby() {
+standbyWasPlaying = !audioPaused && (audio.isRunning() || activeMode == MODE_RADIO || (activeMode == MODE_BOOK && bookBusy) || (activeMode == MODE_YANDEX && ymBusy) || (activeMode == MODE_MAILRU && mrBusy));
 if (activeMode == MODE_BOOK && audio.isRunning() && bookSource.hasChapters()) {
   bookSource.saveProgress(audio.getAudioFilePosition());
 } else if (activeMode == MODE_LBOOK && audio.isRunning() && lbookSource.hasBook()) {
@@ -6415,8 +6425,23 @@ tft.setBrightness(STANDBY_BRIGHT);
 needFullRedraw = true;
 }
 void exitStandby() {
-switchMode(activeMode);
-scheduleAmpOn(AMP_ON_DELAY_MS);
+if (standbyWasPlaying) {
+  switchMode(activeMode);
+  scheduleAmpOn(AMP_ON_DELAY_MS);
+} else {
+  saveStandbySettings(false);
+  audioPaused = true;
+  isScreenDimmed = false;
+  tft.setBrightness(ACTIVE_BRIGHT);
+  if (activeMode == MODE_YANDEX) uiState = STATE_YANDEX;
+  else if (activeMode == MODE_MAILRU) uiState = STATE_MAILRU;
+  else if (activeMode == MODE_MP3 || activeMode == MODE_USB) uiState = STATE_MP3;
+  else if (activeMode == MODE_BOOK) uiState = STATE_BOOK;
+  else if (activeMode == MODE_LBOOK) uiState = STATE_LBOOK;
+  else uiState = STATE_RADIO;
+  scheduleAmpOn(AMP_ON_DELAY_MS);
+  needFullRedraw = true;
+}
 }
 // --- Применение готового потока Яндекс Музыки ---
 void processYandexStreamReady() {
