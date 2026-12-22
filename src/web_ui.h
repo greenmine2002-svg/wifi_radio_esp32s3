@@ -1356,7 +1356,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     <!-- ОБНОВЛЕНИЕ ПРОШИВКИ ПО WI-FI (OTA) -->
     <div class="card">
       <details>
-        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.1</span></summary>
+        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.2</span></summary>
         <div class="form-group" style="margin-top:11px;">
           <div class="card-desc" style="margin-bottom:6px;">Выберите файл прошивки <code>firmware.bin</code> (или <code>*_app.bin</code>). Настройки Wi-Fi, станции и полки сохранятся.</div>
           <input type="file" id="otaFileIn" accept=".bin">

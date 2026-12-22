@@ -300,16 +300,17 @@ void renderSkin1_Playlist(LovyanGFX &gfx, const PlayerState &st) {
 // 3. СКИНЫ WINAMP 2 (ID: 11) И WINAMP 3 (ID: 12) С АНАЛОГОВЫМИ VU-МЕТРАМИ
 // ============================================================================
 namespace WA23 {
-  constexpr uint16_t BG_DARK   = 0x18E5U;
-  constexpr uint16_t BG_MID    = 0x2988U;
-  constexpr uint16_t BTN_FACE  = 0x426DU;
-  constexpr uint16_t BEVEL_HI  = 0x7414U;
-  constexpr uint16_t BEVEL_LO  = 0x10A3U;
-  constexpr uint16_t LCD_BG    = 0x0862U;
-  constexpr uint16_t LCD_GRN   = 0x1FC9U;
-  constexpr uint16_t LCD_DIM   = 0x1A44U;
-  constexpr uint16_t GOLD_HI   = 0xFECDU;
-  constexpr uint16_t GOLD_LO   = 0xBC44U;
+  // Палитра один-в-один с классическим Winamp 2.x для microSD/USB
+  constexpr uint16_t BG_DARK   = 0x18E4U;
+  constexpr uint16_t BG_MID    = 0x2967U;
+  constexpr uint16_t BTN_FACE  = 0x8C71U;
+  constexpr uint16_t BEVEL_HI  = 0x6B6FU;
+  constexpr uint16_t BEVEL_LO  = 0x0841U;
+  constexpr uint16_t LCD_BG    = 0x0000U;
+  constexpr uint16_t LCD_GRN   = 0x27E5U;
+  constexpr uint16_t LCD_DIM   = 0x0260U;
+  constexpr uint16_t GOLD_HI   = 0xDE49U;
+  constexpr uint16_t GOLD_LO   = 0x8322U;
   constexpr uint16_t COL_ICE   = 0x8F5FU;
   constexpr uint16_t TEXT_DIM  = 0xCE79U;
 
@@ -335,44 +336,57 @@ namespace WA23 {
 
   inline void drawCenteredTitlebar(LovyanGFX &gfx, int y, const char* title, const String &rightText) {
     gfx.fillRect(0, y, 320, 14, BG_DARK);
-    setSkinFont(gfx, 12);
-    gfx.setTextDatum(lgfx::middle_center);
-    gfx.setTextColor(GOLD_HI, BG_DARK);
-    gfx.drawString(title, 160, y + 7);
+    gfx.drawFastHLine(0, y, 320, BEVEL_HI);
+    gfx.drawFastHLine(0, y + 13, 320, BEVEL_LO);
+    int textW = (int)strlen(title) * 7 + 12;
+    int leftEnd = 160 - textW / 2;
+    int rightStart = 160 + textW / 2;
+    int rightEnd = rightText.length() > 0 ? 268 : 286;
 
-    int tw = gfx.textWidth(title);
-    int leftEnd = 160 - tw / 2 - 6;
-    int rightStart = 160 + tw / 2 + 6;
-    int rightEnd = rightText.length() > 0 ? 276 : 314;
-
-    for (int ly = y + 4; ly <= y + 9; ly += 2) {
-      if (leftEnd > 6) gfx.drawFastHLine(6, ly, leftEnd - 6, GOLD_LO);
-      if (rightEnd > rightStart) gfx.drawFastHLine(rightStart, ly, rightEnd - rightStart, GOLD_LO);
+    for (int sy = y + 3; sy <= y + 9; sy += 3) {
+      if (leftEnd > 10) {
+        gfx.drawFastHLine(6, sy, leftEnd - 10, GOLD_HI);
+        gfx.drawFastHLine(6, sy + 1, leftEnd - 10, GOLD_LO);
+      }
+      if (rightEnd > rightStart + 4) {
+        gfx.drawFastHLine(rightStart + 4, sy, rightEnd - rightStart - 4, GOLD_HI);
+        gfx.drawFastHLine(rightStart + 4, sy + 1, rightEnd - rightStart - 4, GOLD_LO);
+      }
     }
+
+    gfx.setFont(&fonts::DejaVu12);
+    gfx.setTextDatum(lgfx::middle_center);
+    gfx.setTextColor(GOLD_HI);
+    gfx.drawString(title, 160, y + 7);
 
     if (rightText.length() > 0) {
       gfx.setTextDatum(lgfx::middle_right);
-      gfx.setTextColor(COL_ICE, BG_DARK);
+      gfx.setTextColor(LCD_GRN);
       gfx.drawString(rightText, 314, y + 7);
+    } else {
+      drawBevelBox(gfx, 290, y + 3, 8, 8, BTN_FACE, false);
+      drawBevelBox(gfx, 300, y + 3, 8, 8, BTN_FACE, false);
+      drawBevelBox(gfx, 310, y + 3, 8, 8, BTN_FACE, false);
     }
   }
 
   inline void drawLcdAndFullSpectrum(LovyanGFX &gfx, const PlayerState &st) {
-    drawBevelBox(gfx, 6, 18, 96, 61, LCD_BG, true);
+    drawBevelBox(gfx, 7, 20, 96, 54, LCD_BG, true);
 
     if (st.isPlaying) {
-      gfx.fillRect(11, 23, 2, 9, LCD_GRN);
-      gfx.fillRect(13, 25, 2, 5, LCD_GRN);
-      gfx.fillRect(15, 27, 2, 1, LCD_GRN);
+      gfx.fillTriangle(12, 25, 12, 35, 20, 30, LCD_GRN);
     } else {
-      gfx.fillRect(11, 23, 2, 9, GOLD_HI);
-      gfx.fillRect(15, 23, 2, 9, GOLD_HI);
+      gfx.fillRect(12, 26, 3, 9, GOLD_HI);
+      gfx.fillRect(17, 26, 3, 9, GOLD_HI);
     }
 
+    char tbuf[10];
+    int sec = max(0, st.elapsedSec);
+    snprintf(tbuf, sizeof(tbuf), "%02d:%02d", sec / 60, sec % 60);
+    gfx.setFont(&fonts::DejaVu24);
     gfx.setTextDatum(lgfx::middle_right);
-    gfx.setTextColor(LCD_GRN, LCD_BG);
-    setSkinFont(gfx, 12);
-    gfx.drawString(fmtTime(st.elapsedSec), 97, 29);
+    gfx.setTextColor(LCD_GRN);
+    gfx.drawString(tbuf, 99, 34);
 
     const int sx0 = 11, syBot = 70, maxH = 18;
     for (int i = 0; i < 16; i++) {
@@ -390,24 +404,23 @@ namespace WA23 {
   }
 
   inline void drawTransportBtn(LovyanGFX &gfx, int x, int y, int w, int h, int type, bool active) {
-    drawBevelBox(gfx, x, y, w, h, active ? 0x5330U : BTN_FACE, active);
-    int cx = x + w / 2 + (active ? 1 : 0);
-    int cy = y + h / 2 + (active ? 1 : 0);
-    uint16_t col = active ? GOLD_HI : 0xDF3EU;
+    drawBevelBox(gfx, x, y, w, h, active ? 0x9EF3U : BTN_FACE, active);
+    uint16_t col = active ? 0x0260U : 0x1082U;
+    int cx = x + w / 2, cy = y + h / 2;
 
     if (type == 0) {
       gfx.fillRect(cx - 5, cy - 3, 2, 7, col);
-      gfx.fillTriangle(cx - 2, cy, cx + 2, cy - 3, cx + 2, cy + 3, col);
+      gfx.fillTriangle(cx - 2, cy, cx + 4, cy - 3, cx + 4, cy + 3, col);
     } else if (type == 1) {
-      gfx.fillTriangle(cx - 2, cy - 4, cx - 2, cy + 4, cx + 3, cy, col);
+      gfx.fillTriangle(cx - 3, cy - 4, cx - 3, cy + 4, cx + 4, cy, col);
     } else if (type == 2) {
-      gfx.fillRect(cx - 3, cy - 3, 2, 7, col);
-      gfx.fillRect(cx + 1, cy - 3, 2, 7, col);
+      gfx.fillRect(cx - 4, cy - 3, 3, 7, col);
+      gfx.fillRect(cx + 1, cy - 3, 3, 7, col);
     } else if (type == 3) {
       gfx.fillRect(cx - 3, cy - 3, 7, 7, col);
     } else if (type == 4) {
-      gfx.fillTriangle(cx - 3, cy - 3, cx - 3, cy + 3, cx + 1, cy, col);
-      gfx.fillRect(cx + 2, cy - 3, 2, 7, col);
+      gfx.fillTriangle(cx - 4, cy - 3, cx - 4, cy + 3, cx + 2, cy, col);
+      gfx.fillRect(cx + 3, cy - 3, 2, 7, col);
     }
   }
 
@@ -506,10 +519,11 @@ namespace WA23 {
       gfx.drawFastHLine(cx - halfSpan, pivotY + dy, halfSpan * 2 + 1, capCol);
     }
 
-    // Подпись VU METER внизу под полукругом
+    // Мелкая аккуратная подпись VU METER внизу под полукругом (Font0 5x7)
+    gfx.setFont(&fonts::Font0);
     gfx.setTextDatum(lgfx::middle_center);
     gfx.setTextColor(0x2902U);
-    gfx.drawString("VU METER", cx, y + 97);
+    gfx.drawString("VU METER", cx, y + 98);
   }
 
   inline void renderTopSection(LovyanGFX &gfx, const PlayerState &st) {
@@ -519,30 +533,32 @@ namespace WA23 {
     drawBevelBox(gfx, 0, 14, 320, 111, BG_MID, false);
     drawLcdAndFullSpectrum(gfx, st);
 
-    drawBevelBox(gfx, 108, 18, 206, 22, LCD_BG, true);
-    gfx.setClipRect(111, 20, 200, 18);
-    gfx.setTextColor(LCD_GRN, LCD_BG);
+    // Окно названия трека (классический Winamp: 108,20,205,22, шрифт 16, круговая бегущая строка)
+    drawBevelBox(gfx, 108, 20, 205, 22, LCD_BG, true);
+    gfx.setClipRect(111, 22, 199, 18);
+    gfx.setTextColor(LCD_GRN);
     String marquee = (st.trackIndex > 0 ? (String(st.trackIndex) + ". ") : "") +
                      (st.artist.length() > 0 ? (st.artist + " - ") : "") + st.title;
-    drawSkinMarquee(gfx, marquee, 12, 113, 29, 198);
+    drawSkinMarquee(gfx, marquee, 16, 111, 31, 199);
     gfx.clearClipRect();
 
     drawBevelBox(gfx, 108, 46, 30, 14, LCD_BG, true);
     drawBevelBox(gfx, 168, 46, 26, 14, LCD_BG, true);
+    gfx.setFont(&fonts::DejaVu12);
     gfx.setTextDatum(lgfx::middle_center);
-    gfx.setTextColor(LCD_GRN, LCD_BG);
+    gfx.setTextColor(LCD_GRN);
     gfx.drawString(st.bitrateKbps > 0 ? String(st.bitrateKbps) : "---", 123, 53);
     gfx.drawString(st.sampleRateHz > 0 ? String(st.sampleRateHz / 1000) : "--", 181, 53);
 
     gfx.setTextDatum(lgfx::middle_left);
-    gfx.setTextColor(TEXT_DIM, BG_MID);
-    gfx.drawString("kb", 141, 53);
+    gfx.setTextColor(TEXT_DIM);
+    gfx.drawString("kbps", 141, 53);
     gfx.drawString("kHz", 197, 53);
 
     gfx.setTextDatum(lgfx::middle_right);
-    gfx.setTextColor(LCD_DIM, BG_MID);
+    gfx.setTextColor(LCD_DIM);
     gfx.drawString("MONO", 264, 53);
-    gfx.setTextColor(LCD_GRN, BG_MID);
+    gfx.setTextColor(LCD_GRN);
     gfx.drawString("STEREO", 312, 53);
 
     drawBevelBox(gfx, 108, 65, 134, 14, BG_DARK, true);
@@ -557,26 +573,29 @@ namespace WA23 {
     int vKnobX = 110 + constrain(volFill - 6, 0, 118);
     drawBevelBox(gfx, vKnobX, 66, 12, 12, BTN_FACE, false);
 
+    gfx.setFont(&fonts::DejaVu12);
     gfx.setTextDatum(lgfx::middle_right);
-    gfx.setTextColor(GOLD_HI, BG_MID);
+    gfx.setTextColor(GOLD_HI);
     String cntStr = (st.totalTracks > 0)
       ? (String(st.trackIndex) + "/" + String(st.totalTracks))
       : "0/0";
     gfx.drawString(cntStr, 312, 72);
     if (st.isFavorite) {
-      gfx.setTextColor(0xFE60U, BG_MID);
+      gfx.setTextColor(0xFE60U);
       gfx.drawString("*", 252, 73);
     }
 
-    drawBevelBox(gfx, 6, 85, 308, 12, BG_DARK, true);
-    int pFill = 0;
+    // Классическая полоса прогресса Winamp (зелёная дорожка + золотой бегунок с насечками)
+    drawBevelBox(gfx, 7, 88, 306, 11, BG_DARK, true);
+    int knobX = 9;
     if (st.durationSec > 0) {
-      pFill = map(constrain(st.elapsedSec, 0, st.durationSec), 0, st.durationSec, 0, 284);
+      float p = constrain((float)st.elapsedSec / (float)st.durationSec, 0.0f, 1.0f);
+      knobX = 9 + (int)(p * (302 - 22));
+      if (knobX > 10) gfx.fillRect(9, 91, knobX - 9, 5, 0x04A2U);
     }
-    if (pFill > 0) gfx.fillRect(8, 87, pFill, 8, GOLD_LO);
-    int pKnobX = 8 + constrain(pFill, 0, 284);
-    drawBevelBox(gfx, pKnobX, 86, 20, 10, BTN_FACE, false);
-    gfx.fillRect(pKnobX + 9, 88, 2, 6, GOLD_HI);
+    drawBevelBox(gfx, knobX, 89, 22, 9, GOLD_HI, false);
+    gfx.drawFastVLine(knobX + 10, 91, 5, GOLD_LO);
+    gfx.drawFastVLine(knobX + 12, 91, 5, GOLD_LO);
 
     drawTransportBtn(gfx, 7,   103, 26, 17, 0, false);
     drawTransportBtn(gfx, 35,  103, 26, 17, 1, st.isPlaying);
@@ -587,14 +606,15 @@ namespace WA23 {
     String durStr = (st.durationSec > 0)
       ? (fmtTime(st.elapsedSec) + "/" + fmtTime(st.durationSec))
       : ("VOL " + String(st.volume) + "%");
+    gfx.setFont(&fonts::DejaVu12);
     gfx.setTextDatum(lgfx::middle_left);
-    gfx.setTextColor(COL_ICE, BG_MID);
+    gfx.setTextColor(COL_ICE);
     gfx.drawString(durStr, 154, 112);
 
     if (st.weatherValid) {
       uint16_t tCol = (st.tempC < 0.0f) ? 0x653FU : (st.tempC > 26.0f ? 0xFD88U : 0x3693U);
       gfx.setTextDatum(lgfx::middle_right);
-      gfx.setTextColor(tCol, BG_MID);
+      gfx.setTextColor(tCol);
       gfx.drawString(fmtTemp(st.tempC), 312, 112);
     }
   }

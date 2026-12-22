@@ -160,18 +160,66 @@ inline void renderCassette(LovyanGFX &gfx, const PlayerState &state) {
   gfx.setTextDatum(lgfx::middle_left);
   setSkinFont(gfx, 16);
 
-  String mainTitle = (state.artist.length() ? state.artist : String("ARTIST")) +
-                     " - " +
-                     (state.title.length() ? state.title : String("TRACK"));
-  if (gfx.textWidth(mainTitle) > 196) {
-    while (mainTitle.length() > 0 && gfx.textWidth(mainTitle + "...") > 196) {
-      size_t cut = mainTitle.length() - 1;
-      while (cut > 0 && (((uint8_t)mainTitle[cut] & 0xC0) == 0x80)) cut--;
-      mainTitle.remove(cut);
-    }
-    mainTitle += "...";
+  String mainTitle;
+  if (state.artist.length() && state.title.length()) {
+    mainTitle = state.artist + " - " + state.title;
+  } else if (state.title.length()) {
+    mainTitle = state.title;
+  } else if (state.artist.length()) {
+    mainTitle = state.artist;
+  } else {
+    mainTitle = "TRACK";
   }
-  gfx.drawString(mainTitle, 108, 23);
+
+  // Вывод названия трека в 1 или 2 строки (вторая строка — в пустой полосе y=44)
+  const int line1MaxW = 196;
+  const int line2MaxW = 222;
+  if (gfx.textWidth(mainTitle) <= line1MaxW) {
+    gfx.drawString(mainTitle, 108, 23);
+  } else {
+    // Разбиваем по словам (UTF-8 безопасно) на 2 строки
+    int len = (int)mainTitle.length();
+    int cutPos = -1;
+    int scan = 0;
+    while (scan < len) {
+      int sp = mainTitle.indexOf(' ', scan);
+      int wordEnd = (sp < 0) ? len : sp;
+      if (gfx.textWidth(mainTitle.substring(0, wordEnd)) <= line1MaxW) {
+        cutPos = wordEnd;
+        scan = (sp < 0) ? len : sp + 1;
+      } else {
+        break;
+      }
+    }
+    if (cutPos <= 0) {
+      // Первое слово длиннее первой строки — режем по целым UTF-8 символам
+      int i = 0;
+      while (i < len) {
+        uint8_t c = (uint8_t)mainTitle[i];
+        int cl = (c < 0x80) ? 1 : ((c & 0xE0) == 0xC0 ? 2 : ((c & 0xF0) == 0xE0 ? 3 : 4));
+        if (i + cl > len) cl = len - i;
+        if (gfx.textWidth(mainTitle.substring(0, i + cl)) > line1MaxW && i > 0) break;
+        i += cl;
+      }
+      cutPos = max(1, i);
+    }
+    String line1 = mainTitle.substring(0, cutPos);
+    line1.trim();
+    String line2 = mainTitle.substring(cutPos);
+    line2.trim();
+    if (gfx.textWidth(line2) > line2MaxW) {
+      while (line2.length() > 0 && gfx.textWidth(line2 + "...") > line2MaxW) {
+        size_t cut = line2.length() - 1;
+        while (cut > 0 && (((uint8_t)line2[cut] & 0xC0) == 0x80)) cut--;
+        line2.remove(cut);
+      }
+      line2 += "...";
+    }
+    gfx.drawString(line1, 108, 23);
+    if (line2.length() > 0) {
+      gfx.drawString(line2, 82, 44);
+    }
+  }
 
   char trackBuf[16];
   snprintf(trackBuf, sizeof(trackBuf), "%02d / %02d", state.trackIndex, state.totalTracks);
@@ -251,14 +299,20 @@ inline void renderCassette(LovyanGFX &gfx, const PlayerState &state) {
   gfx.drawArc(18, 210, 6, 7, 225, 315, (state.wifiRssi > -75) ? wifiCol : 0x4208);
   gfx.drawArc(18, 210, 9, 10, 225, 315, (state.wifiRssi > -65) ? wifiCol : 0x4208);
 
-  int tempInt = (int)roundf(state.tempC);
-  char statusBuf[32];
-  snprintf(statusBuf, sizeof(statusBuf), "%s  %+dC",
-           state.timeStr.c_str(), tempInt);
+  // Слева внизу — Wi-Fi + часы, справа внизу — погода
   gfx.setTextDatum(lgfx::middle_left);
   gfx.setTextColor(0xDEFB);
   setSkinFont(gfx, 16);
-  gfx.drawString(statusBuf, 29, 207);
+  gfx.drawString(state.timeStr, 30, 207);
+
+  if (state.weatherValid) {
+    int tempInt = (int)roundf(state.tempC);
+    char tempBuf[16];
+    snprintf(tempBuf, sizeof(tempBuf), "%+dC", tempInt);
+    gfx.setTextDatum(lgfx::middle_right);
+    gfx.setTextColor(0xDEFB);
+    gfx.drawString(tempBuf, 308, 207);
+  }
 }
 
 } // namespace Cassette

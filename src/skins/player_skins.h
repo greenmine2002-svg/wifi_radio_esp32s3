@@ -15,20 +15,47 @@ extern int playerMarqueeDir;
 extern unsigned long playerMarqueePauseUntil;
 extern int playerMarqueeRange;
 
-// Рисует текст с бегущей строкой (marquee), если он шире maxWidth.
-// centerX — центр строки; текст плавно прокручивается вправо/влево.
+// Рисует текст с круговой бегущей строкой (как в заставке с большой обложкой),
+// если он шире maxWidth: плавно плывёт справа налево по кругу с зазором.
+// startX — левый край области текста; короткий текст рисуется статично от startX.
 inline void drawSkinMarquee(LovyanGFX& gfx, const String& text, int fontSize,
-                            int centerX, int centerY, int maxWidth) {
+                            int startX, int centerY, int maxWidth) {
   if (text.length() == 0) return;
   setSkinFont(gfx, fontSize);
   const int textW = gfx.textWidth(text);
-  int offset = 0;
-  if (textW > maxWidth) {
-    if (textW - maxWidth > playerMarqueeRange) playerMarqueeRange = textW - maxWidth;
-    offset = playerMarqueeOffset;
-  }
   gfx.setTextDatum(lgfx::middle_left);
-  gfx.drawString(text, centerX - offset, centerY);
+  if (textW <= maxWidth) {
+    gfx.drawString(text, startX, centerY);
+    return;
+  }
+
+  static int loopOffset = 0;
+  static unsigned long loopLastMs = 0;
+  static String loopLastText;
+
+  const unsigned long nowMs = millis();
+  if (loopLastText != text) {
+    loopLastText = text;
+    loopOffset = 0;
+    loopLastMs = nowMs;
+  }
+  if (loopLastMs == 0) loopLastMs = nowMs;
+  unsigned long dtMs = nowMs - loopLastMs;
+  if (dtMs > 200UL) dtMs = 200UL;
+  loopLastMs = nowMs;
+
+  // Плавная скорость ~42 px/с, бесшовный круг с зазором 36 px
+  constexpr float kSpeedPxPerMs = 0.042f;
+  const int gapPx = 36;
+  const int cycle = textW + gapPx;
+  loopOffset += (int)roundf(dtMs * kSpeedPxPerMs);
+  if (loopOffset >= cycle) loopOffset %= cycle;
+
+  const int x1 = startX - loopOffset;
+  gfx.drawString(text, x1, centerY);
+  if (x1 + cycle < startX + maxWidth) {
+    gfx.drawString(text, x1 + cycle, centerY);
+  }
 }
 
 struct PlayerState {
