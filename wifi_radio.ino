@@ -83,7 +83,7 @@ MODE_USB    = 4,
 MODE_BOOK   = 5,
 MODE_LBOOK  = 6
 };
-static constexpr const char* FW_VERSION = "v39.4";
+static constexpr const char* FW_VERSION = "v39.5";
 constexpr uint8_t SOURCE_SKIN_CURRENT = 255;
 enum UIState {
 STATE_RADIO,
