@@ -171,53 +171,72 @@ inline void renderCassette(LovyanGFX &gfx, const PlayerState &state) {
     mainTitle = "TRACK";
   }
 
-  // Вывод названия трека в 1 или 2 строки (вторая строка — в пустой полосе y=44)
+  // Вывод названия трека в 1 или 2 строки (вторая строка — в пустой полосе y=44).
+  // При переполнении 2-й строки включается плавная круговая прокрутка.
   const int line1MaxW = 196;
   const int line2MaxW = 222;
   if (gfx.textWidth(mainTitle) <= line1MaxW) {
+    gfx.setClipRect(108, 12, 198, 22);
     gfx.drawString(mainTitle, 108, 23);
+    gfx.clearClipRect();
   } else {
-    // Разбиваем по словам (UTF-8 безопасно) на 2 строки
-    int len = (int)mainTitle.length();
-    int cutPos = -1;
-    int scan = 0;
-    while (scan < len) {
-      int sp = mainTitle.indexOf(' ', scan);
-      int wordEnd = (sp < 0) ? len : sp;
-      if (gfx.textWidth(mainTitle.substring(0, wordEnd)) <= line1MaxW) {
-        cutPos = wordEnd;
-        scan = (sp < 0) ? len : sp + 1;
-      } else {
-        break;
+    String line1, line2;
+    int sep = mainTitle.indexOf(" - ");
+    if (sep > 0) {
+      String leftPart = mainTitle.substring(0, sep);
+      leftPart.trim();
+      if (leftPart.length() > 0 && gfx.textWidth(leftPart) <= line1MaxW) {
+        line1 = leftPart;
+        line2 = mainTitle.substring(sep + 3);
+        line2.trim();
       }
     }
-    if (cutPos <= 0) {
-      // Первое слово длиннее первой строки — режем по целым UTF-8 символам
-      int i = 0;
-      while (i < len) {
-        uint8_t c = (uint8_t)mainTitle[i];
-        int cl = (c < 0x80) ? 1 : ((c & 0xE0) == 0xC0 ? 2 : ((c & 0xF0) == 0xE0 ? 3 : 4));
-        if (i + cl > len) cl = len - i;
-        if (gfx.textWidth(mainTitle.substring(0, i + cl)) > line1MaxW && i > 0) break;
-        i += cl;
+    if (line1.length() == 0) {
+      // Разбиваем по словам (пробел, '_' или '-') безопасно для UTF-8
+      int len = (int)mainTitle.length();
+      int cutPos = -1;
+      for (int i = 0; i < len; ++i) {
+        char ch = mainTitle[i];
+        if (ch == ' ' || ch == '_' || ch == '-') {
+          if (i > 0 && gfx.textWidth(mainTitle.substring(0, i)) <= line1MaxW) {
+            cutPos = i;
+          } else if (i > 0) {
+            break;
+          }
+        }
       }
-      cutPos = max(1, i);
-    }
-    String line1 = mainTitle.substring(0, cutPos);
-    line1.trim();
-    String line2 = mainTitle.substring(cutPos);
-    line2.trim();
-    if (gfx.textWidth(line2) > line2MaxW) {
-      while (line2.length() > 0 && gfx.textWidth(line2 + "...") > line2MaxW) {
-        size_t cut = line2.length() - 1;
-        while (cut > 0 && (((uint8_t)line2[cut] & 0xC0) == 0x80)) cut--;
-        line2.remove(cut);
+      if (cutPos <= 0) {
+        // Первое слово длиннее первой строки — режем по целым UTF-8 символам
+        int i = 0;
+        while (i < len) {
+          uint8_t c = (uint8_t)mainTitle[i];
+          int cl = (c < 0x80) ? 1 : ((c & 0xE0) == 0xC0 ? 2 : ((c & 0xF0) == 0xE0 ? 3 : 4));
+          if (i + cl > len) cl = len - i;
+          if (gfx.textWidth(mainTitle.substring(0, i + cl)) > line1MaxW && i > 0) break;
+          i += cl;
+        }
+        cutPos = max(1, i);
       }
-      line2 += "...";
+      line1 = mainTitle.substring(0, cutPos);
+      line1.trim();
+      int nextStart = cutPos;
+      if (nextStart < len && (mainTitle[nextStart] == ' ' || mainTitle[nextStart] == '_' || mainTitle[nextStart] == '-')) {
+        nextStart++;
+      }
+      line2 = mainTitle.substring(nextStart);
+      line2.trim();
     }
+    gfx.setClipRect(108, 12, 198, 22);
     gfx.drawString(line1, 108, 23);
+    gfx.clearClipRect();
     if (line2.length() > 0) {
-      gfx.drawString(line2, 82, 44);
+      gfx.setClipRect(82, 34, 224, 20);
+      if (gfx.textWidth(line2) <= line2MaxW) {
+        gfx.drawString(line2, 82, 44);
+      } else {
+        drawSkinMarquee(gfx, line2, 16, 82, 44, line2MaxW);
+      }
+      gfx.clearClipRect();
     }
   }
 

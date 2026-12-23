@@ -1356,7 +1356,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     <!-- ОБНОВЛЕНИЕ ПРОШИВКИ ПО WI-FI (OTA) -->
     <div class="card">
       <details>
-        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.6</span></summary>
+        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.7</span></summary>
         <div class="form-group" style="margin-top:11px;">
           <div class="card-desc" style="margin-bottom:6px;">Выберите файл прошивки <code>firmware.bin</code> (или <code>*_app.bin</code>). Настройки Wi-Fi, станции и полки сохранятся.</div>
           <input type="file" id="otaFileIn" accept=".bin">
@@ -1367,6 +1367,17 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
           <div id="otaStatusMsg" class="card-desc"></div>
         </div>
       </details>
+    </div>
+
+    <!-- ПЕРЕЗАГРУЗКА УСТРОЙСТВА -->
+    <div class="card">
+      <div class="setting-row" style="border-bottom:none; padding:2px 0;">
+        <div>
+          <div style="font-weight:600;">Перезагрузка устройства</div>
+          <div id="rebootStatusMsg" class="card-desc">Сохраняет прогресс аудиокниги и мягко перезапускает ESP32</div>
+        </div>
+        <button id="rebootBtn" class="del" style="white-space:nowrap;" onclick="rebootDevice()">🔄 Перезагрузить</button>
+      </div>
     </div>
   </div>
 
@@ -2394,6 +2405,16 @@ async function resetEq() {
   syncEqFrom(0, 'treble');
   syncEqFrom(0, 'loud');
   await saveEq();
+}
+
+async function rebootDevice() {
+  if (!confirm('Перезагрузить Wi-Fi радио?')) return;
+  const btn = $('rebootBtn');
+  const msg = $('rebootStatusMsg');
+  if (btn) btn.disabled = true;
+  if (msg) msg.textContent = 'Перезагрузка... Страница обновится автоматически.';
+  try { await fetch('/api/reboot', { method: 'POST' }); } catch (_) {}
+  setTimeout(() => location.reload(), 6500);
 }
 
 function uploadOtaFirmware() {

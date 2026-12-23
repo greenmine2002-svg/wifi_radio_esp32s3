@@ -83,7 +83,7 @@ MODE_USB    = 4,
 MODE_BOOK   = 5,
 MODE_LBOOK  = 6
 };
-static constexpr const char* FW_VERSION = "v39.6";
+static constexpr const char* FW_VERSION = "v39.7";
 constexpr uint8_t SOURCE_SKIN_CURRENT = 255;
 enum UIState {
 STATE_RADIO,
@@ -391,6 +391,7 @@ void renderFullScreen();
 void updateLiveElements();
 void updateBookLiveBar();
 void enterLocalBookMode();
+void saveCurrentLbookProgressSafe();
 void lbookPlayCurrentChapter(uint32_t resumeBytePos = 0);
 void drawLocalBookListScreen();
 
@@ -1086,6 +1087,8 @@ unsigned long bookResumeWaitStartMs = 0; // когда начали ждать �
 LocalBookSource lbookSource;
 uint32_t lbookResumePos = 0;
 unsigned long lbookResumeWaitStartMs = 0;
+unsigned long lbookResumeRetryAtMs = 0;
+unsigned long lbookSaveSoonAtMs = 0;
 volatile bool lbookEofPending = false;
 int lbookMenuCursor = 0;
 bool lbookCardIsUsb = false;
@@ -4014,10 +4017,15 @@ void drawConfiguredPlayerSkin(const char* hmBuf) {
 PlayerState state = {};
 state.skinId = activeSourceSkin();
 state.isPlaylistMode = false;
-state.isPlaying = !audioPaused && uiState != STATE_STANDBY;
+state.isPlaying = !audioPaused && uiState != STATE_STANDBY && audio.isRunning();
 state.isFavorite = isCurrentItemFav();
 state.title = trackName.length() > 0 ? trackName : streamStationName;
 state.artist = trackArtist;
+if ((activeMode == MODE_MP3 || activeMode == MODE_USB) && !localMounted()) {
+  state.title = activeLocalUsb ? "USB не подключён" : "microSD не найдена";
+  state.artist = "";
+  state.isPlaying = false;
+}
 state.stationName = streamStationName;
 state.album = trackAlbum;
 state.codecInfo = formatStreamInfoLine();
@@ -6236,6 +6244,17 @@ void processBookReady() {
     needFullRedraw = true;
   }
 }
+void saveCurrentLbookProgressSafe() {
+  if (activeMode != MODE_LBOOK || !lbookSource.hasBook()) return;
+  if (lbookResumePos > 0) {
+    // Позиция восстановления ещё не успела примениться — не затираем её нулём.
+    lbookSource.saveProgress(lbookResumePos);
+    return;
+  }
+  if (!audio.isRunning()) return;
+  uint32_t pos = audio.getAudioFilePosition();
+  if (pos > 0) lbookSource.saveProgress(pos);
+}
 void enterLocalBookMode() {
   activeMode      = MODE_LBOOK;
   uiState         = STATE_LBOOK;
@@ -6310,6 +6329,8 @@ void lbookPlayCurrentChapter(uint32_t resumeBytePos) {
   }
   lbookResumePos = resumeBytePos;
   lbookResumeWaitStartMs = (resumeBytePos > 0) ? millis() : 0;
+  lbookResumeRetryAtMs = 0;
+  lbookSaveSoonAtMs = 0;
   needFullRedraw = true;
 }
 void playMp3Track(int index) {
@@ -6534,6 +6555,12 @@ needFullRedraw = true;
 }
 }
 void switchMode(AppMode target) {
+if (activeMode == MODE_LBOOK && target != MODE_LBOOK) {
+  saveCurrentLbookProgressSafe();
+} else if (activeMode == MODE_BOOK && target != MODE_BOOK && audio.isRunning() && bookSource.hasChapters() && bookResumePos == 0) {
+  uint32_t bpos = audio.getAudioFilePosition();
+  if (bpos > 0) bookSource.saveProgress(bpos);
+}
 if (uiState == STATE_STANDBY) {
   saveStandbySettings(false);
   scheduleAmpOn(AMP_ON_DELAY_MS);
@@ -6569,9 +6596,10 @@ switchMode((AppMode)next);
 void enterStandby() {
 standbyWasPlaying = !audioPaused && (audio.isRunning() || activeMode == MODE_RADIO || (activeMode == MODE_BOOK && bookBusy) || (activeMode == MODE_YANDEX && ymBusy) || (activeMode == MODE_MAILRU && mrBusy));
 if (activeMode == MODE_BOOK && audio.isRunning() && bookSource.hasChapters()) {
-  bookSource.saveProgress(audio.getAudioFilePosition());
-} else if (activeMode == MODE_LBOOK && audio.isRunning() && lbookSource.hasBook()) {
-  lbookSource.saveProgress(audio.getAudioFilePosition());
+  uint32_t bpos = (bookResumePos > 0) ? bookResumePos : audio.getAudioFilePosition();
+  if (bpos > 0) bookSource.saveProgress(bpos);
+} else if (activeMode == MODE_LBOOK) {
+  saveCurrentLbookProgressSafe();
 }
 cancelCoverArt();
 uiState = STATE_STANDBY;
@@ -6823,8 +6851,24 @@ void setupWebServer() {
 if (webServerStarted) return;
 webServerStarted = true;
 server.on("/", HTTP_GET, []() {
-if (apPortalActive) server.send_P(200, "text/html", AP_PORTAL_HTML);
-else server.send_P(200, "text/html", INDEX_HTML);
+if (apPortalActive) {
+  server.send_P(200, "text/html; charset=utf-8", AP_PORTAL_HTML);
+  return;
+}
+// Отдаём большой INDEX_HTML чанками по 4 КБ с yield() и audio.loop(),
+// чтобы страница никогда не обрывалась на половине при активном аудиопотоке.
+const size_t totalLen = strlen_P(INDEX_HTML);
+server.sendHeader("Cache-Control", "no-cache");
+server.setContentLength(totalLen);
+server.send(200, "text/html; charset=utf-8", "");
+size_t sent = 0;
+while (sent < totalLen) {
+  size_t chunk = min((size_t)4096, totalLen - sent);
+  server.sendContent_P(INDEX_HTML + sent, chunk);
+  sent += chunk;
+  if (audio.isRunning() && uiState != STATE_STANDBY) audio.loop();
+  yield();
+}
 });
 // --- API настройки Wi-Fi (работает и в режиме AP 192.168.4.1, и в обычном режиме) ---
 server.on("/api/wifi/scan", HTTP_GET, []() {
@@ -7524,6 +7568,10 @@ server.on("/api/lbook/open", HTTP_POST, []() {
     server.send(200, "application/json", "{\"ok\":false,\"err\":\"Носитель не подключён\"}");
     return;
   }
+  if (activeMode == MODE_LBOOK && lbookSource.hasBook() &&
+      (isUsb != lbookSource.isBookUsb() || path != lbookSource.getBookPath())) {
+    saveCurrentLbookProgressSafe();
+  }
   if (!lbookSource.openBook(isUsb, path, true)) {
     server.send(200, "application/json", "{\"ok\":false,\"err\":\"" + jsonEscape(lbookSource.getLastError()) + "\"}");
     return;
@@ -7567,13 +7615,13 @@ server.on("/api/lbook/cmd", HTTP_POST, []() {
   } else if (c == "pause") {
     audio.pauseResume();
     audioPaused = !audioPaused;
-    if (audioPaused) lbookSource.saveProgress(audio.getAudioFilePosition());
+    if (audioPaused) saveCurrentLbookProgressSafe();
   } else if (c == "ff") {
     audio.setTimeOffset(30);
-    lbookSource.saveProgress(audio.getAudioFilePosition());
+    lbookSaveSoonAtMs = millis() + 1500UL;
   } else if (c == "rw") {
     audio.setTimeOffset(-30);
-    lbookSource.saveProgress(audio.getAudioFilePosition());
+    lbookSaveSoonAtMs = millis() + 1500UL;
   }
   needFullRedraw = true;
   server.send(200, "text/plain", "OK");
@@ -8040,6 +8088,20 @@ server.on("/api/standby", HTTP_POST, []() {
 if (uiState == STATE_STANDBY) exitStandby();
 else enterStandby();
 server.send(200, "text/plain", "OK");
+});
+server.on("/api/reboot", HTTP_POST, []() {
+if (activeMode == MODE_LBOOK) {
+  saveCurrentLbookProgressSafe();
+} else if (activeMode == MODE_BOOK && audio.isRunning() && bookSource.hasChapters()) {
+  uint32_t bpos = (bookResumePos > 0) ? bookResumePos : audio.getAudioFilePosition();
+  if (bpos > 0) bookSource.saveProgress(bpos);
+}
+server.send(200, "text/plain", "OK");
+ampPendingOn = false;
+setAmpPower(false);
+audio.stopSong();
+delay(250);
+ESP.restart();
 });
 server.onNotFound([]() {
 if (apPortalActive) {
@@ -11182,24 +11244,36 @@ if (millis() - lastBookSaveMs > 60000UL) {
 }
 // Возобновление позиции внутри главы локальной аудиокниги (SD/USB)
 if (lbookResumePos > 0 && activeMode == MODE_LBOOK) {
+  const unsigned long nowR = millis();
   if (audio.isRunning() && audio.getBitRate() > 0 && audio.getFileSize() > 0 && audio.getAudioFileDuration() > 0) {
     uint32_t fsize = audio.getFileSize();
-    if (lbookResumePos < fsize) {
+    if (lbookResumePos >= fsize) {
+      lbookResumePos = 0;
+    } else if (lbookResumeRetryAtMs == 0 || (long)(nowR - lbookResumeRetryAtMs) >= 0) {
       if (audio.setAudioFilePosition(lbookResumePos)) {
         Serial.printf("[LBook] resumed at %u bytes\n", (unsigned)lbookResumePos);
+        lbookResumePos = 0;
+      } else if (lbookResumeWaitStartMs > 0 && (nowR - lbookResumeWaitStartMs) > 8000UL) {
+        Serial.printf("[LBook] resume timeout at %u bytes\n", (unsigned)lbookResumePos);
+        lbookResumePos = 0;
+      } else {
+        // Повторяем через 60 мс, пока m_f_stream внутри ESP32-audioI2S не станет готов
+        lbookResumeRetryAtMs = nowR + 60UL;
       }
     }
-    lbookResumePos = 0;
-  } else if (lbookResumeWaitStartMs > 0 && millis() - lbookResumeWaitStartMs > 5000UL) {
+  } else if (lbookResumeWaitStartMs > 0 && (nowR - lbookResumeWaitStartMs) > 8000UL) {
     lbookResumePos = 0;
   }
 }
-// Автосохранение позиции локальной аудиокниги раз в 60 с
-if (activeMode == MODE_LBOOK && uiState != STATE_STANDBY && !audioPaused && audio.isRunning()) {
+// Автосохранение позиции локальной аудиокниги раз в 15 с (и через 1.5 с после перемотки ±30 с)
+if (activeMode == MODE_LBOOK && uiState != STATE_STANDBY && !audioPaused && audio.isRunning() && lbookResumePos == 0) {
   static unsigned long lastLbookSaveMs = 0;
-  if (millis() - lastLbookSaveMs > 60000UL) {
-    lastLbookSaveMs = millis();
-    lbookSource.saveProgress(audio.getAudioFilePosition());
+  const unsigned long nowS = millis();
+  const bool soonDue = (lbookSaveSoonAtMs > 0 && (long)(nowS - lbookSaveSoonAtMs) >= 0);
+  if (soonDue || (nowS - lastLbookSaveMs > 15000UL)) {
+    lastLbookSaveMs = nowS;
+    if (soonDue) lbookSaveSoonAtMs = 0;
+    saveCurrentLbookProgressSafe();
   }
 }
 // Автопереход к следующей главе локальной аудиокниги
@@ -11455,13 +11529,13 @@ if (isPlaybackScreen) {
 if (uiState == STATE_LBOOK) {
   if (irUpSteps > 0 && !screensaverWakeGuardActive()) {
     audio.setTimeOffset(30);
-    lbookSource.saveProgress(audio.getAudioFilePosition());
+    lbookSaveSoonAtMs = millis() + 1500UL;
     irUpSteps = 0;
     needFullRedraw = true;
   }
   if (irDownSteps > 0 && !screensaverWakeGuardActive()) {
     audio.setTimeOffset(-30);
-    lbookSource.saveProgress(audio.getAudioFilePosition());
+    lbookSaveSoonAtMs = millis() + 1500UL;
     irDownSteps = 0;
     needFullRedraw = true;
   }
@@ -11470,7 +11544,7 @@ if (uiState == STATE_LBOOK) {
   if (!screensaverWakeGuardActive()) {
     if (upEvLb == BTN_SHORT || upEvLb == BTN_DOUBLE) {
       audio.setTimeOffset(30);
-      lbookSource.saveProgress(audio.getAudioFilePosition());
+      lbookSaveSoonAtMs = millis() + 1500UL;
       needFullRedraw = true;
     } else if (upEvLb == BTN_LONG) {
       if (lbookSource.nextChapter()) lbookPlayCurrentChapter(0);
@@ -11482,7 +11556,7 @@ if (uiState == STATE_LBOOK) {
   if (!screensaverWakeGuardActive()) {
     if (dnEvLb == BTN_SHORT || dnEvLb == BTN_DOUBLE) {
       audio.setTimeOffset(-30);
-      lbookSource.saveProgress(audio.getAudioFilePosition());
+      lbookSaveSoonAtMs = millis() + 1500UL;
       needFullRedraw = true;
     } else if (dnEvLb == BTN_LONG) {
       if (lbookSource.prevChapter()) lbookPlayCurrentChapter(0);
@@ -12048,9 +12122,15 @@ needFullRedraw = true;
     lbookMenuCursor = 0;
   } else {
     int chIdx = lbookMenuCursor - 1;
-    if (lbookSource.openBook(lbookCardIsUsb, lbookCardPath, false) && lbookSource.setChapter((size_t)chIdx)) {
+    if (lbookSource.openBook(lbookCardIsUsb, lbookCardPath, true)) {
+      uint32_t resumePos = 0;
+      if (lbookSource.getCurrentIndex() == chIdx && lbookSource.getSavedBytePos() > 0) {
+        resumePos = lbookSource.getSavedBytePos();
+      } else {
+        lbookSource.setChapter((size_t)chIdx);
+      }
       uiState = STATE_LBOOK;
-      lbookPlayCurrentChapter(0);
+      lbookPlayCurrentChapter(resumePos);
     }
   }
   menuLastActivity = millis();
