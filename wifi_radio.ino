@@ -83,7 +83,7 @@ MODE_USB    = 4,
 MODE_BOOK   = 5,
 MODE_LBOOK  = 6
 };
-static constexpr const char* FW_VERSION = "v39.5";
+static constexpr const char* FW_VERSION = "v39.6";
 constexpr uint8_t SOURCE_SKIN_CURRENT = 255;
 enum UIState {
 STATE_RADIO,
@@ -3630,8 +3630,9 @@ newTracks.reserve(128);
 if (activeLocalUsb) {
   g_usbScanActive = true;
   String vfsPath = (target == "/") ? String(USB_MOUNT_PATH) : (String(USB_MOUNT_PATH) + target);
+  usbAudioIoLock();
   DIR* dir = opendir(vfsPath.c_str());
-  if (!dir) { g_usbScanActive = false; return false; }
+  if (!dir) { usbAudioIoUnlock(); g_usbScanActive = false; return false; }
   struct dirent* ent;
   uint16_t iter = 0;
   while ((ent = readdir(dir)) != nullptr) {
@@ -3659,11 +3660,14 @@ if (activeLocalUsb) {
       newTracks.push_back({fullPath, stripExtension(baseName)});
     }
     if ((++iter & 15) == 0) {
+      usbAudioIoUnlock();
       if (activeMode == MODE_USB && audio.isRunning()) audio.loop();
       yield();
+      usbAudioIoLock();
     }
   }
   closedir(dir);
+  usbAudioIoUnlock();
   g_usbScanActive = false;
 } else {
   File root = localOpen(target.c_str());
@@ -3724,10 +3728,13 @@ void collectSdRecursive(const String& dirPath, int depth, std::vector<Mp3Track>&
 if (depth > SD_MAX_SCAN_DEPTH || outTracks.size() >= SD_MAX_TRACKS) return;
 std::vector<String> subDirs;
 if (activeLocalUsb) {
+  g_usbScanActive = true;
   String vfsPath = (dirPath == "/") ? String(USB_MOUNT_PATH) : (String(USB_MOUNT_PATH) + dirPath);
+  usbAudioIoLock();
   DIR* dir = opendir(vfsPath.c_str());
-  if (!dir) return;
+  if (!dir) { usbAudioIoUnlock(); g_usbScanActive = false; return; }
   struct dirent* ent;
+  uint16_t iter = 0;
   while ((ent = readdir(dir)) != nullptr && outTracks.size() < SD_MAX_TRACKS) {
     const char* dname = ent->d_name;
     if (!dname || dname[0] == '\0') continue;
@@ -3753,9 +3760,15 @@ if (activeLocalUsb) {
       String fullPath = (dirPath == "/") ? ("/" + baseName) : (dirPath + "/" + baseName);
       outTracks.push_back({fullPath, stripExtension(baseName)});
     }
-    yield();
+    if ((++iter & 15) == 0) {
+      usbAudioIoUnlock();
+      yield();
+      usbAudioIoLock();
+    }
   }
   closedir(dir);
+  usbAudioIoUnlock();
+  g_usbScanActive = false;
 } else {
   File root = localOpen(dirPath.c_str());
   if (!root || !root.isDirectory()) {
@@ -6497,9 +6510,12 @@ void enterMp3Mode() {
 activeLocalUsb = (activeMode == MODE_USB);
 isScreenDimmed = false;
 tft.setBrightness(ACTIVE_BRIGHT);
-// FIX: если общий файловый браузер показывает другой носитель — пересканируем,
-// иначе очередь/список папок оставались от предыдущего носителя (SD <-> USB)
+// FIX: если общий файловый браузер показывает другой носитель — сначала останавливаем
+// текущее воспроизведение (чтобы старый SD/USB-файл не оставался открыт при смене бэкенда),
+// затем пересканируем новый носитель.
 if (!localMounted() || browseIsUsb != activeLocalUsb) {
+audio.stopSong();
+cancelCoverArt();
 if (activeLocalUsb) mountAndScanUSB(); else mountAndScanSD();
 }
 if (localMounted() && !mp3Tracks.empty()) {
@@ -7838,7 +7854,8 @@ openSdDirectory(sdPathAtDepth(d));
 sdBrowseIsFavs = false;
 int idx = (int)server.arg("idx").toInt();
 if (idx >= 0 && idx < (int)sdBrowseFolders.size()) {
-openSdDirectory(sdBrowseFolders[idx].fullPath);
+String targetPath = sdBrowseFolders[idx].fullPath;
+openSdDirectory(targetPath);
 }
 } else {
 sdBrowseIsFavs = false;
@@ -7853,7 +7870,8 @@ if (server.hasArg("idx")) {
 sdBrowseIsFavs = false;
 int idx = (int)server.arg("idx").toInt();
 if (idx >= 0 && idx < (int)sdBrowseFolders.size()) {
-playSdDir(sdBrowseFolders[idx].fullPath);
+String targetPath = sdBrowseFolders[idx].fullPath;
+playSdDir(targetPath);
 }
 } else if (sdBrowseIsFavs) {
 playSdFavs(0, false);
@@ -7867,7 +7885,8 @@ if (server.hasArg("idx")) {
 sdBrowseIsFavs = false;
 int idx = (int)server.arg("idx").toInt();
 if (idx >= 0 && idx < (int)sdBrowseFolders.size()) {
-playSdShuffle(sdBrowseFolders[idx].fullPath);
+String targetPath = sdBrowseFolders[idx].fullPath;
+playSdShuffle(targetPath);
 }
 } else if (sdBrowseIsFavs) {
 playSdFavs(0, true);

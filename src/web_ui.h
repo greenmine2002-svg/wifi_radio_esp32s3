@@ -1356,7 +1356,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     <!-- ОБНОВЛЕНИЕ ПРОШИВКИ ПО WI-FI (OTA) -->
     <div class="card">
       <details>
-        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.5</span></summary>
+        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.6</span></summary>
         <div class="form-group" style="margin-top:11px;">
           <div class="card-desc" style="margin-bottom:6px;">Выберите файл прошивки <code>firmware.bin</code> (или <code>*_app.bin</code>). Настройки Wi-Fi, станции и полки сохранятся.</div>
           <input type="file" id="otaFileIn" accept=".bin">
@@ -1860,6 +1860,16 @@ async function fetchSdDir() {
   const q = $('sdSearchInput').value.trim();
   const listEl = $('sdBrowserList');
   const localLabel = localIsUsb ? 'USB' : 'microSD';
+  const expectedMode = localIsUsb ? 'usb' : 'mp3';
+  if (activeMode !== expectedMode) {
+    renderBreadcrumbs('sdBreadcrumbs', '', localLabel, 'sdCd');
+    listEl.innerHTML = `<div class="st-url" style="padding:10px 4px;">Сейчас активен другой источник. Нажмите <button class="activate-src-btn" style="display:inline-block;margin-left:6px;" onclick="activateSource('${expectedMode}')">▶ Включить ${localLabel}</button></div>`;
+    $('sdUpBtn').disabled = true;
+    $('sdPlayDirBtn').disabled = true;
+    $('sdPlayShufBtn').disabled = true;
+    $('sdJumpBtn').style.display = 'none';
+    return;
+  }
   try {
     const url = `/api/mp3/dir?offset=${sdPageOffset}&limit=${PAGE_SIZE}&q=${encodeURIComponent(q)}`;
     const res = await fetch(url);
@@ -2481,6 +2491,7 @@ async function mrToggleFav(idx, val) {
 
 // SD / USB Winamp actions
 async function sdCd(q) {
+  await ensureActiveMode(viewMode === 'usb' ? 'usb' : 'mp3');
   await fetch(`/api/mp3/cd?${q}`, { method: 'POST' });
   sdLastVer = -1;
   fetchState();

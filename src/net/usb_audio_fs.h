@@ -449,6 +449,16 @@ inline fs::FS& usbAudioFS() {
   return instance;
 }
 
+// Блокировка шины USB MSC / FatFS на время opendir/readdir/stat, чтобы
+// фоновая задача usbReadAheadTask (приоритет 4) не лезла в FatFS одновременно.
+inline void usbAudioIoLock() {
+  if (g_usbIoMutex) xSemaphoreTake(g_usbIoMutex, portMAX_DELAY);
+}
+
+inline void usbAudioIoUnlock() {
+  if (g_usbIoMutex) xSemaphoreGive(g_usbIoMutex);
+}
+
 inline size_t usbAudioBufferedBytes() {
   if (!g_usbStateMutex) return 0;
   xSemaphoreTake(g_usbStateMutex, portMAX_DELAY);
