@@ -35,6 +35,7 @@
 #include "src/net/mailru_cloud.h"
 #include "src/net/knigavuhe_source.h"
 #include "src/net/local_book_source.h"
+#include "src/net/podcast_source.h"
 #include "src/skins/book_skin.h"
 #include "src/ui/default_stations.h"
 #include "src/ui/boot_xp.h"
@@ -75,15 +76,15 @@ String ssid;
 String pass;
 };
 enum AppMode {
-MODE_RADIO  = 0,
-MODE_YANDEX = 1,
-MODE_MAILRU = 2,
-MODE_MP3    = 3,
-MODE_USB    = 4,
-MODE_BOOK   = 5,
-MODE_LBOOK  = 6
+MODE_RADIO   = 0,
+MODE_YANDEX  = 1,
+MODE_MAILRU  = 2,
+MODE_MP3     = 3,   // Объединённый «SD / USB» (носитель задаётся флагом activeLocalUsb)
+MODE_PODCAST = 4,   // Подкасты (RSS + поиск iTunes)
+MODE_BOOK    = 5,
+MODE_LBOOK   = 6
 };
-static constexpr const char* FW_VERSION = "v39.7";
+static constexpr const char* FW_VERSION = "v39.8";
 constexpr uint8_t SOURCE_SKIN_CURRENT = 255;
 enum UIState {
 STATE_RADIO,
@@ -99,6 +100,9 @@ STATE_MAILRU_ACTION,
 STATE_MP3,
 STATE_MP3_MENU,
 STATE_MP3_ACTION,
+STATE_PODCAST,
+STATE_PODCAST_SHELF,
+STATE_PODCAST_EPISODES,
 STATE_BOOK,
 STATE_BOOK_MENU,
 STATE_BOOK_CHAPTERS,
@@ -394,6 +398,12 @@ void enterLocalBookMode();
 void saveCurrentLbookProgressSafe();
 void lbookPlayCurrentChapter(uint32_t resumeBytePos = 0);
 void drawLocalBookListScreen();
+void enterPodcastMode();
+void saveCurrentPodcastProgressSafe();
+void podcastPlayCurrentEpisode(uint32_t resumeBytePos = 0);
+void queuePodcastCmd(int cmd, const String& argStr, int epIdx = -1);
+void servicePodcastResult();
+void drawPodcastListScreen();
 
 int  nextEnabledSource(int from, int direction);
 void loadAutoOffSettings();
@@ -1094,6 +1104,32 @@ int lbookMenuCursor = 0;
 bool lbookCardIsUsb = false;
 String lbookCardPath = "";
 std::vector<LocalBookChapter> lbookCardChapters;
+// --- Подкасты (RSS + поиск iTunes, фоновая загрузка в netBackgroundTask) ---
+enum PodCmdType {
+  POD_CMD_NONE = 0,
+  POD_CMD_OPEN_PLAY,
+  POD_CMD_PLAY_EPISODE,
+  POD_CMD_SEARCH
+};
+PodcastSource podcastSource;
+uint32_t podResumePos = 0;
+unsigned long podResumeWaitStartMs = 0;
+unsigned long podResumeRetryAtMs = 0;
+unsigned long podSaveSoonAtMs = 0;
+volatile bool podEofPending = false;
+int podMenuCursor = 0;
+PodCmdType podPendingCmd = POD_CMD_NONE;
+String podPendingArg = "";
+int podPendingEp = -1;
+uint32_t podCmdGen = 0;
+volatile bool podBusy = false;
+volatile bool podResultReady = false;
+bool podResultOk = false;
+PodCmdType podResultAction = POD_CMD_NONE;
+String podResultErr = "";
+volatile bool podSearchBusy = false;
+String podSearchErr = "";
+std::vector<PodcastSearchItem> podSearchResults;
 uint32_t bookWatchPos = 0;            // последняя здоровая позиция (байты)
 uint32_t bookRestorePos = 0;          // позиция, которую надо восстановить (0 = не надо)
 unsigned long bookRestoreStartMs = 0; // когда обнаружили сброс
@@ -1943,7 +1979,7 @@ return isMrFavWeblink(String(mr.playTracks.weblinkCStr(mrTrackIdx)));
 }
 return false;
 }
-if (activeMode == MODE_MP3 || activeMode == MODE_USB) {
+if (activeMode == MODE_MP3) {
 if (!mp3Tracks.empty() && currentMp3 >= 0 && currentMp3 < (int)mp3Tracks.size()) {
 return isLocalFavPath(mp3Tracks[currentMp3].path);
 }
@@ -1998,7 +2034,7 @@ showToast("В избранном!", true);
 }
 return;
 }
-if (activeMode == MODE_MP3 || activeMode == MODE_USB) {
+if (activeMode == MODE_MP3) {
 if (mp3Tracks.empty() || currentMp3 < 0 || currentMp3 >= (int)mp3Tracks.size()) {
 showToast("Трек не выбран", false);
 return;
@@ -2060,7 +2096,7 @@ coverRequestInFlight = false;
 hasCoverArt      = false;
 updateScreensaverCoverFromJpg(nullptr, 0);
 currentCoverUrl  = "";
-coverNotBeforeMs = millis() + ((activeMode == MODE_MP3 || activeMode == MODE_USB) ? 450UL : 1100UL);
+coverNotBeforeMs = millis() + ((activeMode == MODE_MP3) ? 450UL : 1100UL);
 xSemaphoreGive(netMutex);
 }
 void requestDirectCoverUrl(const String& url, const String& artist, const String& track) {
@@ -3132,6 +3168,63 @@ if (bCmd != BOOK_CMD_NONE) {
   vTaskDelay(pdMS_TO_TICKS(40));
   continue;
 }
+// 2.6. Команды Подкастов (RSS + iTunes Search в фоне без зависания UI)
+PodCmdType pCmd = POD_CMD_NONE;
+String pArg;
+int pEp = -1;
+uint32_t pGen = 0;
+xSemaphoreTake(netMutex, portMAX_DELAY);
+if (podPendingCmd != POD_CMD_NONE) {
+  pCmd = podPendingCmd;
+  pArg = podPendingArg;
+  pEp  = podPendingEp;
+  pGen = podCmdGen;
+  podPendingCmd = POD_CMD_NONE;
+}
+xSemaphoreGive(netMutex);
+if (pCmd != POD_CMD_NONE) {
+  if (pCmd == POD_CMD_SEARCH) {
+    std::vector<PodcastSearchItem> res;
+    bool ok = podcastSource.searchItunes(pArg, res);
+    String err = ok ? "" : podcastSource.getLastError();
+    xSemaphoreTake(netMutex, portMAX_DELAY);
+    podSearchResults = std::move(res);
+    podSearchErr = err;
+    podSearchBusy = false;
+    xSemaphoreGive(netMutex);
+  } else {
+    bool resume = (pCmd == POD_CMD_OPEN_PLAY);
+    bool ok = podcastSource.loadFeed(pArg, resume);
+    if (ok && pCmd == POD_CMD_PLAY_EPISODE && pEp >= 0) {
+      ok = podcastSource.setEpisode((size_t)pEp);
+    }
+    String err = ok ? "" : podcastSource.getLastError();
+    String preCovUrl = ok ? podcastSource.getCoverUrl() : "";
+    size_t preCovLen = 0;
+    #if ENABLE_COVER_ART
+    if (ok && preCovUrl.length() > 10 && preCovUrl != currentCoverUrl && localBuf && coverJpgBuf && ESP.getFreeHeap() >= 55000) {
+      preCovLen = downloadJpgToBuffer(preCovUrl, localBuf, COVER_MAX_BYTES);
+    }
+    #endif
+    xSemaphoreTake(netMutex, portMAX_DELAY);
+    if (pGen == podCmdGen) {
+      if (preCovLen > 0 && coverJpgBuf) {
+        memcpy(coverJpgBuf, localBuf, preCovLen);
+        coverJpgLen = preCovLen;
+        pendingCoverUrl = preCovUrl;
+        coverJpgReady = true;
+      }
+      podResultAction = pCmd;
+      podResultOk = ok;
+      podResultErr = err;
+      podResultReady = true;
+      podBusy = false;
+    }
+    xSemaphoreGive(netMutex);
+  }
+  vTaskDelay(pdMS_TO_TICKS(40));
+  continue;
+}
 // 3. Обновление погоды Open-Meteo
 bool needWeather = false;
 xSemaphoreTake(netMutex, portMAX_DELAY);
@@ -3582,6 +3675,9 @@ bool sdIsViewingPlayDir() {
 if (sdBrowseIsFavs) return (!sdPlayIsMix && sdPlayPath == "__favs__");
 return (!sdPlayIsMix && sdPlayPath.length() > 0 && sdBrowsePath == sdPlayPath);
 }
+int sdMenuHasMediaSwitch() {
+return (!sdBrowseIsFavs && sdIsAtRoot()) ? 1 : 0;
+}
 int sdMenuHasShuffle() {
 if (sdBrowseIsFavs) return localFavs().empty() ? 0 : 1;
 return (localMounted() && (!sdBrowseFolders.empty() || !sdBrowseTracks.empty())) ? 1 : 0;
@@ -3590,14 +3686,15 @@ int sdMenuHasFavFolder() {
 return (localMounted() && sdIsAtRoot() && !sdBrowseIsFavs) ? 1 : 0;
 }
 int sdMenuTotalItems() {
-if (!localMounted()) return 0;
+if (!localMounted()) return sdMenuHasMediaSwitch();
 if (sdBrowseIsFavs) {
 return 1 + (localFavs().empty() ? 0 : 1) + (int)localFavs().size();
 }
+int hasSw   = sdMenuHasMediaSwitch();
 int hasUp   = sdIsAtRoot() ? 0 : 1;
 int hasShuf = sdMenuHasShuffle();
 int hasFav  = sdMenuHasFavFolder();
-return hasUp + hasShuf + hasFav + (int)sdBrowseFolders.size() + (int)sdBrowseTracks.size();
+return hasSw + hasUp + hasShuf + hasFav + (int)sdBrowseFolders.size() + (int)sdBrowseTracks.size();
 }
 struct UsbDirCacheEntry {
   String path;
@@ -3664,7 +3761,7 @@ if (activeLocalUsb) {
     }
     if ((++iter & 15) == 0) {
       usbAudioIoUnlock();
-      if (activeMode == MODE_USB && audio.isRunning()) audio.loop();
+      if (activeMode == MODE_MP3 && activeLocalUsb && audio.isRunning()) audio.loop();
       yield();
       usbAudioIoLock();
     }
@@ -3902,7 +3999,7 @@ if (ensureUSBFilesystemMounted() && !wasMounted) {
 // файлового браузера и очереди) — только если пользователь уже в режиме USB.
 // Ранее вставка флешки во время прослушивания SD ломала SD-очередь.
 Serial.println("[USB] Флешка подключена");
-if (activeMode == MODE_USB) {
+if (activeMode == MODE_MP3 && activeLocalUsb) {
   mountAndScanUSB();
   if (startupLocalRestorePending) {
     if (!restoreLastLocalPlayback()) { startupLocalRestorePending = false; localModeStartPending = true; enterMp3Mode(); }
@@ -3917,7 +4014,7 @@ USBMSCFS.end();
 usbMounted = false;
 usbMountAttempted = false;
 usbMountLastAttemptMs=0;
-if (activeMode == MODE_USB) {
+if (activeMode == MODE_MP3 && activeLocalUsb) {
 audio.stopSong();
 audioPaused      = false;
 mp3EofPending    = false;
@@ -4021,7 +4118,7 @@ state.isPlaying = !audioPaused && uiState != STATE_STANDBY && audio.isRunning();
 state.isFavorite = isCurrentItemFav();
 state.title = trackName.length() > 0 ? trackName : streamStationName;
 state.artist = trackArtist;
-if ((activeMode == MODE_MP3 || activeMode == MODE_USB) && !localMounted()) {
+if ((activeMode == MODE_MP3) && !localMounted()) {
   state.title = activeLocalUsb ? "USB не подключён" : "microSD не найдена";
   state.artist = "";
   state.isPlaying = false;
@@ -4109,7 +4206,7 @@ if (activeMode == MODE_RADIO) {
   state.trackIndex = mrTrackIdx + 1;
   state.totalTracks = (int)mr.playCount();
   if (netMutex) xSemaphoreGive(netMutex);
-} else if (activeMode == MODE_MP3 || activeMode == MODE_USB) {
+} else if (activeMode == MODE_MP3) {
   state.trackIndex = currentMp3 + 1;
   state.totalTracks = (int)mp3Tracks.size();
 } else if (activeMode == MODE_LBOOK) {
@@ -4196,6 +4293,30 @@ if (activeMode == MODE_BOOK) {
     bs.coverH = coverSprite.height();
   }
   BookSkin::renderBookSkin(canvas, bs);
+} else if (activeMode == MODE_PODCAST) {
+  BookSkinState bs;
+  bs.sourceName = "ПОДКАСТЫ";
+  bs.bookTitle = podcastSource.hasEpisodes() ? podcastSource.getTitle() : (podBusy ? "Загрузка RSS..." : "Подкаст не выбран");
+  bs.bookAuthor = podcastSource.hasEpisodes() ? podcastSource.getAuthor() : "Веб: выберите подкаст";
+  const PodcastEpisode* pep = podcastSource.getCurrentEpisode();
+  bs.chapterTitle = pep ? pep->title : "";
+  bs.currentChapter = podcastSource.getCurrentIndex() + 1;
+  bs.totalChapters = (int)podcastSource.getEpisodeCount();
+  bs.elapsedSec = (uint32_t)audio.getAudioCurrentTime();
+  uint32_t fileDur = audio.getAudioFileDuration();
+  bs.totalSec = fileDur > 0 ? fileDur : (pep ? pep->durationSec : 0);
+  bs.volume = (volume * 100 + 10) / 21;
+  bs.timeStr = state.timeStr;
+  bs.wifiRssi = state.wifiRssi;
+  bs.isBusy = podBusy;
+  bs.isPlaying = !audioPaused && audio.isRunning() && !podBusy;
+  bs.wifiConnected = (WiFi.status() == WL_CONNECTED);
+  if (hasCoverArt && coverSprite.width() > 0 && coverSprite.height() > 0) {
+    bs.cover565 = static_cast<const uint16_t*>(coverSprite.getBuffer());
+    bs.coverW = coverSprite.width();
+    bs.coverH = coverSprite.height();
+  }
+  BookSkin::renderBookSkin(canvas, bs);
 } else {
   renderPlayerSkin(canvas, state);
 }
@@ -4203,9 +4324,9 @@ canvas.endWrite();
 drawToastOverlay();
 canvas.pushSprite(0, 0);
 }
-// Быстрое частичное обновление нижней полосы прогресса плеера книги (60 строк вместо 240)
+// Быстрое частичное обновление нижней полосы прогресса плеера книги/подкаста (60 строк вместо 240)
 void updateBookLiveBar() {
-  if (musicSaverActive || (uiState != STATE_BOOK && uiState != STATE_LBOOK)) return;
+  if (musicSaverActive || (uiState != STATE_BOOK && uiState != STATE_LBOOK && uiState != STATE_PODCAST)) return;
   if (toastUntilMs > 0 && millis() < toastUntilMs) return;
   BookSkinState bs;
   bs.elapsedSec = (uint32_t)audio.getAudioCurrentTime();
@@ -4214,6 +4335,11 @@ void updateBookLiveBar() {
     bs.totalSec = fileDur;
     bs.isBusy = false;
     bs.isPlaying = !audioPaused && audio.isRunning();
+  } else if (uiState == STATE_PODCAST) {
+    const PodcastEpisode* pep = podcastSource.getCurrentEpisode();
+    bs.totalSec = fileDur > 0 ? fileDur : (pep ? pep->durationSec : 0);
+    bs.isBusy = podBusy;
+    bs.isPlaying = !audioPaused && audio.isRunning() && !podBusy;
   } else {
     const BookChapter* bch = bookSource.getCurrentChapter();
     bs.totalSec = fileDur > 0 ? fileDur : (bch ? bch->duration : 0);
@@ -4226,6 +4352,37 @@ void updateBookLiveBar() {
   tft.setClipRect(0, 180, 320, 60);
   canvas.pushSprite(0, 0);
   tft.clearClipRect();
+}
+void drawPodcastListScreen() {
+  canvas.startWrite();
+  std::vector<String> items;
+  String header, footer;
+  if (uiState == STATE_PODCAST_SHELF) {
+    header = "ПОДКАСТЫ — ПОДПИСКИ";
+    items.push_back("◀ К плееру");
+    const auto& subs = podcastSource.getSubs();
+    for (const auto& s : subs) {
+      String lbl = s.title;
+      if (s.author.length() > 0) lbl += " — " + s.author;
+      items.push_back(lbl);
+    }
+    footer = "OK: открыть   УДЕРЖ.: к плееру";
+  } else {
+    header = podcastSource.getTitle();
+    items.push_back("◀ К подпискам");
+    const auto& eps = podcastSource.getEpisodes();
+    for (size_t i = 0; i < eps.size(); ++i) {
+      items.push_back(String((int)i + 1) + ". " + eps[i].title);
+    }
+    items.push_back("✖ Отписаться от подкаста");
+    footer = "OK: слушать   УДЕРЖ.: к подпискам";
+  }
+  int cnt = (int)items.size();
+  if (podMenuCursor >= cnt) podMenuCursor = max(0, cnt - 1);
+  BookSkin::renderBookList(canvas, header, items, podMenuCursor, footer);
+  canvas.endWrite();
+  drawToastOverlay();
+  canvas.pushSprite(0, 0);
 }
 // --- Отрисовка книжных экранов-списков (книжная полка, карточка книги) ---
 void drawBookListScreen() {
@@ -4310,7 +4467,7 @@ needFullRedraw = true;
 break;
 }
 case Audio::evt_id3data: {
-if ((activeMode == MODE_MP3 || activeMode == MODE_USB || activeMode == MODE_MAILRU) && info.msg && info.msg[0] != '\0') {
+if ((activeMode == MODE_MP3 || activeMode == MODE_MAILRU) && info.msg && info.msg[0] != '\0') {
 String rawMsg = String(info.msg);
 rawMsg.trim();
 bool updated = false;
@@ -4336,12 +4493,14 @@ needFullRedraw = true;
 break;
 }
 case Audio::evt_eof: {
-if ((activeMode == MODE_MP3 || activeMode == MODE_USB) && !mp3Tracks.empty()) {
+if (activeMode == MODE_MP3 && !mp3Tracks.empty()) {
 mp3EofPending = true;
 } else if (activeMode == MODE_YANDEX && !ymBusy) {
 ymEofPending = true;
 } else if (activeMode == MODE_MAILRU && !mrBusy) {
 mrEofPending = true;
+} else if (activeMode == MODE_PODCAST) {
+podEofPending = true;
 } else if (activeMode == MODE_BOOK) {
 bookEofPending = true;
 } else if (activeMode == MODE_LBOOK) {
@@ -6244,6 +6403,114 @@ void processBookReady() {
     needFullRedraw = true;
   }
 }
+void saveCurrentPodcastProgressSafe() {
+  if (activeMode != MODE_PODCAST || !podcastSource.hasEpisodes()) return;
+  if (podResumePos > 0) {
+    podcastSource.saveProgress(podResumePos);
+    return;
+  }
+  if (!audio.isRunning()) return;
+  uint32_t pos = audio.getAudioFilePosition();
+  if (pos > 0) podcastSource.saveProgress(pos);
+}
+void queuePodcastCmd(int cmd, const String& argStr, int epIdx) {
+  if (!netMutex) return;
+  xSemaphoreTake(netMutex, portMAX_DELAY);
+  if (cmd == (int)POD_CMD_SEARCH) {
+    podPendingCmd = POD_CMD_SEARCH;
+    podPendingArg = argStr;
+    podPendingEp  = -1;
+    podSearchBusy = true;
+    podSearchErr  = "";
+  } else {
+    podCmdGen++;
+    podPendingCmd = (PodCmdType)cmd;
+    podPendingArg = argStr;
+    podPendingEp  = epIdx;
+    podBusy       = true;
+    podResultReady = false;
+  }
+  xSemaphoreGive(netMutex);
+  needFullRedraw = true;
+}
+void podcastPlayCurrentEpisode(uint32_t resumeBytePos) {
+  const PodcastEpisode* ep = podcastSource.getCurrentEpisode();
+  if (!ep || ep->url.length() < 8) return;
+  if (uiState == STATE_STANDBY) saveStandbySettings(false);
+  isScreenDimmed = false;
+  tft.setBrightness(ACTIVE_BRIGHT);
+  if (!ampIsOn && !ampManualMute) scheduleAmpOn(AMP_ON_DELAY_MS);
+  audio.stopSong();
+  audio.setVolume(volume);
+  audioPaused = false;
+  podEofPending = false;
+  trackName = ep->title;
+  trackArtist = podcastSource.getTitle();
+  streamRawTitle = podcastSource.getTitle() + " — " + ep->title;
+  streamStationName = "Подкасты";
+  Serial.printf("[Podcast] play ep#%d/%d: %s (resume=%u)\n",
+                podcastSource.getCurrentIndex() + 1, (int)podcastSource.getEpisodeCount(),
+                ep->title.c_str(), (unsigned)resumeBytePos);
+  audio.connecttohost(ep->url.c_str());
+  podResumePos = resumeBytePos;
+  podResumeWaitStartMs = (resumeBytePos > 0) ? millis() : 0;
+  podResumeRetryAtMs = 0;
+  podSaveSoonAtMs = 0;
+  needFullRedraw = true;
+}
+void enterPodcastMode() {
+  activeMode    = MODE_PODCAST;
+  uiState       = STATE_PODCAST;
+  audioPaused   = false;
+  podEofPending = false;
+  isScreenDimmed = false;
+  tft.setBrightness(ACTIVE_BRIGHT);
+  saveLastPlaybackCommon(MODE_PODCAST);
+  audio.stopSong();
+  cancelCoverArt();
+  if (podcastSource.hasEpisodes()) {
+    podcastPlayCurrentEpisode(podcastSource.getSavedBytePos());
+  } else if (!podcastSource.getSubs().empty()) {
+    const auto& top = podcastSource.getSubs()[0];
+    trackName = "Загрузка RSS...";
+    trackArtist = top.title;
+    streamRawTitle = top.title;
+    queuePodcastCmd(POD_CMD_OPEN_PLAY, top.feedUrl, -1);
+  } else {
+    trackName = "";
+    trackArtist = "";
+    streamRawTitle = "";
+  }
+  needFullRedraw = true;
+}
+void servicePodcastResult() {
+  if (!netMutex || !podResultReady) return;
+  bool ok = false;
+  PodCmdType act = POD_CMD_NONE;
+  String err;
+  xSemaphoreTake(netMutex, portMAX_DELAY);
+  if (podResultReady) {
+    ok = podResultOk;
+    act = podResultAction;
+    err = podResultErr;
+    podResultReady = false;
+  }
+  xSemaphoreGive(netMutex);
+  if (!ok) {
+    showToast(err.length() ? err : "Ошибка загрузки подкаста", false);
+    needFullRedraw = true;
+    return;
+  }
+  if (activeMode == MODE_PODCAST && uiState != STATE_STANDBY) {
+    if (act == POD_CMD_OPEN_PLAY) {
+      uiState = STATE_PODCAST;
+      podcastPlayCurrentEpisode(podcastSource.getSavedBytePos());
+    } else if (act == POD_CMD_PLAY_EPISODE) {
+      uiState = STATE_PODCAST;
+      podcastPlayCurrentEpisode(0);
+    }
+  }
+}
 void saveCurrentLbookProgressSafe() {
   if (activeMode != MODE_LBOOK || !lbookSource.hasBook()) return;
   if (lbookResumePos > 0) {
@@ -6334,7 +6601,7 @@ void lbookPlayCurrentChapter(uint32_t resumeBytePos) {
   needFullRedraw = true;
 }
 void playMp3Track(int index) {
-activeMode    = activeLocalUsb ? MODE_USB : MODE_MP3;
+activeMode    = MODE_MP3;
 uiState       = STATE_MP3;
 audioPaused   = false;
 mp3EofPending = false;
@@ -6475,7 +6742,7 @@ if (dirPath != sdBrowsePath) openSdDirectory(dirPath);
 if (!sdBrowseTracks.empty()) {
 playSdFromBrowse(0);
 } else {
-activeMode       = activeLocalUsb ? MODE_USB : MODE_MP3;
+activeMode       = MODE_MP3;
 uiState          = STATE_MP3_MENU;
 menuCursor       = 0;
 menuLastActivity = millis();
@@ -6503,7 +6770,7 @@ collected.reserve(256);
 bool hadSubs = false;
 collectSdRecursive(target, 0, collected, hadSubs);
 if (collected.empty()) {
-activeMode     = activeLocalUsb ? MODE_USB : MODE_MP3;
+activeMode     = MODE_MP3;
 uiState        = STATE_MP3;
 needFullRedraw = true;
 return;
@@ -6526,18 +6793,18 @@ playMp3Track(r);
 }
 }
 void enterMp3Mode() {
-// MODE_MP3 = microSD, MODE_USB = USB flash
-// FIX: activeMode выставляется в switchMode() ДО вызова, иначе флаг брался от старого режима
-activeLocalUsb = (activeMode == MODE_USB);
+// Единый локальный плеер «SD / USB» (носитель задаётся флагом activeLocalUsb)
 isScreenDimmed = false;
 tft.setBrightness(ACTIVE_BRIGHT);
-// FIX: если общий файловый браузер показывает другой носитель — сначала останавливаем
-// текущее воспроизведение (чтобы старый SD/USB-файл не оставался открыт при смене бэкенда),
-// затем пересканируем новый носитель.
 if (!localMounted() || browseIsUsb != activeLocalUsb) {
 audio.stopSong();
 cancelCoverArt();
 if (activeLocalUsb) mountAndScanUSB(); else mountAndScanSD();
+}
+// Если выбран USB, но флешки нет — аккуратно переключаемся на microSD, если она вставлена
+if (activeLocalUsb && !usbMounted && sdMounted) {
+  activeLocalUsb = false;
+  mountAndScanSD();
 }
 if (localMounted() && !mp3Tracks.empty()) {
 playMp3Track(currentMp3);
@@ -6557,6 +6824,8 @@ needFullRedraw = true;
 void switchMode(AppMode target) {
 if (activeMode == MODE_LBOOK && target != MODE_LBOOK) {
   saveCurrentLbookProgressSafe();
+} else if (activeMode == MODE_PODCAST && target != MODE_PODCAST) {
+  saveCurrentPodcastProgressSafe();
 } else if (activeMode == MODE_BOOK && target != MODE_BOOK && audio.isRunning() && bookSource.hasChapters() && bookResumePos == 0) {
   uint32_t bpos = audio.getAudioFilePosition();
   if (bpos > 0) bookSource.saveProgress(bpos);
@@ -6570,15 +6839,11 @@ enterYandexMode();
 } else if (target == MODE_MAILRU) {
 enterMailruMode();
 } else if (target == MODE_MP3) {
-// FIX: обновляем activeMode сразу (enterMp3Mode/playMp3Track ориентируются на него)
-activeMode     = MODE_MP3;
-activeLocalUsb = false;
+activeMode = MODE_MP3;
 enterMp3Mode();
-} else if (target == MODE_USB) {
-activeMode     = MODE_USB;
-activeLocalUsb = true;
-enterMp3Mode();
-if (!localMounted()) localModeStartPending = true;
+if (activeLocalUsb && !usbMounted) localModeStartPending = true;
+} else if (target == MODE_PODCAST) {
+enterPodcastMode();
 } else if (target == MODE_BOOK) {
 enterBookMode();
 } else if (target == MODE_LBOOK) {
@@ -6600,6 +6865,8 @@ if (activeMode == MODE_BOOK && audio.isRunning() && bookSource.hasChapters()) {
   if (bpos > 0) bookSource.saveProgress(bpos);
 } else if (activeMode == MODE_LBOOK) {
   saveCurrentLbookProgressSafe();
+} else if (activeMode == MODE_PODCAST) {
+  saveCurrentPodcastProgressSafe();
 }
 cancelCoverArt();
 uiState = STATE_STANDBY;
@@ -6629,7 +6896,8 @@ if (standbyWasPlaying) {
   tft.setBrightness(ACTIVE_BRIGHT);
   if (activeMode == MODE_YANDEX) uiState = STATE_YANDEX;
   else if (activeMode == MODE_MAILRU) uiState = STATE_MAILRU;
-  else if (activeMode == MODE_MP3 || activeMode == MODE_USB) uiState = STATE_MP3;
+  else if (activeMode == MODE_MP3) uiState = STATE_MP3;
+  else if (activeMode == MODE_PODCAST) uiState = STATE_PODCAST;
   else if (activeMode == MODE_BOOK) uiState = STATE_BOOK;
   else if (activeMode == MODE_LBOOK) uiState = STATE_LBOOK;
   else uiState = STATE_RADIO;
@@ -6932,13 +7200,13 @@ else staReconnectRequested = true;
 server.send(200, "text/plain", "OK");
 });
 server.on("/api/state", HTTP_GET, []() {
-bool isRadio  = (activeMode == MODE_RADIO);
-bool isYandex = (activeMode == MODE_YANDEX);
-bool isMailru = (activeMode == MODE_MAILRU);
-bool isUsb    = (activeMode == MODE_USB);
-bool isMp3    = (activeMode == MODE_MP3);
-bool isBook   = (activeMode == MODE_BOOK);
-bool isLbook  = (activeMode == MODE_LBOOK);
+bool isRadio   = (activeMode == MODE_RADIO);
+bool isYandex  = (activeMode == MODE_YANDEX);
+bool isMailru  = (activeMode == MODE_MAILRU);
+bool isPodcast = (activeMode == MODE_PODCAST);
+bool isMp3     = (activeMode == MODE_MP3);
+bool isBook    = (activeMode == MODE_BOOK);
+bool isLbook   = (activeMode == MODE_LBOOK);
 // Потокобезопасный снимок состояния Облака Mail.ru (изменяется в netBackgroundTask)
 String mrLinkCopy, mrPlayTitleCopy, mrBrowseTitleCopy, mrCurFolderCopy, mrStatusCopy, mrErrCopy;
 bool   mrPlayIsMixCopy = false, mrHasPlayCopy = false, mrBusyCopy = false;
@@ -6960,8 +7228,11 @@ mrStatusCopy      = mrStatusText;
 mrErrCopy         = mr.lastError;
 if (netMutex) xSemaphoreGive(netMutex);
 String stName;
-if (activeMode == MODE_USB) {
-stName = "USB флешка";
+if (isPodcast) {
+stName = podcastSource.hasEpisodes() ? podcastSource.getTitle() : "Подкасты";
+if (podcastSource.getEpisodeCount() > 0) {
+  stName += " (" + String(podcastSource.getCurrentIndex() + 1) + "/" + String(podcastSource.getEpisodeCount()) + ")";
+}
 } else if (isYandex) {
 stName = "Яндекс Музыка";
 if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
@@ -6988,17 +7259,25 @@ if (lbookSource.getChapterCount() > 0) {
 } else if (isMp3) {
 String fn = (sdPlayIsMix && sdCurTrackFolder.length() > 0)
 ? ("🔀 " + sdCurTrackFolder)
-: (sdPlayTitle.length() > 0 ? sdPlayTitle : "microSD");
+: (sdPlayTitle.length() > 0 ? sdPlayTitle : localStorageName());
 stName = mp3Tracks.empty() ? fn : (fn + " (" + String(currentMp3 + 1) + "/" + String(mp3Tracks.size()) + ")");
 } else {
 stName = stations.empty() ? "Нет станций" : stations[currentStation].name;
 }
-String modeStr = isLbook ? "lbook" : (isBook ? "book" : (isUsb ? "usb" : (isYandex ? "yandex" : (isMailru ? "mailru" : (isMp3 ? "mp3" : "radio")))));
+String modeStr = isLbook ? "lbook" : (isBook ? "book" : (isPodcast ? "podcast" : (isYandex ? "yandex" : (isMailru ? "mailru" : (isMp3 ? "mp3" : "radio")))));
 String json;
 json.reserve(isRadio ? 16384 : 4096);
 json += "{";
 json += "\"fwVersion\":\"" + String(FW_VERSION) + "\",";
 json += "\"mode\":\"" + modeStr + "\",";
+json += "\"localMedia\":\"" + String(activeLocalUsb ? "usb" : "sd") + "\",";
+json += "\"sdMounted\":" + String(sdMounted ? "true" : "false") + ",";
+json += "\"podBusy\":" + String(podBusy ? "true" : "false") + ",";
+json += "\"podSearchBusy\":" + String(podSearchBusy ? "true" : "false") + ",";
+json += "\"podTitle\":\"" + jsonEscape(podcastSource.getTitle()) + "\",";
+json += "\"podEpisode\":\"" + jsonEscape(podcastSource.getCurrentEpisode() ? podcastSource.getCurrentEpisode()->title : "") + "\",";
+json += "\"podIdx\":" + String(podcastSource.getCurrentIndex()) + ",";
+json += "\"podTotal\":" + String((int)podcastSource.getEpisodeCount()) + ",";
 json += "\"standby\":" + String(uiState == STATE_STANDBY ? "true" : "false") + ",";
 json += "\"paused\":" + String(audioPaused ? "true" : "false") + ",";
 json += "\"curFav\":" + String(isCurrentItemFav() ? "true" : "false") + ",";
@@ -7156,7 +7435,8 @@ String m = server.arg("m");
 if (m == "yandex") switchMode(MODE_YANDEX);
 else if (m == "mailru") switchMode(MODE_MAILRU);
 else if (m == "mp3") switchMode(MODE_MP3);
-else if (m == "usb") switchMode(MODE_USB);
+else if (m == "usb") { activeLocalUsb = true; switchMode(MODE_MP3); }
+else if (m == "podcast") switchMode(MODE_PODCAST);
 else if (m == "book") switchMode(MODE_BOOK);
 else if (m == "lbook") switchMode(MODE_LBOOK);
 else switchMode(MODE_RADIO);
@@ -7786,6 +8066,138 @@ if (server.hasArg("id")) playStation(server.arg("id").toInt());
 server.send(200, "text/plain", "OK");
 });
 // --- API Файлового менеджера microSD (Winamp + Избранное) ---
+server.on("/api/mp3/media", HTTP_POST, []() {
+bool wantUsb = (server.hasArg("m") && server.arg("m") == "usb");
+if (wantUsb != activeLocalUsb || browseIsUsb != wantUsb || !localMounted()) {
+  if (activeMode == MODE_MP3) {
+    audio.stopSong();
+    cancelCoverArt();
+  }
+  activeLocalUsb = wantUsb;
+  if (wantUsb) mountAndScanUSB(); else mountAndScanSD();
+  if (activeMode == MODE_MP3 && uiState == STATE_MP3_MENU) { menuCursor = 0; needFullRedraw = true; }
+}
+server.send(200, "application/json",
+            "{\"ok\":" + String(localMounted() ? "true" : "false") +
+            ",\"media\":\"" + String(activeLocalUsb ? "usb" : "sd") + "\"}");
+});
+// --- API Подкастов (RSS + поиск iTunes) ---
+server.on("/api/podcast/search", HTTP_POST, []() {
+  String q = server.hasArg("q") ? server.arg("q") : "";
+  q.trim();
+  if (q.length() < 2) { server.send(400, "text/plain", "Query too short"); return; }
+  queuePodcastCmd(POD_CMD_SEARCH, q, -1);
+  server.send(200, "application/json", "{\"ok\":true,\"busy\":true}");
+});
+server.on("/api/podcast/open", HTTP_POST, []() {
+  String url = server.hasArg("url") ? server.arg("url") : "";
+  url.trim();
+  if (!url.startsWith("http")) { server.send(400, "text/plain", "Bad URL"); return; }
+  if (activeMode == MODE_PODCAST) saveCurrentPodcastProgressSafe();
+  activeMode = MODE_PODCAST;
+  uiState = STATE_PODCAST;
+  saveLastPlaybackCommon(MODE_PODCAST);
+  audio.stopSong();
+  cancelCoverArt();
+  queuePodcastCmd(POD_CMD_OPEN_PLAY, url, -1);
+  server.send(200, "application/json", "{\"ok\":true,\"busy\":true}");
+});
+server.on("/api/podcast/play", HTTP_POST, []() {
+  if (!server.hasArg("idx")) { server.send(400, "text/plain", "No idx"); return; }
+  int idx = server.arg("idx").toInt();
+  String url = server.hasArg("url") ? server.arg("url") : podcastSource.getFeedUrl();
+  if (url.length() < 8) { server.send(400, "text/plain", "No feed"); return; }
+  if (activeMode == MODE_PODCAST && url == podcastSource.getFeedUrl() && podcastSource.hasEpisodes()) {
+    if (podcastSource.setEpisode((size_t)idx)) {
+      uiState = STATE_PODCAST;
+      podcastPlayCurrentEpisode(0);
+      server.send(200, "application/json", "{\"ok\":true}");
+      return;
+    }
+  }
+  activeMode = MODE_PODCAST;
+  uiState = STATE_PODCAST;
+  saveLastPlaybackCommon(MODE_PODCAST);
+  audio.stopSong();
+  cancelCoverArt();
+  queuePodcastCmd(POD_CMD_PLAY_EPISODE, url, idx);
+  server.send(200, "application/json", "{\"ok\":true,\"busy\":true}");
+});
+server.on("/api/podcast/cmd", HTTP_POST, []() {
+  String c = server.hasArg("c") ? server.arg("c") : "";
+  if (c == "next") {
+    if (podcastSource.nextEpisode()) podcastPlayCurrentEpisode(0);
+  } else if (c == "prev") {
+    if (podcastSource.prevEpisode()) podcastPlayCurrentEpisode(0);
+  } else if (c == "pause") {
+    audio.pauseResume();
+    audioPaused = !audioPaused;
+    if (audioPaused) saveCurrentPodcastProgressSafe();
+  } else if (c == "ff") {
+    audio.setTimeOffset(30);
+    podSaveSoonAtMs = millis() + 1500UL;
+  } else if (c == "rw") {
+    audio.setTimeOffset(-30);
+    podSaveSoonAtMs = millis() + 1500UL;
+  }
+  needFullRedraw = true;
+  server.send(200, "text/plain", "OK");
+});
+server.on("/api/podcast/del", HTTP_POST, []() {
+  String url = server.hasArg("url") ? server.arg("url") : "";
+  if (url.length() < 8) { server.send(400, "text/plain", "No url"); return; }
+  bool ok = podcastSource.removeSub(url);
+  server.send(200, "application/json", ok ? "{\"ok\":true}" : "{\"ok\":false}");
+});
+server.on("/api/podcast/shelf", HTTP_GET, []() {
+  String j;
+  j.reserve(6144);
+  j += "{\"busy\":" + String(podBusy ? "true" : "false") + ",";
+  j += "\"searchBusy\":" + String(podSearchBusy ? "true" : "false") + ",";
+  j += "\"searchErr\":\"" + jsonEscape(podSearchErr) + "\",";
+  j += "\"activeUrl\":\"" + jsonEscape(podcastSource.getFeedUrl()) + "\",";
+  j += "\"activeTitle\":\"" + jsonEscape(podcastSource.getTitle()) + "\",";
+  j += "\"activeIdx\":" + String(podcastSource.getCurrentIndex()) + ",\"subs\":[";
+  const auto& subs = podcastSource.getSubs();
+  for (size_t i = 0; i < subs.size(); ++i) {
+    if (i) j += ",";
+    j += "{\"url\":\"" + jsonEscape(subs[i].feedUrl) + "\",";
+    j += "\"title\":\"" + jsonEscape(subs[i].title) + "\",";
+    j += "\"author\":\"" + jsonEscape(subs[i].author) + "\",";
+    j += "\"cover\":\"" + jsonEscape(subs[i].coverUrl) + "\",";
+    j += "\"ep\":\"" + jsonEscape(subs[i].episodeTitle) + "\",";
+    j += "\"idx\":" + String(subs[i].episodeIndex) + "}";
+  }
+  j += "],\"search\":[";
+  if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
+  for (size_t i = 0; i < podSearchResults.size(); ++i) {
+    if (i) j += ",";
+    j += "{\"url\":\"" + jsonEscape(podSearchResults[i].feedUrl) + "\",";
+    j += "\"title\":\"" + jsonEscape(podSearchResults[i].title) + "\",";
+    j += "\"author\":\"" + jsonEscape(podSearchResults[i].author) + "\",";
+    j += "\"cover\":\"" + jsonEscape(podSearchResults[i].coverUrl) + "\"}";
+  }
+  if (netMutex) xSemaphoreGive(netMutex);
+  j += "]}";
+  server.send(200, "application/json", j);
+});
+server.on("/api/podcast/episodes", HTTP_GET, []() {
+  String j;
+  j.reserve(4096);
+  j += "{\"busy\":" + String(podBusy ? "true" : "false") + ",";
+  j += "\"url\":\"" + jsonEscape(podcastSource.getFeedUrl()) + "\",";
+  j += "\"title\":\"" + jsonEscape(podcastSource.getTitle()) + "\",";
+  j += "\"author\":\"" + jsonEscape(podcastSource.getAuthor()) + "\",";
+  j += "\"cover\":\"" + jsonEscape(podcastSource.getCoverUrl()) + "\",";
+  j += "\"cur\":" + String(podcastSource.getCurrentIndex()) + ",\"episodes\":[";
+  const auto& eps = podcastSource.getEpisodes();
+  for (size_t i = 0; i < eps.size(); ++i) {
+    if (i) j += ",";
+    j += "{\"i\":" + String((int)i) + ",\"t\":\"" + jsonEscape(eps[i].title) + "\",\"d\":" + String((unsigned long)eps[i].durationSec) + "}";
+  }
+  j += "]}";
+  server.send(200, "application/json", j);
+});
 server.on("/api/mp3/dir", HTTP_GET, []() {
 if (!localMounted()) {
 server.send(200, "application/json", "{\"sdOk\":false}");
@@ -7976,7 +8388,7 @@ String c = server.arg("c");
 if (c == "next") playNextMp3Track();
 else if (c == "prev") playPrevMp3Track();
 else if (c == "pause") {
-if ((activeMode == MODE_MP3 || activeMode == MODE_USB) && !mp3Tracks.empty()) {
+if ((activeMode == MODE_MP3) && !mp3Tracks.empty()) {
 audio.pauseResume();
 audioPaused = !audioPaused;
 if (audioPaused) {
@@ -7995,7 +8407,7 @@ sdBrowseIsFavs = false;
 audio.stopSong();
 // FIX: пересканируем активный носитель (ранее всегда SD, даже в USB-режиме)
 if (activeLocalUsb) mountAndScanUSB(); else mountAndScanSD();
-if ((activeMode == MODE_MP3 || activeMode == MODE_USB) && !mp3Tracks.empty()) playMp3Track(0);
+if ((activeMode == MODE_MP3) && !mp3Tracks.empty()) playMp3Track(0);
 else needFullRedraw = true;
 }
 }
@@ -8092,6 +8504,8 @@ server.send(200, "text/plain", "OK");
 server.on("/api/reboot", HTTP_POST, []() {
 if (activeMode == MODE_LBOOK) {
   saveCurrentLbookProgressSafe();
+} else if (activeMode == MODE_PODCAST) {
+  saveCurrentPodcastProgressSafe();
 } else if (activeMode == MODE_BOOK && audio.isRunning() && bookSource.hasChapters()) {
   uint32_t bpos = (bookResumePos > 0) ? bookResumePos : audio.getAudioFilePosition();
   if (bpos > 0) bookSource.saveProgress(bpos);
@@ -8530,7 +8944,7 @@ void drawMusicScreensaver() {
 void serviceMusicScreensaver() {
 if (!musicSaverActive) return;
 const unsigned long now = millis();
-const unsigned long frameIntervalMs = (activeMode == MODE_USB) ? 90UL : 45UL;
+const unsigned long frameIntervalMs = (activeMode == MODE_MP3 && activeLocalUsb) ? 90UL : 45UL;
 if (now - lastScreensaverFrameMs < frameIntervalMs) return;
 lastScreensaverFrameMs = millis();
 const bool vuFresh = (vuLastEventMs > 0 && (millis() - vuLastEventMs < 350UL));
@@ -9014,15 +9428,16 @@ canvas.drawString("HOLD OK:MENU", 312, 26);
 drawBevelBox(4, 38, 312, 198, WA_LCD_BG, true);
 canvas.setTextDatum(TL_DATUM);
 setRussianFont(16);
-if (!localMounted() || totalItems == 0) {
+if (totalItems == 0) {
 canvas.setTextColor(WA_GOLD_HI);
 canvas.drawString(!localMounted() ? activeLocalUsb ? "USB флешка не найдена" : "microSD не найдена" : "Папка пуста", 14, 52);
 } else {
 menuCursor = constrain(menuCursor, 0, totalItems - 1);
+int hasSw      = sdMenuHasMediaSwitch();
 int hasUp      = (sdBrowseIsFavs || !sdIsAtRoot()) ? 1 : 0;
 int hasShuf    = sdMenuHasShuffle();
 int hasFavDir  = sdMenuHasFavFolder();
-int folderCnt  = sdBrowseIsFavs ? 0 : (int)sdBrowseFolders.size();
+int folderCnt  = (localMounted() && !sdBrowseIsFavs) ? (int)sdBrowseFolders.size() : 0;
 bool viewPlay  = sdIsViewingPlayDir();
 int visibleRows = 7;
 int startIdx = max(0, min(menuCursor - visibleRows / 2, totalItems - visibleRows));
@@ -9034,25 +9449,32 @@ bool sel = (idx == menuCursor);
 if (sel) {
 canvas.fillRect(8, y - 1, 298, 24, 0x0015);
 }
-if (hasUp && idx == 0) {
+if (hasSw && idx == 0) {
+canvas.setTextColor(sel ? TFT_WHITE : 0x5FBF);
+bool otherOk = activeLocalUsb ? sdMounted : usbMounted;
+String swLbl = activeLocalUsb
+  ? (String("⇄ Носитель: microSD") + (otherOk ? " (OK)" : ""))
+  : (String("⇄ Носитель: USB") + (otherOk ? " (OK)" : ""));
+canvas.drawString(swLbl, 12, y + 3);
+} else if (hasUp && idx == hasSw) {
 canvas.setTextColor(sel ? TFT_WHITE : 0xFDE8);
 canvas.drawString("..  (Назад)", 12, y + 3);
-} else if (hasShuf && idx == hasUp) {
+} else if (hasShuf && idx == hasSw + hasUp) {
 drawMiniShuffleIcon(12, y + 5, sel ? TFT_WHITE : 0x4FE8);
 canvas.setTextColor(sel ? TFT_WHITE : 0x4FE8);
 String shufLabel = (folderCnt > 0) ? "Случайно (все папки)" : "Играть случайно";
 canvas.drawString(shufLabel, 31, y + 3);
-} else if (hasFavDir && idx == hasUp + hasShuf) {
+} else if (hasFavDir && idx == hasSw + hasUp + hasShuf) {
 drawMiniStarIcon(12, y + 5, sel ? 0xFFE0 : WA_GOLD_HI);
 canvas.setTextColor(sel ? TFT_WHITE : WA_GOLD_HI);
 canvas.drawString("Избранное (" + String(localFavs().size()) + ")", 31, y + 3);
-} else if (idx < hasUp + hasShuf + hasFavDir + folderCnt) {
-int fIdx = idx - hasUp - hasShuf - hasFavDir;
+} else if (idx < hasSw + hasUp + hasShuf + hasFavDir + folderCnt) {
+int fIdx = idx - hasSw - hasUp - hasShuf - hasFavDir;
 drawMiniFolderIcon(12, y + 5, sel ? TFT_WHITE : WA_GOLD_HI);
 canvas.setTextColor(sel ? TFT_WHITE : WA_GOLD_HI);
 canvas.drawString(sanitizeForTft(sdBrowseFolders[fIdx].name), 31, y + 3);
 } else {
-int tIdx = idx - hasUp - hasShuf - hasFavDir - folderCnt;
+int tIdx = idx - hasSw - hasUp - hasShuf - hasFavDir - folderCnt;
 bool isCur = (viewPlay && !mp3Tracks.empty() && tIdx == currentMp3);
 const Mp3Track& tr = sdBrowseIsFavs ? localFavs()[tIdx] : sdBrowseTracks[tIdx];
 bool isFav = sdBrowseIsFavs || isLocalFavPath(tr.path);
@@ -9117,8 +9539,12 @@ if (uiState == STATE_LBOOK_SHELF || uiState == STATE_LBOOK_CHAPTERS) {
 drawLocalBookListScreen();
 return;
 }
-// 9. ОСНОВНОЙ ЭКРАН WI-FI РАДИО
-if (activeSourceSkin() != SOURCE_SKIN_CURRENT) {
+if (uiState == STATE_PODCAST_SHELF || uiState == STATE_PODCAST_EPISODES) {
+drawPodcastListScreen();
+return;
+}
+// 9. ОСНОВНОЙ ЭКРАН WI-FI РАДИО (и книжный/подкаст-скин)
+if (activeSourceSkin() != SOURCE_SKIN_CURRENT || uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST) {
 drawConfiguredPlayerSkin(hmBuf);
 return;
 }
@@ -9256,7 +9682,7 @@ tft.clearClipRect();
 }
 }
 // --- Настройки источников и обучение ИК-пульта ---
-static const char* sourceNames[7] = {"Радио", "Яндекс Музыка", "Облако Mail.ru", "microSD", "USB", "Книга в ухе", "Аудиокниги"};
+static const char* sourceNames[7] = {"Радио", "Яндекс Музыка", "Облако Mail.ru", "Музыка (SD/USB)", "Подкасты", "Книга в ухе", "Аудиокниги"};
 int nextEnabledSource(int from, int direction) {
 for (int step = 1; step <= 7; ++step) {
 int idx = (from + direction * step) % 7;
@@ -9344,7 +9770,7 @@ void saveStartupSettings() {
 void loadLastPlaybackState() {
   prefs.begin("lastplay", true);
   lastPlaybackValid = prefs.getBool("valid", false);
-  lastPlayedMode = (AppMode)constrain((int)prefs.getUChar("mode", (uint8_t)MODE_RADIO), 0, 4);
+  lastPlayedMode = (AppMode)constrain((int)prefs.getUChar("mode", (uint8_t)MODE_RADIO), 0, (int)MODE_LBOOK);
   lastRadioUrl = prefs.getString("rUrl", "");
   lastLocalTrackPath = prefs.getString("locTrk", "");
   lastLocalQueuePath = prefs.getString("locPath", "/");
@@ -9391,7 +9817,7 @@ void saveLastLocalPlayback() {
   lastLocalUsb = activeLocalUsb;
   lastLocalShuffle = sdShuffle;
   lastLocalMix = sdPlayIsMix;
-  saveLastPlaybackCommon(activeLocalUsb ? MODE_USB : MODE_MP3);
+  saveLastPlaybackCommon(MODE_MP3);
   prefs.begin("lastplay", false);
   prefs.putString("locTrk", lastLocalTrackPath);
   prefs.putString("locPath", lastLocalQueuePath);
@@ -9432,7 +9858,7 @@ void saveLastMailruPlayback(const String& trackWl, const String& playWl, const S
 }
 bool restoreLastLocalPlayback() {
   activeLocalUsb = lastLocalUsb;
-  activeMode = activeLocalUsb ? MODE_USB : MODE_MP3;
+  activeMode = MODE_MP3;
   if (!localMounted()) {
     if (activeLocalUsb) startupLocalRestorePending = true;
     return false;
@@ -9983,15 +10409,15 @@ static void drawSourceTileIcon(int idx, int cx, int cy, bool sel) {
       for (int p = 0; p < 4; ++p) canvas.fillRect(cx - 7 + p * 4, cy - 9, 2, 5, pinCol);
       break;
     }
-    case 4: { // USB
-      uint16_t c = sel ? 0x87FF : 0x4F7F;
-      canvas.fillRect(cx - 1, cy - 8, 3, 19, c);
-      canvas.fillTriangle(cx - 4, cy - 7, cx + 4, cy - 7, cx, cy - 13, c);
-      canvas.drawLine(cx, cy + 3, cx - 7, cy - 2, c);
-      canvas.fillCircle(cx - 8, cy - 4, 2, c);
-      canvas.drawLine(cx, cy + 1, cx + 7, cy - 4, c);
-      canvas.fillRect(cx + 5, cy - 7, 5, 5, c);
-      canvas.fillCircle(cx, cy + 11, 3, c);
+    case 4: { // Подкасты (микрофон + радиоволны)
+      uint16_t micCol = sel ? TFT_WHITE : 0xD5BF;
+      uint16_t wavCol = sel ? 0xFFE0 : 0xB39F;
+      canvas.fillRoundRect(cx - 4, cy - 11, 9, 14, 4, micCol);
+      canvas.drawArc(cx, cy - 1, 7, 8, 10, 170, micCol);
+      canvas.drawFastVLine(cx, cy + 7, 5, micCol);
+      canvas.drawFastHLine(cx - 5, cy + 12, 11, micCol);
+      canvas.drawArc(cx, cy - 4, 11, 12, 150, 210, wavCol);
+      canvas.drawArc(cx, cy - 4, 11, 12, 330, 30, wavCol);
       break;
     }
     case 5: { // Книга в ухе
@@ -10062,15 +10488,15 @@ void drawSourceMenuScreen() {
     0x2E7B, // 0 Радио
     0xFE60, // 1 Яндекс
     0x3C9F, // 2 Mail.ru
-    0x3E6E, // 3 microSD
-    0x4F7F, // 4 USB
+    0x3E6E, // 3 SD / USB
+    0xB39F, // 4 Подкасты
     0xDE27, // 5 Книга в ухе
     0xE546, // 6 Аудиокниги SD/USB
     0x7BEF, // 7 Настройки
     0xC228  // 8 Назад
   };
   static const char* shortLabels[9] = {
-    "Радио", "Яндекс", "Облако", "microSD", "USB", "Кн. в ухе", "Аудиокниги", "Настройки", "Назад"
+    "Радио", "Яндекс", "Облако", "SD / USB", "Подкасты", "Кн. в ухе", "Аудиокниги", "Настройки", "Назад"
   };
 
   const int cols = 3, tileW = 96, tileH = 52, gapX = 7, gapY = 6, startX = 9, startY = 34;
@@ -10106,8 +10532,8 @@ void drawSourceMenuScreen() {
     canvas.setTextColor(sel ? TFT_WHITE : 0xCE79);
     canvas.drawString(shortLabels[mode], x + tileW / 2, y + tileH - 9);
 
-    if (mode == MODE_USB || mode == MODE_MP3) {
-      bool mounted = (mode == MODE_USB) ? usbMounted : sdMounted;
+    if (mode == MODE_MP3) {
+      bool mounted = sdMounted || usbMounted;
       canvas.fillRoundRect(x + tileW - 24, y + 5, 20, 11, 3, mounted ? 0x1B86 : 0x48E3);
       canvas.setTextColor(mounted ? 0x67F0 : 0xFBC0);
       canvas.drawString(mounted ? "OK" : "нет", x + tileW - 14, y + 10);
@@ -10639,7 +11065,7 @@ void exitEqualizerToPlayer() {
 saveEqualizerSettings();
 if (activeMode == MODE_YANDEX) uiState = STATE_YANDEX;
 else if (activeMode == MODE_MAILRU) uiState = STATE_MAILRU;
-else if (activeMode == MODE_MP3 || activeMode == MODE_USB) uiState = STATE_MP3;
+else if (activeMode == MODE_MP3) uiState = STATE_MP3;
 else uiState = STATE_RADIO;
 needFullRedraw = true;
 }
@@ -10651,7 +11077,7 @@ case STATE_MAILRU_MENU:
 case STATE_MP3_MENU:
 if (activeMode == MODE_YANDEX) uiState = STATE_YANDEX;
 else if (activeMode == MODE_MAILRU) uiState = STATE_MAILRU;
-else if (activeMode == MODE_MP3 || activeMode == MODE_USB) uiState = STATE_MP3;
+else if (activeMode == MODE_MP3) uiState = STATE_MP3;
 else uiState = STATE_RADIO;
 break;
 case STATE_RADIO_ACTION:  uiState = STATE_RADIO_MENU;   break;
@@ -10662,7 +11088,7 @@ case STATE_YANDEX_TRACKS: uiState = STATE_YANDEX_MENU;  break;
 case STATE_SOURCE_MENU:
 if (activeMode == MODE_YANDEX) uiState = STATE_YANDEX;
 else if (activeMode == MODE_MAILRU) uiState = STATE_MAILRU;
-else if (activeMode == MODE_MP3 || activeMode == MODE_USB) uiState = STATE_MP3;
+else if (activeMode == MODE_MP3) uiState = STATE_MP3;
 else uiState = STATE_RADIO;
 break;
 case STATE_SETTINGS:      uiState = STATE_SOURCE_MENU; break;
@@ -10691,7 +11117,7 @@ if (activeMode == MODE_RADIO) {
 // Для живого потока пауза = остановка/переподключение (надёжнее, чем pauseResume)
 if (audioPaused) { playStation(currentStation); }
 else { audio.stopSong(); audioPaused = true; }
-} else if ((activeMode == MODE_MP3 || activeMode == MODE_USB) && !mp3Tracks.empty()) {
+} else if ((activeMode == MODE_MP3) && !mp3Tracks.empty()) {
 audio.pauseResume(); audioPaused = !audioPaused;
 } else if (activeMode == MODE_YANDEX && !ymBusy) {
 audio.pauseResume(); audioPaused = !audioPaused;
@@ -10735,7 +11161,7 @@ applyEqualizerSettings();
 needFullRedraw = true;
 }
 void irDoShuffle() {
-if (activeMode == MODE_MP3 || activeMode == MODE_USB) {
+if (activeMode == MODE_MP3) {
 sdShuffle = !sdShuffle;
 saveLastLocalPlayback();
 showToast(sdShuffle ? "Случайный порядок ВКЛ" : "Случайный порядок ВЫКЛ", sdShuffle);
@@ -10758,7 +11184,7 @@ void irDoSkip(int dir) {
 if (uiState == STATE_STANDBY) { exitStandby(); return; }
 if (activeMode == MODE_RADIO) {
 playStation(currentStation + dir);
-} else if ((activeMode == MODE_MP3 || activeMode == MODE_USB) && !mp3Tracks.empty()) {
+} else if ((activeMode == MODE_MP3) && !mp3Tracks.empty()) {
 if (dir > 0) playNextMp3Track(); else playPrevMp3Track();
 } else if (activeMode == MODE_YANDEX && !ymBusy) {
 audio.stopSong(); cancelCoverArt();
@@ -10809,7 +11235,7 @@ case IR_SRC_RADIO:     irSelectSource(MODE_RADIO);  break;
 case IR_SRC_YANDEX:    irSelectSource(MODE_YANDEX); break;
 case IR_SRC_MAILRU:    irSelectSource(MODE_MAILRU); break;
 case IR_SRC_SD:        irSelectSource(MODE_MP3);    break;
-case IR_SRC_USB:       irSelectSource(MODE_USB);    break;
+case IR_SRC_USB:       irSelectSource(MODE_PODCAST); break;
 case IR_SRC_NEXT:
 if (uiState == STATE_STANDBY) exitStandby(); else cycleNextMode();
 break;
@@ -10933,7 +11359,7 @@ if (startupMode == 0 && lastPlaybackValid) {
       if (stations[i].url == lastRadioUrl) { currentStation = i; break; }
     }
   }
-  if (activeMode == MODE_USB || activeMode == MODE_MP3) activeLocalUsb = (activeMode == MODE_USB);
+  if (activeMode == MODE_MP3) activeLocalUsb = lastLocalUsb;
 }
 if (!sourceEnabled[(int)activeMode]) { for(int i=0;i<6;i++) if(sourceEnabled[i]) { activeMode=(AppMode)i; break; } }
 #if ENABLE_IR_REMOTE
@@ -10952,6 +11378,7 @@ ym.init();
 mr.init();
 bookSource.begin();
 lbookSource.begin();
+podcastSource.begin();
 mountAndScanSD();
 loadAllFavorites();
 #if ENABLE_USB_HOST
@@ -11021,13 +11448,13 @@ if (standbyOnBoot) {
 } else if (activeMode == MODE_LBOOK) {
   beginWifiConnectionBackground();
   enterLocalBookMode();
-} else if (activeMode == MODE_MP3 || activeMode == MODE_USB) {
+} else if (activeMode == MODE_MP3) {
   beginWifiConnectionBackground(); // локальное воспроизведение не ждёт Wi-Fi
-  activeLocalUsb = (activeMode == MODE_USB);
-  if (activeMode == MODE_MP3) {
+  activeLocalUsb = lastLocalUsb;
+  if (!activeLocalUsb) {
     if (!restoreLastLocalPlayback()) enterMp3Mode();
   } else {
-    startupLocalRestorePending = lastPlaybackValid && lastPlayedMode == MODE_USB;
+    startupLocalRestorePending = lastPlaybackValid && lastPlayedMode == MODE_MP3 && lastLocalUsb;
     localModeStartPending = !startupLocalRestorePending;
     if (usbMounted) {
       mountAndScanUSB();
@@ -11035,9 +11462,7 @@ if (standbyOnBoot) {
         if (!restoreLastLocalPlayback()) { startupLocalRestorePending = false; enterMp3Mode(); }
       } else enterMp3Mode();
     } else {
-      // Не ждём Wi-Fi и не оставляем случайный экран: показываем USB-плеер,
-      // а восстановление продолжится сразу после монтирования флешки.
-      startupLocalRestorePending = lastPlaybackValid && lastPlayedMode == MODE_USB;
+      startupLocalRestorePending = lastPlaybackValid && lastPlayedMode == MODE_MP3 && lastLocalUsb;
       enterMp3Mode();
     }
   }
@@ -11089,7 +11514,7 @@ static unsigned long lastReconnectMs = 0;
 if (!wifiNow) {
 if (wasWifiConnected) {
 wasWifiConnected = false;
-if (activeMode != MODE_MP3 && activeMode != MODE_USB && activeMode != MODE_LBOOK) audio.stopSong();
+if (activeMode != MODE_MP3 && activeMode != MODE_LBOOK) audio.stopSong();
 needFullRedraw = true;
 }
 if (wifiBackgroundConnect && !wifiCreds.empty()) {
@@ -11141,7 +11566,7 @@ streamRawTitle = "";
 needFullRedraw = true;
 }
 if (uiState != STATE_STANDBY) {
-if (activeMode == MODE_USB || (activeMode == MODE_LBOOK && lbookSource.isBookUsb())) {
+if ((activeMode == MODE_MP3 && activeLocalUsb) || (activeMode == MODE_LBOOK && lbookSource.isBookUsb())) {
   if (audio.isRunning() && !usbStreamReady) {
     for (int step = 0; step < 16 && audio.isRunning() && !usbStreamReady; ++step) {
       uint32_t beforeFill = audio.inBufferFilled();
@@ -11157,7 +11582,7 @@ if (activeMode == MODE_USB || (activeMode == MODE_LBOOK && lbookSource.isBookUsb
   }
 } else if (activeMode == MODE_MP3 || activeMode == MODE_LBOOK || wifiNow) {
   audio.loop();
-  if ((activeMode == MODE_BOOK || activeMode == MODE_RADIO || activeMode == MODE_YANDEX || activeMode == MODE_MAILRU) && audio.isRunning() && audio.inBufferFree() > 16384) {
+  if ((activeMode == MODE_BOOK || activeMode == MODE_PODCAST || activeMode == MODE_RADIO || activeMode == MODE_YANDEX || activeMode == MODE_MAILRU) && audio.isRunning() && audio.inBufferFree() > 16384) {
     const uint32_t t0 = millis();
     for (int step = 0; step < 3 && audio.isRunning() && audio.inBufferFree() > 16384 && (millis() - t0) < 12; ++step) {
       uint32_t before = audio.inBufferFilled();
@@ -11292,10 +11717,56 @@ if (lbookEofPending) {
     }
   }
 }
+// --- Обработка Подкастов (RSS-результат, восстановление позиции, автосохранение, EOF) ---
+servicePodcastResult();
+if (podResumePos > 0 && activeMode == MODE_PODCAST) {
+  const unsigned long nowR = millis();
+  if (audio.isRunning() && audio.getBitRate() > 0 && audio.getFileSize() > 0 && audio.getAudioFileDuration() > 0) {
+    uint32_t fsize = audio.getFileSize();
+    if (podResumePos >= fsize) {
+      podResumePos = 0;
+    } else if (podResumeRetryAtMs == 0 || (long)(nowR - podResumeRetryAtMs) >= 0) {
+      if (audio.setAudioFilePosition(podResumePos)) {
+        Serial.printf("[Podcast] resumed at %u bytes\n", (unsigned)podResumePos);
+        podResumePos = 0;
+      } else if (podResumeWaitStartMs > 0 && (nowR - podResumeWaitStartMs) > 8000UL) {
+        podResumePos = 0;
+      } else {
+        podResumeRetryAtMs = nowR + 60UL;
+      }
+    }
+  } else if (podResumeWaitStartMs > 0 && (nowR - podResumeWaitStartMs) > 8000UL) {
+    podResumePos = 0;
+  }
+}
+if (activeMode == MODE_PODCAST && uiState != STATE_STANDBY && !audioPaused && audio.isRunning() && podResumePos == 0) {
+  static unsigned long lastPodSaveMs = 0;
+  const unsigned long nowS = millis();
+  const bool soonDue = (podSaveSoonAtMs > 0 && (long)(nowS - podSaveSoonAtMs) >= 0);
+  if (soonDue || (nowS - lastPodSaveMs > 15000UL)) {
+    lastPodSaveMs = nowS;
+    if (soonDue) podSaveSoonAtMs = 0;
+    saveCurrentPodcastProgressSafe();
+  }
+}
+if (podEofPending) {
+  podEofPending = false;
+  if (activeMode == MODE_PODCAST && uiState != STATE_STANDBY) {
+    audio.stopSong();
+    podResumePos = 0;
+    if (podcastSource.nextEpisode()) {
+      podcastPlayCurrentEpisode(0);
+    } else {
+      podcastSource.saveProgress(0);
+      audioPaused = true;
+      needFullRedraw = true;
+    }
+  }
+}
 // Автопереход к следующему треку по окончании MP3
 if (mp3EofPending) {
 mp3EofPending = false;
-if ((activeMode == MODE_MP3 || activeMode == MODE_USB) && uiState != STATE_STANDBY && !mp3Tracks.empty()) {
+if ((activeMode == MODE_MP3) && uiState != STATE_STANDBY && !mp3Tracks.empty()) {
 playNextMp3Track();
 }
 }
@@ -11482,8 +11953,15 @@ if (bCount > 0) {
     menuLastActivity = nowEnc;
     needFullRedraw = true;
   }
+} else if (uiState == STATE_PODCAST_SHELF || uiState == STATE_PODCAST_EPISODES) {
+  int pCount = (uiState == STATE_PODCAST_SHELF) ? ((int)podcastSource.getSubs().size() + 1) : ((int)podcastSource.getEpisodeCount() + 2);
+  if (pCount > 0) {
+    podMenuCursor = ((podMenuCursor + encDelta) % pCount + pCount) % pCount;
+    menuLastActivity = nowEnc;
+    needFullRedraw = true;
+  }
 } else if (uiState == STATE_RADIO || uiState == STATE_MP3 ||
-uiState == STATE_YANDEX || uiState == STATE_MAILRU || uiState == STATE_BOOK || uiState == STATE_LBOOK) {
+uiState == STATE_YANDEX || uiState == STATE_MAILRU || uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST) {
 // На экранах воспроизведения вращение энкодера плавно регулирует громкость (1 щелчок = 1 шаг)
 int newVol = constrain(volume + encDelta, 0, 21);
 if (newVol != volume) {
@@ -11523,10 +12001,47 @@ lastEncMenuMs = nowEnc;
 }
 if (uiState != STATE_STANDBY) {
 bool isPlaybackScreen = (uiState == STATE_RADIO || uiState == STATE_MP3 ||
-uiState == STATE_YANDEX || uiState == STATE_MAILRU || uiState == STATE_BOOK || uiState == STATE_LBOOK);
+uiState == STATE_YANDEX || uiState == STATE_MAILRU || uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST);
 bool isTrackCtxPopup  = (uiState == STATE_YANDEX_ACTION || uiState == STATE_MAILRU_ACTION || uiState == STATE_MP3_ACTION);
 if (isPlaybackScreen) {
-if (uiState == STATE_LBOOK) {
+if (uiState == STATE_PODCAST) {
+  if (irUpSteps > 0 && !screensaverWakeGuardActive()) {
+    audio.setTimeOffset(30);
+    podSaveSoonAtMs = millis() + 1500UL;
+    irUpSteps = 0;
+    needFullRedraw = true;
+  }
+  if (irDownSteps > 0 && !screensaverWakeGuardActive()) {
+    audio.setTimeOffset(-30);
+    podSaveSoonAtMs = millis() + 1500UL;
+    irDownSteps = 0;
+    needFullRedraw = true;
+  }
+  BtnEvent upEvP = btnUp.pollEventDouble(TRACK_LONG_PRESS_MS, DOUBLE_TAP_MS);
+  if (upEvP != BTN_NONE) noteUserActivity();
+  if (!screensaverWakeGuardActive()) {
+    if (upEvP == BTN_SHORT || upEvP == BTN_DOUBLE) {
+      audio.setTimeOffset(30);
+      podSaveSoonAtMs = millis() + 1500UL;
+      needFullRedraw = true;
+    } else if (upEvP == BTN_LONG) {
+      if (podcastSource.nextEpisode()) podcastPlayCurrentEpisode(0);
+      needFullRedraw = true;
+    }
+  }
+  BtnEvent dnEvP = btnDown.pollEventDouble(TRACK_LONG_PRESS_MS, DOUBLE_TAP_MS);
+  if (dnEvP != BTN_NONE) noteUserActivity();
+  if (!screensaverWakeGuardActive()) {
+    if (dnEvP == BTN_SHORT || dnEvP == BTN_DOUBLE) {
+      audio.setTimeOffset(-30);
+      podSaveSoonAtMs = millis() + 1500UL;
+      needFullRedraw = true;
+    } else if (dnEvP == BTN_LONG) {
+      if (podcastSource.prevEpisode()) podcastPlayCurrentEpisode(0);
+      needFullRedraw = true;
+    }
+  }
+} else if (uiState == STATE_LBOOK) {
   if (irUpSteps > 0 && !screensaverWakeGuardActive()) {
     audio.setTimeOffset(30);
     lbookSaveSoonAtMs = millis() + 1500UL;
@@ -11882,6 +12397,10 @@ needFullRedraw = true;
   if (uiState == STATE_LBOOK_CHAPTERS) { uiState = STATE_LBOOK_SHELF; lbookMenuCursor = 0; }
   else { uiState = STATE_LBOOK; }
   needFullRedraw = true;
+} else if (uiState == STATE_PODCAST_SHELF || uiState == STATE_PODCAST_EPISODES) {
+  if (uiState == STATE_PODCAST_EPISODES) { uiState = STATE_PODCAST_SHELF; podMenuCursor = 0; }
+  else { uiState = STATE_PODCAST; }
+  needFullRedraw = true;
 } else if (uiState == STATE_BOOK_MENU || uiState == STATE_BOOK_CHAPTERS) {
 // Долгое нажатие в книжном списке = назад
 if (bookScreen == BOOK_SCR_CARD) {
@@ -11910,15 +12429,16 @@ else if(sourceMenuCursor==n+1) {
   else if(activeMode==MODE_MAILRU) uiState=STATE_MAILRU;
   else if(activeMode==MODE_BOOK) uiState=STATE_BOOK;
   else if(activeMode==MODE_LBOOK) uiState=STATE_LBOOK;
+  else if(activeMode==MODE_PODCAST) uiState=STATE_PODCAST;
   else uiState=STATE_MP3;
 }
 else if(n>0) {
   AppMode target = (AppMode)visible[sourceMenuCursor];
   if (startupSourceMenuActive) {
     startupSourceMenuActive = false;
-    if (target == MODE_MP3 || target == MODE_USB || target == MODE_LBOOK) {
+    if (target == MODE_MP3 || target == MODE_LBOOK) {
       switchMode(target);
-      if (target == MODE_USB && !usbMounted) localModeStartPending = true;
+      if (target == MODE_MP3 && activeLocalUsb && !usbMounted) localModeStartPending = true;
     } else if (WiFi.status() == WL_CONNECTED) {
       switchMode(target);
     } else {
@@ -12082,6 +12602,51 @@ uiState = STATE_RADIO_MENU;
 menuLastActivity = millis();
 needFullRedraw = true;
 }
+} else if (uiState == STATE_PODCAST) {
+  podMenuCursor = 0;
+  uiState = STATE_PODCAST_SHELF;
+  menuLastActivity = millis();
+  needFullRedraw = true;
+} else if (uiState == STATE_PODCAST_SHELF) {
+  const auto& subs = podcastSource.getSubs();
+  if (podMenuCursor == 0) {
+    uiState = STATE_PODCAST;
+  } else {
+    int sIdx = podMenuCursor - 1;
+    if (sIdx >= 0 && sIdx < (int)subs.size()) {
+      if (subs[sIdx].feedUrl == podcastSource.getFeedUrl() && podcastSource.hasEpisodes()) {
+        podMenuCursor = 1 + constrain(podcastSource.getCurrentIndex(), 0, max(0, (int)podcastSource.getEpisodeCount() - 1));
+        uiState = STATE_PODCAST_EPISODES;
+      } else {
+        saveCurrentPodcastProgressSafe();
+        uiState = STATE_PODCAST;
+        audio.stopSong();
+        cancelCoverArt();
+        queuePodcastCmd(POD_CMD_OPEN_PLAY, subs[sIdx].feedUrl, -1);
+      }
+    }
+  }
+  menuLastActivity = millis();
+  needFullRedraw = true;
+} else if (uiState == STATE_PODCAST_EPISODES) {
+  int epCount = (int)podcastSource.getEpisodeCount();
+  if (podMenuCursor == 0) {
+    uiState = STATE_PODCAST_SHELF;
+    podMenuCursor = 0;
+  } else if (podMenuCursor > epCount) {
+    podcastSource.removeSub(podcastSource.getFeedUrl());
+    showToast("Подписка удалена", true);
+    uiState = STATE_PODCAST_SHELF;
+    podMenuCursor = 0;
+  } else {
+    int epIdx = podMenuCursor - 1;
+    if (podcastSource.setEpisode((size_t)epIdx)) {
+      uiState = STATE_PODCAST;
+      podcastPlayCurrentEpisode(0);
+    }
+  }
+  menuLastActivity = millis();
+  needFullRedraw = true;
 } else if (uiState == STATE_LBOOK) {
   lbookMenuCursor = 0;
   uiState = STATE_LBOOK_SHELF;
@@ -12401,13 +12966,14 @@ needFullRedraw = true;
 } else if (uiState == STATE_MP3) {
 if (!localMounted()) { if(activeLocalUsb) mountAndScanUSB(); else mountAndScanSD(); }
 uiState = STATE_MP3_MENU;
+int hasSw     = sdMenuHasMediaSwitch();
 int hasUp     = (sdBrowseIsFavs || !sdIsAtRoot()) ? 1 : 0;
 int hasShuf   = sdMenuHasShuffle();
 int hasFavDir = sdMenuHasFavFolder();
-int fCnt      = sdBrowseIsFavs ? 0 : (int)sdBrowseFolders.size();
-int tCnt      = sdBrowseIsFavs ? (int)localFavs().size() : (int)sdBrowseTracks.size();
-if (sdIsViewingPlayDir() && !mp3Tracks.empty() && currentMp3 >= 0 && currentMp3 < tCnt) {
-menuCursor = hasUp + hasShuf + hasFavDir + fCnt + currentMp3;
+int fCnt      = (localMounted() && !sdBrowseIsFavs) ? (int)sdBrowseFolders.size() : 0;
+int tCnt      = localMounted() ? (sdBrowseIsFavs ? (int)localFavs().size() : (int)sdBrowseTracks.size()) : 0;
+if (localMounted() && sdIsViewingPlayDir() && !mp3Tracks.empty() && currentMp3 >= 0 && currentMp3 < tCnt) {
+menuCursor = hasSw + hasUp + hasShuf + hasFavDir + fCnt + currentMp3;
 } else {
 menuCursor = 0;
 }
@@ -12415,15 +12981,25 @@ menuLastActivity = millis();
 needFullRedraw = true;
 } else if (uiState == STATE_MP3_MENU) {
 int totalItems = sdMenuTotalItems();
-if (!localMounted() || totalItems == 0) {
+if (totalItems == 0) {
 uiState = STATE_MP3;
 needFullRedraw = true;
 } else {
+int hasSw     = sdMenuHasMediaSwitch();
 int hasUp     = (sdBrowseIsFavs || !sdIsAtRoot()) ? 1 : 0;
 int hasShuf   = sdMenuHasShuffle();
 int hasFavDir = sdMenuHasFavFolder();
-int fCnt      = sdBrowseIsFavs ? 0 : (int)sdBrowseFolders.size();
-if (hasUp && menuCursor == 0) {
+int fCnt      = (localMounted() && !sdBrowseIsFavs) ? (int)sdBrowseFolders.size() : 0;
+if (hasSw && menuCursor == 0) {
+audio.stopSong();
+cancelCoverArt();
+activeLocalUsb = !activeLocalUsb;
+if (activeLocalUsb) mountAndScanUSB(); else mountAndScanSD();
+showToast(activeLocalUsb ? "Носитель: USB" : "Носитель: microSD", localMounted());
+menuCursor = 0;
+menuLastActivity = millis();
+needFullRedraw = true;
+} else if (hasUp && menuCursor == hasSw) {
 if (sdBrowseIsFavs) {
 sdBrowseIsFavs = false;
 } else {
@@ -12433,22 +13009,23 @@ if (parent.length() > 0) openSdDirectory(parent);
 menuCursor = 0;
 menuLastActivity = millis();
 needFullRedraw = true;
-} else if (hasShuf && menuCursor == hasUp) {
+} else if (hasShuf && menuCursor == hasSw + hasUp) {
 if (sdBrowseIsFavs) playSdFavs(0, true);
 else playSdShuffle(sdBrowsePath);
-} else if (hasFavDir && menuCursor == hasUp + hasShuf) {
+} else if (hasFavDir && menuCursor == hasSw + hasUp + hasShuf) {
 sdBrowseIsFavs = true;
 menuCursor = 0;
 menuLastActivity = millis();
 needFullRedraw = true;
-} else if (menuCursor < hasUp + hasShuf + hasFavDir + fCnt) {
-int fIdx = menuCursor - hasUp - hasShuf - hasFavDir;
-openSdDirectory(sdBrowseFolders[fIdx].fullPath);
+} else if (menuCursor < hasSw + hasUp + hasShuf + hasFavDir + fCnt) {
+int fIdx = menuCursor - hasSw - hasUp - hasShuf - hasFavDir;
+String targetPath = sdBrowseFolders[fIdx].fullPath;
+openSdDirectory(targetPath);
 menuCursor = 0;
 menuLastActivity = millis();
 needFullRedraw = true;
 } else {
-int tIdx = menuCursor - hasUp - hasShuf - hasFavDir - fCnt;
+int tIdx = menuCursor - hasSw - hasUp - hasShuf - hasFavDir - fCnt;
 if (sdIsViewingPlayDir() && !mp3Tracks.empty() && tIdx == currentMp3) {
 audio.pauseResume();
 audioPaused = !audioPaused;
@@ -12495,7 +13072,7 @@ uiState == STATE_MP3_MENU    || uiState == STATE_MP3_ACTION);
 if (isAnyMenu && (millis() - menuLastActivity > menuLimitMs)) {
 if (activeMode == MODE_YANDEX) uiState = STATE_YANDEX;
 else if (activeMode == MODE_MAILRU) uiState = STATE_MAILRU;
-else if (activeMode == MODE_MP3 || activeMode == MODE_USB) uiState = STATE_MP3;
+else if (activeMode == MODE_MP3) uiState = STATE_MP3;
 else uiState = STATE_RADIO;
 needFullRedraw = true;
 }
@@ -12513,11 +13090,11 @@ if (needFullRedraw) {
 needFullRedraw = false;
 renderFullScreen();
 lastVuMs = millis();
-if ((activeMode == MODE_USB || (activeMode == MODE_LBOOK && lbookSource.isBookUsb())) && uiState != STATE_STANDBY) audio.loop();
+if (((activeMode == MODE_MP3 && activeLocalUsb) || (activeMode == MODE_LBOOK && lbookSource.isBookUsb())) && uiState != STATE_STANDBY) audio.loop();
 } else if (musicSaverActive) {
 serviceMusicScreensaver();
-if (activeMode == MODE_USB && uiState != STATE_STANDBY) audio.loop();
-} else if ((uiState == STATE_BOOK || uiState == STATE_LBOOK) && (millis() - lastVuMs >= 1000UL)) {
+if (activeMode == MODE_MP3 && activeLocalUsb && uiState != STATE_STANDBY) audio.loop();
+} else if ((uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST) && (millis() - lastVuMs >= 1000UL)) {
 lastVuMs = millis();
 updateBookLiveBar();
 if (activeMode == MODE_LBOOK && lbookSource.isBookUsb() && uiState != STATE_STANDBY) audio.loop();
@@ -12526,6 +13103,6 @@ uiState == STATE_MAILRU || uiState == STATE_MP3) &&
 (millis() - lastVuMs >= ((uiState == STATE_RADIO && (activeSourceSkin() == 21 || activeSourceSkin() == 22)) ? 5000UL : VU_REFRESH_MS))) {
 lastVuMs = millis();
 updateLiveElements();
-if (activeMode == MODE_USB && uiState != STATE_STANDBY) audio.loop();
+if (activeMode == MODE_MP3 && activeLocalUsb && uiState != STATE_STANDBY) audio.loop();
 }
 }

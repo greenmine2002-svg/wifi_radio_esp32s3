@@ -15,11 +15,11 @@
 - **ИК-приёмник TSOP4838**: `IR_RECEIVE_PIN=2`. **LED Standby**: `GPIO 47`.
 
 ## 2. Архитектура и файлы
-- **7 режимов (`AppMode`)**: `MODE_RADIO`, `MODE_YANDEX`, `MODE_MAILRU`, `MODE_MP3` (SD), `MODE_USB`, `MODE_BOOK` (Книга в ухе), `MODE_LBOOK` (Аудиокниги SD/USB).
+- **7 режимов (`AppMode`)**: `MODE_RADIO`, `MODE_YANDEX`, `MODE_MAILRU`, `MODE_MP3` (единый SD/USB), `MODE_PODCAST` (Подкасты RSS), `MODE_BOOK` (Книга в ухе), `MODE_LBOOK` (Аудиокниги SD/USB).
 - `wifi_radio.ino` — основной скетч (явные типы и прототипы вверху файла — не переносить ниже!).
 - `src/config.h` — пины, тайминги, флаги, лимиты.
 - `src/web_ui.h` — веб-интерфейс в `PROGMEM` (7 вкладок + Настройки + OTA `/api/ota`).
-- `src/net/` — `yandex_music.h`, `mailru_cloud.h`, `knigavuhe_source.h/.cpp`, `local_book_source.h`, `usb_audio_fs.h`.
+- `src/net/` — `yandex_music.h`, `mailru_cloud.h`, `knigavuhe_source.h/.cpp`, `local_book_source.h`, `podcast_source.h/.cpp`, `usb_audio_fs.h`.
 - `src/skins/` — `player_skins.h/.cpp` (0, 1, 11, 12 + круговая `drawSkinMarquee`), `cassette_skin.h` (20), `radio_skin.h` (21/22), `book_skin.h`.
 - `src/ui/` — `default_stations.h`, `boot_xp.h`, `font_aa_vlw.h`, `screensavers.h`, `screensaver_cover.h`.
 - **Фоновая задача `netBackgroundTask` (Core 1, стек 16384)**: Яндекс, Mail.ru, KnigaVUhe, погода Open-Meteo, обложки; синхронизация через `netMutex` и счётчики поколений.
@@ -42,7 +42,7 @@
 - Локальный Git в `e:\Arduino\wifi_radio`, ветка `main`; удалённый репозиторий не настраивать без запроса.
 - Коммит изменений прошивки создавать **только после успешной сборки и успешной загрузки на плату** (USB или OTA). Документационные изменения коммитить сразу после проверки.
 - В коммит включать только файлы текущей задачи; не трогать незакоммиченные пользовательские файлы (`src/ui/screensavers.h`, `src/ui/screensaver_cover.h`) и релизные `.zip` без запроса.
-- **Версионирование (`FW_VERSION` в `wifi_radio.ino`)**: текущая версия — `v39.7`. При каждом следующем обновлении прошивки повышать минорную версию (`v39.8`, `v39.9`, …) и указывать её в `FW_VERSION`, в `src/web_ui.h`, в `GEMINI.md` и в сообщении коммита.
+- **Версионирование (`FW_VERSION` в `wifi_radio.ino`)**: текущая версия — `v39.8`. При каждом следующем обновлении прошивки повышать минорную версию (`v39.9`, `v39.10`, …) и указывать её в `FW_VERSION`, в `src/web_ui.h`, в `GEMINI.md` и в сообщении коммита.
 - **Релизные архивы**: при каждом обновлении прошивки формировать новый архив `wifi_radio_vXX.X.zip` с прошивками для **обоих экранов** (`ST7789V/` и `ILI9341/`, в каждой `*_app.bin` и `*_factory.bin`) и всегда вкладывать `README_vXX.X.txt` со списком изменений и краткой инструкцией по прошивке (OTA по Wi-Fi и USB `DIO`, `16MB`, `0x10000` / `0x0000`).
 
 ## 5. ПК-утилита: конвертер книг в MP3 (`tools/book_tts/`)

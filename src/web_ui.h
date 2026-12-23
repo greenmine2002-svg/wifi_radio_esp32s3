@@ -1084,8 +1084,8 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <button id="tabRadio" onclick="openTab('radio')"><span class="tab-dot"></span>Радио</button>
       <button id="tabYandex" onclick="openTab('yandex')"><span class="tab-dot"></span>Яндекс</button>
       <button id="tabMailru" onclick="openTab('mailru')"><span class="tab-dot"></span>Облако</button>
-      <button id="tabMp3" onclick="openTab('mp3')"><span class="tab-dot"></span>MP3 (SD)</button>
-      <button id="tabUsb" onclick="openTab('usb')"><span class="tab-dot"></span>USB</button>
+      <button id="tabMp3" onclick="openTab('mp3')"><span class="tab-dot"></span>SD / USB</button>
+      <button id="tabPodcast" onclick="openTab('podcast')"><span class="tab-dot"></span>Подкасты</button>
       <button id="tabBook" onclick="openTab('book')"><span class="tab-dot"></span>Книга в ухе</button>
       <button id="tabLbook" onclick="openTab('lbook')"><span class="tab-dot"></span>Аудиокниги</button>
       <button id="tabSettings" onclick="setSettingsView()">Настройки</button>
@@ -1239,8 +1239,8 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
         <div class="setting-row"><span>Радио</span><label class="switch"><input id="srcRadio" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
         <div class="setting-row"><span>Яндекс Музыка</span><label class="switch"><input id="srcYandex" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
         <div class="setting-row"><span>Облако Mail.ru</span><label class="switch"><input id="srcMailru" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
-        <div class="setting-row"><span>microSD</span><label class="switch"><input id="srcSd" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
-        <div class="setting-row"><span>USB</span><label class="switch"><input id="srcUsb" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
+        <div class="setting-row"><span>Музыка (SD / USB)</span><label class="switch"><input id="srcSd" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
+        <div class="setting-row"><span>Подкасты</span><label class="switch"><input id="srcUsb" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
         <div class="setting-row"><span>Книга в ухе</span><label class="switch"><input id="srcBook" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
         <div class="setting-row"><span>Аудиокниги (SD/USB)</span><label class="switch"><input id="srcLbook" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
       </div>
@@ -1253,8 +1253,8 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
         <div class="setting-row"><span>Радио</span><select id="skinRadio" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="21">Ретро-радио (зелёный)</option><option value="22">Ретро-радио (янтарный)</option><option value="255">Текущий вид</option></select></div>
         <div class="setting-row"><span>Яндекс Музыка</span><select id="skinYandex" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="255">Текущий вид</option></select></div>
         <div class="setting-row"><span>Облако Mail.ru</span><select id="skinMailru" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="255">Текущий вид</option></select></div>
-        <div class="setting-row"><span>microSD</span><select id="skinSd" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="255">Текущий вид</option></select></div>
-        <div class="setting-row"><span>USB</span><select id="skinUsb" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="255">Текущий вид</option></select></div>
+        <div class="setting-row"><span>Музыка (SD / USB)</span><select id="skinSd" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="255">Текущий вид</option></select></div>
+        <div class="setting-row"><span>Подкасты</span><select id="skinUsb" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Книжный скин</option><option value="255">Текущий вид</option></select></div>
       </div>
     </div>
 
@@ -1356,7 +1356,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     <!-- ОБНОВЛЕНИЕ ПРОШИВКИ ПО WI-FI (OTA) -->
     <div class="card">
       <details>
-        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.7</span></summary>
+        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.8</span></summary>
         <div class="form-group" style="margin-top:11px;">
           <div class="card-desc" style="margin-bottom:6px;">Выберите файл прошивки <code>firmware.bin</code> (или <code>*_app.bin</code>). Настройки Wi-Fi, станции и полки сохранятся.</div>
           <input type="file" id="otaFileIn" accept=".bin">
@@ -1421,10 +1421,12 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
   <!-- MP3 (microSD / USB): WINAMP ФАЙЛОВЫЙ МЕНЕДЖЕР -->
   <div class="card wa-card" id="mp3ListCard" style="display:none;">
     <h2>
-      <span id="localPlaylistTitle" style="color:#facc15;font-family:monospace;">WINAMP PLAYLIST (microSD)</span>
-      <span style="display:flex;align-items:center;gap:8px;">
+      <span id="localPlaylistTitle" style="color:#facc15;font-family:monospace;">WINAMP PLAYLIST (SD / USB)</span>
+      <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <button class="sec-btn" id="sdMediaSdBtn" style="padding:4px 9px;font-size:0.78rem;" onclick="sdSetMedia('sd')">microSD</button>
+        <button class="sec-btn" id="sdMediaUsbBtn" style="padding:4px 9px;font-size:0.78rem;" onclick="sdSetMedia('usb')">USB</button>
         <span class="wa-badge" id="sdStatusBadge">—</span>
-        <button class="activate-src-btn" id="btnActivateLocal" style="display:none;" onclick="activateSource(viewMode)">▶ Включить</button>
+        <button class="activate-src-btn" id="btnActivateLocal" style="display:none;" onclick="activateSource('mp3')">▶ Включить</button>
       </span>
     </h2>
     <div id="sdStatusMsg" class="st-url" style="margin-bottom:9px;">Выберите папку или нажмите «Случайно»</div>
@@ -1453,6 +1455,50 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
 
     <div id="sdBrowserList" class="scroll-list">
       <div class="st-url">Загрузка microSD...</div>
+    </div>
+  </div>
+
+  <!-- ПОДКАСТЫ (RSS + ПОИСК ITUNES) -->
+  <div class="card book-card" id="podCard" style="display:none;">
+    <h2>
+      <span>Подкасты (RSS)</span>
+      <button class="activate-src-btn" id="btnActivatePod" style="display:none;" onclick="activateSource('podcast')">▶ Включить</button>
+    </h2>
+
+    <div class="book-transport">
+      <button class="book-tr-btn" onclick="podCmd('rw')" title="Назад 30 сек">−30с</button>
+      <button class="book-tr-btn" onclick="podCmd('prev')" title="Предыдущий выпуск">⏮</button>
+      <button class="book-tr-btn main" onclick="podCmd('pause')" id="podPlayBtn" title="Пауза / Воспроизведение">⏯</button>
+      <button class="book-tr-btn" onclick="podCmd('next')" title="Следующий выпуск">⏭</button>
+      <button class="book-tr-btn" onclick="podCmd('ff')" title="Вперёд 30 сек">+30с</button>
+    </div>
+
+    <div class="row" style="margin-top:8px;">
+      <input type="text" id="podSearchInput" placeholder="Поиск подкастов в iTunes (напр. Арзамас, IT)..." onkeydown="if(event.key==='Enter')podSearch()">
+      <button class="ok" onclick="podSearch()">Найти</button>
+    </div>
+    <div id="podSearchMsg" class="card-desc" style="margin:6px 0;"></div>
+    <div id="podSearchList" class="scroll-list" style="display:none; max-height:240px; margin-bottom:10px;"></div>
+
+    <div class="row" style="margin-top:6px;">
+      <input type="text" id="podRssInput" placeholder="Или вставьте RSS-ссылку (https://.../feed.xml)" onkeydown="if(event.key==='Enter')podOpenRssInput()">
+      <button class="sec-btn" onclick="podOpenRssInput()">Открыть RSS</button>
+    </div>
+
+    <div class="book-shelf-head" style="margin-top:12px;">
+      <span>Мои подписки</span>
+      <span class="st-url" id="podSubCount">0</span>
+    </div>
+    <div id="podSubsList" class="scroll-list" style="max-height:240px; margin-bottom:10px;">
+      <div class="card-desc">Подписок пока нет — найдите подкаст выше или вставьте RSS-ссылку.</div>
+    </div>
+
+    <div class="book-shelf-head">
+      <span id="podEpHeader">Выпуски</span>
+      <span class="st-url" id="podEpCount"></span>
+    </div>
+    <div id="podEpList" class="scroll-list" style="max-height:280px;">
+      <div class="card-desc">Откройте подкаст, чтобы увидеть выпуски.</div>
     </div>
   </div>
 
@@ -1871,10 +1917,9 @@ async function fetchSdDir() {
   const q = $('sdSearchInput').value.trim();
   const listEl = $('sdBrowserList');
   const localLabel = localIsUsb ? 'USB' : 'microSD';
-  const expectedMode = localIsUsb ? 'usb' : 'mp3';
-  if (activeMode !== expectedMode) {
+  if (activeMode !== 'mp3') {
     renderBreadcrumbs('sdBreadcrumbs', '', localLabel, 'sdCd');
-    listEl.innerHTML = `<div class="st-url" style="padding:10px 4px;">Сейчас активен другой источник. Нажмите <button class="activate-src-btn" style="display:inline-block;margin-left:6px;" onclick="activateSource('${expectedMode}')">▶ Включить ${localLabel}</button></div>`;
+    listEl.innerHTML = `<div class="st-url" style="padding:10px 4px;">Сейчас активен другой источник. Нажмите <button class="activate-src-btn" style="display:inline-block;margin-left:6px;" onclick="activateSource('mp3')">▶ Включить SD / USB</button></div>`;
     $('sdUpBtn').disabled = true;
     $('sdPlayDirBtn').disabled = true;
     $('sdPlayShufBtn').disabled = true;
@@ -2009,27 +2054,28 @@ async function fetchState() {
       modeInitialized = true;
     }
 
-    const vRadio  = (viewMode === 'radio');
-    const vYandex = (viewMode === 'yandex');
-    const vMailru = (viewMode === 'mailru');
-    const vMp3    = (viewMode === 'mp3');
-    const vUsb    = (viewMode === 'usb');
-    const vBook   = (viewMode === 'book');
-    const vLbook  = (viewMode === 'lbook');
-    const vLocal  = vMp3 || vUsb;
-    localIsUsb = vUsb;
+    const vRadio   = (viewMode === 'radio');
+    const vYandex  = (viewMode === 'yandex');
+    const vMailru  = (viewMode === 'mailru');
+    const vMp3     = (viewMode === 'mp3');
+    const vPodcast = (viewMode === 'podcast');
+    const vBook    = (viewMode === 'book');
+    const vLbook   = (viewMode === 'lbook');
+    const vLocal   = vMp3;
+    localIsUsb = (data.localMedia === 'usb');
 
     const tabMap = [
       ['tabRadio', 'radio', 'active'],
       ['tabYandex', 'yandex', 'active-ym'],
       ['tabMailru', 'mailru', 'active-mr'],
       ['tabMp3', 'mp3', 'active-wa'],
-      ['tabUsb', 'usb', 'active-wa'],
+      ['tabPodcast', 'podcast', 'active'],
       ['tabBook', 'book', 'active'],
       ['tabLbook', 'lbook', 'active']
     ];
     tabMap.forEach(([id, modeKey, activeCls]) => {
       const btn = $(id);
+      if (!btn) return;
       const cls = [];
       if (!settingsView && viewMode === modeKey) cls.push(activeCls);
       if (!data.standby && activeMode === modeKey) cls.push('is-playing');
@@ -2041,10 +2087,10 @@ async function fetchState() {
     const hdr = data.standby ? 'Ждущий режим'
       : (activeMode === 'yandex' ? 'Яндекс Музыка'
       : (activeMode === 'mailru' ? 'Облако Mail.ru'
-      : (activeMode === 'usb' ? 'USB-плеер'
+      : (activeMode === 'podcast' ? 'Подкасты'
       : (activeMode === 'book' ? 'Книга в ухе'
       : (activeMode === 'lbook' ? 'Аудиокниги'
-      : (activeMode === 'mp3' ? 'MP3 Плеер (Winamp)' : 'Wi-Fi Радио'))))));
+      : (activeMode === 'mp3' ? (localIsUsb ? 'Музыка (USB)' : 'Музыка (microSD)') : 'Wi-Fi Радио'))))));
     $('modeHeader').textContent = hdr;
     if (data.fwVersion && $('fwVerBadge')) $('fwVerBadge').textContent = data.fwVersion + ' ▼';
 
@@ -2128,14 +2174,14 @@ async function fetchState() {
 
     const aYandex = (activeMode === 'yandex');
     const aMailru = (activeMode === 'mailru');
-    const aLocal  = (activeMode === 'mp3' || activeMode === 'usb');
+    const aLocal  = (activeMode === 'mp3');
     $('ymControls').className  = (!settingsView && !data.standby && aYandex) ? 'ctrl-bar show' : 'ctrl-bar';
     $('mrControls').className  = (!settingsView && !data.standby && aMailru) ? 'ctrl-bar show' : 'ctrl-bar';
     $('mp3Controls').className = (!settingsView && !data.standby && aLocal)  ? 'ctrl-bar show' : 'ctrl-bar';
 
     $('localRescanBtn').innerHTML =
       '<svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.45 11h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>' +
-      '<span>' + (activeMode === 'usb' ? 'USB' : 'SD') + '</span>';
+      '<span>' + (localIsUsb ? 'USB' : 'SD') + '</span>';
 
     setPauseBtnState('ymPauseBtn', data.paused);
     setPauseBtnState('mrPauseBtn', data.paused);
@@ -2143,35 +2189,42 @@ async function fetchState() {
     $('mrShufBtn').className  = 'ctrl-shuf' + (data.mrShuffle ? ' on' : '');
     $('mp3ShufBtn').className = 'ctrl-shuf' + (data.sdShuffle ? ' on-wa' : '');
 
-    $('radioListCard').style.display      = (!settingsView && vRadio)  ? 'block' : 'none';
-    $('radioAddCardBottom').style.display = (!settingsView && vRadio)  ? 'block' : 'none';
-    $('ymSourcesCard').style.display      = (!settingsView && vYandex) ? 'block' : 'none';
-    $('ymQueueCard').style.display        = (!settingsView && vYandex) ? 'block' : 'none';
-    $('mrListCard').style.display         = (!settingsView && vMailru) ? 'block' : 'none';
-    $('mp3ListCard').style.display        = (!settingsView && vLocal)  ? 'block' : 'none';
-    $('bookCard').style.display           = (!settingsView && vBook)   ? 'block' : 'none';
-    $('lbookCard').style.display          = (!settingsView && vLbook)  ? 'block' : 'none';
+    $('radioListCard').style.display      = (!settingsView && vRadio)   ? 'block' : 'none';
+    $('radioAddCardBottom').style.display = (!settingsView && vRadio)   ? 'block' : 'none';
+    $('ymSourcesCard').style.display      = (!settingsView && vYandex)  ? 'block' : 'none';
+    $('ymQueueCard').style.display        = (!settingsView && vYandex)  ? 'block' : 'none';
+    $('mrListCard').style.display         = (!settingsView && vMailru)  ? 'block' : 'none';
+    $('mp3ListCard').style.display        = (!settingsView && vLocal)   ? 'block' : 'none';
+    $('podCard').style.display            = (!settingsView && vPodcast) ? 'block' : 'none';
+    $('bookCard').style.display           = (!settingsView && vBook)    ? 'block' : 'none';
+    $('lbookCard').style.display          = (!settingsView && vLbook)   ? 'block' : 'none';
 
-    $('btnActivateRadio').style.display = (data.standby || activeMode !== 'radio')  ? 'inline-block' : 'none';
-    $('btnActivateYm').style.display    = (data.standby || activeMode !== 'yandex') ? 'inline-block' : 'none';
-    $('btnActivateMr').style.display    = (data.standby || activeMode !== 'mailru') ? 'inline-block' : 'none';
-    $('btnActivateBook').style.display  = (data.standby || activeMode !== 'book')   ? 'inline-block' : 'none';
-    $('btnActivateLbook').style.display = (data.standby || activeMode !== 'lbook')  ? 'inline-block' : 'none';
+    $('btnActivateRadio').style.display = (data.standby || activeMode !== 'radio')   ? 'inline-block' : 'none';
+    $('btnActivateYm').style.display    = (data.standby || activeMode !== 'yandex')  ? 'inline-block' : 'none';
+    $('btnActivateMr').style.display    = (data.standby || activeMode !== 'mailru')  ? 'inline-block' : 'none';
+    $('btnActivatePod').style.display   = (data.standby || activeMode !== 'podcast') ? 'inline-block' : 'none';
+    $('btnActivateBook').style.display  = (data.standby || activeMode !== 'book')    ? 'inline-block' : 'none';
+    $('btnActivateLbook').style.display = (data.standby || activeMode !== 'lbook')   ? 'inline-block' : 'none';
     const actLocBtn = $('btnActivateLocal');
-    actLocBtn.style.display = (data.standby || activeMode !== viewMode) ? 'inline-block' : 'none';
-    actLocBtn.textContent = vUsb ? '▶ Включить USB' : '▶ Включить SD';
+    actLocBtn.style.display = (data.standby || activeMode !== 'mp3') ? 'inline-block' : 'none';
+    actLocBtn.textContent = '▶ Включить SD/USB';
 
-    // Автозагрузка книжных полок и синхронизация плееров
+    const sdMBtn = $('sdMediaSdBtn'), usbMBtn = $('sdMediaUsbBtn');
+    if (sdMBtn) sdMBtn.style.borderColor = !localIsUsb ? '#facc15' : '';
+    if (usbMBtn) usbMBtn.style.borderColor = localIsUsb ? '#facc15' : '';
+
+    // Автозагрузка книжных полок, подкастов и синхронизация плееров
     updateBookNowUi(data);
     updateLbookNowUi(data);
+    if (vPodcast && !settingsView) loadPodData(data);
     if (vBook && !settingsView) loadBookChapters();
     if (vLbook && !settingsView) {
       loadLbookShelf();
       if (!lbookBrowseLoaded) lbookBrowse(lbookBrowseCurPath);
     }
 
-    $('localPlaylistTitle').textContent = vUsb ? 'WINAMP PLAYLIST (USB)' : 'WINAMP PLAYLIST (microSD)';
-    $('sdSearchInput').placeholder = `Фильтр папок и MP3 на ${vUsb ? 'USB' : 'microSD'}...`;
+    $('localPlaylistTitle').textContent = localIsUsb ? 'WINAMP PLAYLIST (USB)' : 'WINAMP PLAYLIST (microSD)';
+    $('sdSearchInput').placeholder = `Фильтр папок и MP3 на ${localIsUsb ? 'USB' : 'microSD'}...`;
 
     const img = $('coverImg');
     if (!data.standby && data.cover) {
@@ -2294,19 +2347,19 @@ async function fetchState() {
     if (vLocal) {
       const badge = $('sdStatusBadge');
       const msg = $('sdStatusMsg');
-      const localOk = vUsb ? data.usbOk : data.sdOk;
-      const localLabel = vUsb ? 'USB-флешка' : 'microSD карта';
+      const localOk = localIsUsb ? data.usbOk : data.sdOk;
+      const localLabel = localIsUsb ? 'USB-флешка' : 'microSD карта';
       if (!localOk) {
-        badge.textContent = vUsb ? 'Нет USB' : 'Нет SD';
+        badge.textContent = localIsUsb ? 'Нет USB' : 'Нет SD';
         msg.className = 'err-box';
         msg.textContent = `${localLabel} не обнаружена`;
       } else if (data.mp3Count > 0) {
-        badge.textContent = data.sdPlayIsMix ? (data.sdCurFolder || 'Микс') : (data.sdPlayFolder || (vUsb ? 'USB' : 'SD'));
+        badge.textContent = data.sdPlayIsMix ? (data.sdCurFolder || 'Микс') : (data.sdPlayFolder || (localIsUsb ? 'USB' : 'SD'));
         msg.className = 'ok-box';
         if (data.sdPlayIsMix) {
           msg.textContent = `${data.sdPlayFolder} (${data.mp3Count} тр.)` + (data.sdCurFolder ? ` · Папка: ${data.sdCurFolder}` : '');
         } else {
-          msg.textContent = `Играет папка «${data.sdPlayFolder || (vUsb ? 'USB' : 'microSD')}» (${data.mp3Count} тр.)` + (data.sdShuffle ? ' · Случайно' : '');
+          msg.textContent = `Играет папка «${data.sdPlayFolder || (localIsUsb ? 'USB' : 'microSD')}» (${data.mp3Count} тр.)` + (data.sdShuffle ? ' · Случайно' : '');
         }
       } else {
         badge.textContent = 'Выбор папки';
@@ -2329,7 +2382,7 @@ async function fetchState() {
       if (verChanged || curChanged || pdirChanged) fetchSdDir();
     }
 
-    scheduleNextPoll(data.mrBusy || data.ymBusy ? 750 : 3000);
+    scheduleNextPoll((data.mrBusy || data.ymBusy || data.podBusy || data.podSearchBusy) ? 750 : 3000);
   } catch (e) {
     scheduleNextPoll(3000);
   } finally {
@@ -2511,28 +2564,35 @@ async function mrToggleFav(idx, val) {
 }
 
 // SD / USB Winamp actions
+async function sdSetMedia(m) {
+  await ensureActiveMode('mp3');
+  await fetch(`/api/mp3/media?m=${m}`, { method: 'POST' });
+  sdLastVer = -1;
+  sdPageOffset = 0;
+  fetchState();
+}
 async function sdCd(q) {
-  await ensureActiveMode(viewMode === 'usb' ? 'usb' : 'mp3');
+  await ensureActiveMode('mp3');
   await fetch(`/api/mp3/cd?${q}`, { method: 'POST' });
   sdLastVer = -1;
   fetchState();
 }
 async function sdPlayDir(subIdx) {
-  await ensureActiveMode(viewMode === 'usb' ? 'usb' : 'mp3');
+  await ensureActiveMode('mp3');
   const q = (subIdx !== undefined) ? `?idx=${subIdx}` : '';
   await fetch(`/api/mp3/playdir${q}`, { method: 'POST' });
   sdLastVer = -1;
   fetchState();
 }
 async function sdPlayShuffle(subIdx) {
-  await ensureActiveMode(viewMode === 'usb' ? 'usb' : 'mp3');
+  await ensureActiveMode('mp3');
   const q = (subIdx !== undefined) ? `?idx=${subIdx}` : '';
   await fetch(`/api/mp3/playshuffle${q}`, { method: 'POST' });
   sdLastVer = -1;
   fetchState();
 }
 async function playMp3(idx) {
-  await ensureActiveMode(viewMode === 'usb' ? 'usb' : 'mp3');
+  await ensureActiveMode('mp3');
   await fetch(`/api/mp3/play?id=${idx}`, { method: 'POST' });
   fetchState();
 }
@@ -2542,7 +2602,7 @@ async function mp3Cmd(cmd) {
   fetchState();
 }
 async function sdPlayFav(shuf) {
-  await ensureActiveMode(viewMode === 'usb' ? 'usb' : 'mp3');
+  await ensureActiveMode('mp3');
   await fetch(`/api/mp3/playfav?shuf=${shuf ? 1 : 0}`, { method: 'POST' });
   sdLastVer = -1;
   fetchState();
@@ -3220,6 +3280,128 @@ function renderLbookShelf(books) {
     html += `</div>`;
     return html;
   }).join('');
+}
+
+// --- Подкасты (RSS + iTunes Search) ---
+let podSubsCache = [];
+let podLastSig = '';
+let podEpLastSig = '';
+
+async function podSearch() {
+  const q = ($('podSearchInput').value || '').trim();
+  if (q.length < 2) { $('podSearchMsg').textContent = 'Введите минимум 2 символа'; return; }
+  $('podSearchMsg').textContent = 'Поиск в iTunes...';
+  try {
+    await fetch(`/api/podcast/search?q=${encodeURIComponent(q)}`, { method: 'POST' });
+    setTimeout(fetchState, 600);
+  } catch (_) {}
+}
+async function podOpenRssInput() {
+  const u = ($('podRssInput').value || '').trim();
+  if (!u.startsWith('http')) { $('podSearchMsg').textContent = 'Нужна ссылка http:// или https://'; return; }
+  $('podRssInput').value = '';
+  await podOpenFeed(u);
+}
+async function podOpenFeed(url) {
+  $('podSearchMsg').textContent = 'Загрузка RSS...';
+  try {
+    await fetch(`/api/podcast/open?url=${encodeURIComponent(url)}`, { method: 'POST' });
+    podLastSig = ''; podEpLastSig = '';
+    setTimeout(fetchState, 700);
+  } catch (_) {}
+}
+async function podPlayEp(idx) {
+  try {
+    await fetch(`/api/podcast/play?idx=${idx}`, { method: 'POST' });
+    podEpLastSig = '';
+    setTimeout(fetchState, 500);
+  } catch (_) {}
+}
+async function podCmd(c) {
+  try {
+    await fetch(`/api/podcast/cmd?c=${c}`, { method: 'POST' });
+    setTimeout(fetchState, 350);
+  } catch (_) {}
+}
+async function podDel(e, url) {
+  if (e) e.stopPropagation();
+  if (!confirm('Удалить подписку?')) return;
+  try {
+    await fetch(`/api/podcast/del?url=${encodeURIComponent(url)}`, { method: 'POST' });
+    podLastSig = '';
+    fetchState();
+  } catch (_) {}
+}
+async function loadPodData(stateData) {
+  try {
+    const r = await fetch('/api/podcast/shelf');
+    const d = await r.json();
+    const sig = JSON.stringify([d.busy, d.searchBusy, d.searchErr, d.activeUrl, d.activeIdx, d.subs, d.search]);
+    if (sig !== podLastSig) {
+      podLastSig = sig;
+      podSubsCache = d.subs || [];
+      $('podSubCount').textContent = String(podSubsCache.length);
+      if (d.searchBusy) {
+        $('podSearchMsg').textContent = 'Поиск в iTunes...';
+      } else if (d.busy) {
+        $('podSearchMsg').textContent = 'Загрузка RSS-ленты...';
+      } else if (d.searchErr) {
+        $('podSearchMsg').textContent = d.searchErr;
+      } else if ((d.search || []).length > 0) {
+        $('podSearchMsg').textContent = `Найдено: ${d.search.length}`;
+      }
+      const sList = $('podSearchList');
+      if ((d.search || []).length > 0) {
+        sList.style.display = 'block';
+        sList.innerHTML = d.search.map(s => `
+          <div class="book-shelf-item">
+            <div class="book-card-row" onclick="podOpenFeed('${escapeHtml(s.url)}')">
+              <div class="book-mini-cov">${s.cover ? `<img src="${escapeHtml(s.cover)}" style="width:100%;height:100%;object-fit:cover;border-radius:6px;">` : '🎙'}</div>
+              <div class="book-card-info">
+                <div class="book-card-title">${escapeHtml(s.title)}</div>
+                <div class="book-card-author">${escapeHtml(s.author || '')}</div>
+              </div>
+              <button class="book-card-play" title="Подписаться и слушать">${SVG_PLAY}</button>
+            </div>
+          </div>`).join('');
+      } else {
+        sList.style.display = 'none';
+      }
+      $('podSubsList').innerHTML = podSubsCache.length
+        ? podSubsCache.map(s => {
+            const isAct = (d.activeUrl && d.activeUrl === s.url);
+            return `<div class="book-shelf-item${isAct ? ' active' : ''}">
+              <div class="book-card-row" onclick="podOpenFeed('${escapeHtml(s.url)}')">
+                <div class="book-mini-cov">${s.cover ? `<img src="${escapeHtml(s.cover)}" style="width:100%;height:100%;object-fit:cover;border-radius:6px;">` : '🎙'}</div>
+                <div class="book-card-info">
+                  <div class="book-card-title">${escapeHtml(s.title)}${isAct ? '<span class="active-badge">●</span>' : ''}</div>
+                  <div class="book-card-author">${escapeHtml(s.ep || s.author || '')}</div>
+                </div>
+                <button class="sec-btn" style="padding:4px 8px;" onclick="podDel(event,'${escapeHtml(s.url)}')" title="Удалить">✕</button>
+              </div>
+            </div>`;
+          }).join('')
+        : `<div class="card-desc">Подписок пока нет — найдите подкаст выше или вставьте RSS-ссылку.</div>`;
+    }
+    const er = await fetch('/api/podcast/episodes');
+    const ed = await er.json();
+    const esig = JSON.stringify([ed.url, ed.cur, (ed.episodes || []).length]);
+    if (esig !== podEpLastSig) {
+      podEpLastSig = esig;
+      const eps = ed.episodes || [];
+      $('podEpHeader').textContent = ed.title ? `Выпуски: ${ed.title}` : 'Выпуски';
+      $('podEpCount').textContent = eps.length ? String(eps.length) : '';
+      $('podEpList').innerHTML = eps.length
+        ? eps.map(ep => {
+            const isCur = (ep.i === ed.cur);
+            const dur = ep.d ? ` (${Math.floor(ep.d/60)}:${String(ep.d%60).padStart(2,'0')})` : '';
+            return `<button class="book-chapter-item${isCur ? ' current' : ''}" onclick="podPlayEp(${ep.i})">
+              <span class="book-chapter-name">${isCur ? '▶ ' : ''}${ep.i + 1}. ${escapeHtml(ep.t)}${dur}</span>
+            </button>`;
+          }).join('')
+        : `<div class="card-desc">Откройте подкаст, чтобы увидеть выпуски.</div>`;
+    }
+  } catch (_) {}
 }
 
 fetchState();
