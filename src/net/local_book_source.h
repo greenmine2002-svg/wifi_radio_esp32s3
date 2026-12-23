@@ -50,7 +50,8 @@ public:
         low.toLowerCase();
         return low.endsWith(".mp3") || low.endsWith(".wav") ||
                low.endsWith(".flac") || low.endsWith(".aac") ||
-               low.endsWith(".ogg") || low.endsWith(".m4a");
+               low.endsWith(".ogg") || low.endsWith(".m4a") ||
+               low.endsWith(".m4b");
     }
 
     static bool isCoverFile(const String& name) {

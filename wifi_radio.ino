@@ -40,11 +40,11 @@
 #include "src/ui/boot_xp.h"
 #include "src/skins/player_skins.h"
 
-// MbedTLS defaults to internal RAM; fall back to PSRAM for large TLS buffers.
+// MbedTLS defaults to internal RAM; prefer PSRAM for TLS buffers to save 40-80 KB of internal DRAM.
 static void* tlsMbedtlsCalloc(size_t count, size_t size) {
-void* ptr = heap_caps_calloc(count, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+void* ptr = heap_caps_calloc(count, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 if (!ptr) {
-ptr = heap_caps_calloc(count, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+ptr = heap_caps_calloc(count, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 }
 return ptr;
 }
@@ -83,7 +83,7 @@ MODE_USB    = 4,
 MODE_BOOK   = 5,
 MODE_LBOOK  = 6
 };
-static constexpr const char* FW_VERSION = "v39.3";
+static constexpr const char* FW_VERSION = "v39.4";
 constexpr uint8_t SOURCE_SKIN_CURRENT = 255;
 enum UIState {
 STATE_RADIO,
@@ -250,8 +250,10 @@ int    removeStationFromFavorites(int idx);
 bool   isCurrentItemFav();
 void   toggleCurrentFavorite();
 
+bool isCoverDisabledForCurrentMode();
 void requestCoverArt(const String& artist, const String& track, bool allowStationName = false);
 void requestDirectCoverUrl(const String& url, const String& artist = "", const String& track = "");
+void requestBookCoverArt(const String& bookTitle, const String& bookDir, bool isUsb);
 void cancelCoverArt();
 void serviceRadioCoverFallback();
 
@@ -263,6 +265,7 @@ void queueMailruCmd(MrCmdType cmd, int arg);
 String httpGetShort(const String& url, size_t maxBytes, const char* stopToken);
 bool   fetchWeatherOnce();
 String searchItunesArtworkUrl(const String& query, const char* country);
+String searchBookCoverArtworkUrl(const String& rawTitle);
 size_t downloadJpgToBuffer(const String& url, uint8_t* dst, size_t maxBytes);
 void   executeYandexCommand(YmCmdType cmd, int arg, bool isSkip, uint32_t playedSec, uint32_t gen, uint8_t* coverTmpBuf);
 void   executeMailruCommand(MrCmdType cmd, int arg, uint32_t gen);
@@ -1240,6 +1243,12 @@ String        coverDirectUrl   = "";
 String        coverReqArtist   = "";
 String        coverReqTrack    = "";
 String        coverLastQuery   = "";
+bool          coverReqIsBook   = false;
+String        coverSaveDir     = "";
+bool          coverSaveIsUsb   = false;
+bool          pendingCoverIsBook = false;
+String        pendingCoverSaveDir = "";
+bool          pendingCoverSaveIsUsb = false;
 bool          coverReqPending  = false;
 uint32_t      coverReqGen      = 0;
 unsigned long coverNotBeforeMs = 0;
@@ -2009,11 +2018,18 @@ if (t > 0) return "+" + String(t) + "°C";
 return String(t) + "°C";
 }
 // --- Очередь обложек ---
+bool isCoverDisabledForCurrentMode() {
+if (activeMode == MODE_RADIO) {
+uint8_t sid = sourceSkinId[MODE_RADIO];
+if (sid == 21 || sid == 22) return true;
+}
+return false;
+}
 void requestCoverArt(const String& artist, const String& track, bool allowStationName) {
 #if !ENABLE_COVER_ART
 return;
 #endif
-if (!netMutex || !coverJpgBuf) return;
+if (!netMutex || !coverJpgBuf || isCoverDisabledForCurrentMode()) return;
 String cArtist = cleanSearchTerm(artist);
 String cTrack  = cleanSearchTerm(track);
 String combined = (cArtist.length() > 0 && cTrack.length() > 0)
@@ -2031,6 +2047,9 @@ coverLastQuery   = combined;
 coverDirectUrl   = "";
 coverReqArtist   = cArtist;
 coverReqTrack    = cTrack;
+coverReqIsBook   = false;
+coverSaveDir     = "";
+coverSaveIsUsb   = false;
 coverReqGen++;
 coverReqPending  = true;
 coverJpgReady    = false;
@@ -2045,12 +2064,15 @@ void requestDirectCoverUrl(const String& url, const String& artist, const String
 #if !ENABLE_COVER_ART
 return;
 #endif
-if (!netMutex || !coverJpgBuf || url.length() < 10) return;
+if (!netMutex || !coverJpgBuf || url.length() < 10 || isCoverDisabledForCurrentMode()) return;
 xSemaphoreTake(netMutex, portMAX_DELAY);
 coverLastQuery   = url;
 coverDirectUrl   = url;
 coverReqArtist   = cleanSearchTerm(artist);
 coverReqTrack    = cleanSearchTerm(track);
+coverReqIsBook   = false;
+coverSaveDir     = "";
+coverSaveIsUsb   = false;
 coverReqGen++;
 coverReqPending  = true;
 coverJpgReady    = false;
@@ -2059,6 +2081,38 @@ hasCoverArt      = false;
 updateScreensaverCoverFromJpg(nullptr, 0);
 currentCoverUrl  = "";
 coverNotBeforeMs = millis() + 2200;
+xSemaphoreGive(netMutex);
+}
+void requestBookCoverArt(const String& bookTitle, const String& bookDir, bool isUsb) {
+#if !ENABLE_COVER_ART
+return;
+#endif
+if (!netMutex || !coverJpgBuf) return;
+String cleaned = bookTitle;
+cleaned.replace('_', ' ');
+cleaned.trim();
+if (cleaned.length() < 2) return;
+String key = String("BOOK:") + cleaned;
+xSemaphoreTake(netMutex, portMAX_DELAY);
+if (key.equalsIgnoreCase(coverLastQuery)) {
+xSemaphoreGive(netMutex);
+return;
+}
+coverLastQuery   = key;
+coverDirectUrl   = "";
+coverReqArtist   = "";
+coverReqTrack    = cleaned;
+coverReqIsBook   = true;
+coverSaveDir     = bookDir;
+coverSaveIsUsb   = isUsb;
+coverReqGen++;
+coverReqPending  = true;
+coverJpgReady    = false;
+coverRequestInFlight = false;
+hasCoverArt      = false;
+updateScreensaverCoverFromJpg(nullptr, 0);
+currentCoverUrl  = "";
+coverNotBeforeMs = millis() + 500UL;
 xSemaphoreGive(netMutex);
 }
 void cancelCoverArt() {
@@ -2070,6 +2124,12 @@ coverRequestInFlight = false;
 coverJpgReady   = false;
 coverDirectUrl  = "";
 coverLastQuery  = "";
+coverReqIsBook  = false;
+coverSaveDir    = "";
+coverSaveIsUsb  = false;
+pendingCoverIsBook = false;
+pendingCoverSaveDir = "";
+pendingCoverSaveIsUsb = false;
 hasCoverArt     = false;
 updateScreensaverCoverFromJpg(nullptr, 0);
 currentCoverUrl = "";
@@ -2251,6 +2311,78 @@ String body = httpGetShort(url, 3072, "100x100bb.jpg\"");
 String artworkUrl = extractJsonString(body, "artworkUrl100");
 artworkUrl.replace("100x100bb", "600x600bb");
 return artworkUrl;
+}
+String searchBookCoverArtworkUrl(const String& rawTitle) {
+if (rawTitle.length() < 2) return "";
+auto stripBrackets = [](const String& in) -> String {
+  String out;
+  out.reserve(in.length());
+  int depthSq = 0, depthRn = 0;
+  for (size_t i = 0; i < in.length(); ++i) {
+    char c = in[i];
+    if (c == '[') { depthSq++; continue; }
+    if (c == ']') { if (depthSq > 0) depthSq--; continue; }
+    if (c == '(') { depthRn++; continue; }
+    if (c == ')') { if (depthRn > 0) depthRn--; continue; }
+    if (depthSq == 0 && depthRn == 0) out += (c == '_') ? ' ' : c;
+  }
+  out.replace("  ", " ");
+  out.trim();
+  return out;
+};
+auto tryQuery = [](const String& q) -> String {
+  if (q.length() < 2) return "";
+  bool hasCyr = false;
+  for (size_t i = 0; i < q.length(); ++i) {
+    if ((uint8_t)q[i] >= 0xD0) { hasCyr = true; break; }
+  }
+  String enc = urlEncodeUtf8(q);
+  // 1. iTunes Search API: audiobook
+  String u1 = "https://itunes.apple.com/search?term=" + enc + "&media=audiobook&limit=1";
+  if (hasCyr) u1 += "&country=RU";
+  String b1 = httpGetShort(u1, 3072, "100x100bb.jpg\"");
+  String a1 = extractJsonString(b1, "artworkUrl100");
+  if (a1.length() > 10) {
+    a1.replace("100x100bb", "600x600bb");
+    return a1;
+  }
+  // 2. iTunes Search API: ebook
+  String u2 = "https://itunes.apple.com/search?term=" + enc + "&media=ebook&limit=1";
+  if (hasCyr) u2 += "&country=RU";
+  String b2 = httpGetShort(u2, 3072, "100x100bb.jpg\"");
+  String a2 = extractJsonString(b2, "artworkUrl100");
+  if (a2.length() > 10) {
+    a2.replace("100x100bb", "600x600bb");
+    return a2;
+  }
+  // 3. Google Books API
+  String u3 = "https://www.googleapis.com/books/v1/volumes?q=" + enc +
+              "&maxResults=1&fields=items(volumeInfo/imageLinks)";
+  String b3 = httpGetShort(u3, 2048, nullptr);
+  String a3 = extractJsonString(b3, "thumbnail");
+  if (a3.length() < 10) a3 = extractJsonString(b3, "smallThumbnail");
+  if (a3.length() > 10) {
+    a3.replace("\\u0026", "&");
+    a3.replace("http://", "https://");
+    a3.replace("&edge=curl", "");
+    return a3;
+  }
+  return "";
+};
+String cleaned = stripBrackets(rawTitle);
+if (cleaned.length() < 2) cleaned = rawTitle;
+String res = tryQuery(cleaned);
+if (res.length() > 10) return res;
+int dash = cleaned.indexOf(" - ");
+if (dash > 0) {
+  String right = cleaned.substring(dash + 3);
+  right.trim();
+  if (right.length() >= 3) {
+    res = tryQuery(right);
+    if (res.length() > 10) return res;
+  }
+}
+return "";
 }
 size_t downloadJpgToBuffer(const String& url, uint8_t* dst, size_t maxBytes) {
 if (url.length() < 10 || !dst) return 0;
@@ -3016,9 +3148,11 @@ lastWeatherMs = ok ? millis() : (millis() - WEATHER_REFRESH_MS + 60000UL);
 vTaskDelay(pdMS_TO_TICKS(80));
 continue;
 }
-// 4. Скачивание обложки (прямой URL или iTunes)
+// 4. Скачивание обложки (прямой URL, iTunes или поиск обложки аудиокниги)
 bool doCover = false;
-String directUrl, artist, track;
+bool isBookCover = false;
+String directUrl, artist, track, saveDir;
+bool saveIsUsb = false;
 uint32_t gen = 0;
 if (localBuf && uiState != STATE_STANDBY && !ymStreamReady && !mrStreamReady && !bookBusy && ESP.getFreeHeap() >= 55000) {
 xSemaphoreTake(netMutex, portMAX_DELAY);
@@ -3027,6 +3161,9 @@ doCover         = true;
 directUrl       = coverDirectUrl;
 artist          = coverReqArtist;
 track           = coverReqTrack;
+isBookCover     = coverReqIsBook;
+saveDir         = coverSaveDir;
+saveIsUsb       = coverSaveIsUsb;
 gen             = coverReqGen;
 coverReqPending = false;
 coverRequestInFlight = true;
@@ -3039,6 +3176,9 @@ continue;
 }
 String artUrl = directUrl;
 if (artUrl.length() == 0) {
+if (isBookCover) {
+artUrl = searchBookCoverArtworkUrl(track);
+} else {
 String query = (artist.length() > 0 && track.length() > 0)
 ? (artist + " " + track)
 : (track.length() > 0 ? track : artist);
@@ -3047,10 +3187,11 @@ if (artUrl.length() == 0 && artist.length() >= 3 && track.length() > 0 && gen ==
 artUrl = searchItunesArtworkUrl(artist);
 }
 }
+}
 if (artUrl.length() > 0 && gen == coverReqGen) {
 size_t jpgSize = downloadJpgToBuffer(artUrl, localBuf, COVER_MAX_BYTES);
 // Если прямой URL облака недоступен, пробуем найти обложку по метаданным трека.
-if (jpgSize == 0 && directUrl.length() > 0 &&
+if (jpgSize == 0 && directUrl.length() > 0 && !isBookCover &&
     (artist.length() > 0 || track.length() > 0) && gen == coverReqGen) {
 String query = (artist.length() > 0 && track.length() > 0)
 ? (artist + " " + track)
@@ -3070,6 +3211,9 @@ if (gen == coverReqGen && coverJpgBuf && jpgSize <= COVER_MAX_BYTES) {
     memcpy(coverJpgBuf, localBuf, jpgSize);
 coverJpgLen     = jpgSize;
 pendingCoverUrl = artUrl;
+pendingCoverIsBook = isBookCover;
+pendingCoverSaveDir = saveDir;
+pendingCoverSaveIsUsb = saveIsUsb;
 coverJpgReady   = true;
 }
 xSemaphoreGive(netMutex);
@@ -3391,7 +3535,8 @@ const char* dot = strrchr(s, '.');
 if (!dot || dot == s) return false;
 return strcasecmp(dot, ".mp3") == 0 || strcasecmp(dot, ".wav") == 0 ||
        strcasecmp(dot, ".flac") == 0 || strcasecmp(dot, ".aac") == 0 ||
-       strcasecmp(dot, ".ogg") == 0 || strcasecmp(dot, ".m4a") == 0;
+       strcasecmp(dot, ".ogg") == 0 || strcasecmp(dot, ".m4a") == 0 ||
+       strcasecmp(dot, ".m4b") == 0;
 }
 String stripExtension(const String& filename) {
 int dot = filename.lastIndexOf('.');
@@ -5793,6 +5938,7 @@ void serviceRadioCoverFallback() {
 if (activeMode != MODE_RADIO || uiState == STATE_STANDBY ||
     WiFi.status() != WL_CONNECTED || stations.empty() ||
     currentStation < 0 || currentStation >= (int)stations.size() ||
+    isCoverDisabledForCurrentMode() ||
     radioCoverFallbackAtMs == 0 ||
     (long)(millis() - radioCoverFallbackAtMs) < 0) return;
 if (hasCoverArt) {
@@ -6132,9 +6278,10 @@ void lbookPlayCurrentChapter(uint32_t resumeBytePos) {
   streamRawTitle = lbookSource.getBookTitle() + " — " + ch->title;
   streamStationName = isUsb ? "Аудиокниги (USB)" : "Аудиокниги (SD)";
   Serial.printf("[LBook] play %s ch#%d/%d: %s (resume=%u)\n", isUsb ? "USB" : "SD", lbookSource.getCurrentIndex() + 1, (int)lbookSource.getChapterCount(), ch->path.c_str(), (unsigned)resumeBytePos);
+  bool localArt = false;
   if (isUsb) {
     audio.connecttoFS(usbAudioFS(), ch->path.c_str());
-    loadLocalMp3Cover(ch->path);
+    localArt = loadLocalMp3Cover(ch->path);
     for (int step = 0; step < 48 && audio.isRunning() && !usbStreamReady; ++step) {
       uint32_t beforeFill = audio.inBufferFilled();
       audio.loop();
@@ -6142,8 +6289,11 @@ void lbookPlayCurrentChapter(uint32_t resumeBytePos) {
       if (usbAudioBufferedBytes() == 0 && audio.inBufferFilled() <= 4096 && audio.inBufferFilled() == beforeFill) break;
     }
   } else {
-    loadLocalMp3Cover(ch->path);
+    localArt = loadLocalMp3Cover(ch->path);
     audio.connecttoFS(SD, ch->path.c_str());
+  }
+  if (!localArt && WiFi.status() == WL_CONNECTED) {
+    requestBookCoverArt(lbookSource.getBookTitle(), lbookSource.getBookPath(), isUsb);
   }
   lbookResumePos = resumeBytePos;
   lbookResumeWaitStartMs = (resumeBytePos > 0) ? millis() : 0;
@@ -6561,15 +6711,38 @@ void processReadyCover() {
 if (!netMutex || !coverJpgReady) return;
 bool decoded = false;
 bool decodeAttempted = false;
+bool wasBookReq = false;
 xSemaphoreTake(netMutex, portMAX_DELAY);
 if (coverJpgReady && coverJpgBuf && coverJpgLen > 0) {
 decodeAttempted = true;
+wasBookReq = pendingCoverIsBook;
+String saveDir = pendingCoverSaveDir;
+bool saveIsUsb = pendingCoverSaveIsUsb;
 decoded = decodeJpgToCoverSprite(coverJpgBuf, coverJpgLen);
 coverJpgReady = false;
+pendingCoverIsBook = false;
+pendingCoverSaveDir = "";
+pendingCoverSaveIsUsb = false;
 if (decoded) {
 hasCoverArt     = true;
 currentCoverUrl = pendingCoverUrl;
 coverRequestInFlight = false;
+// Автосохранение найденной обложки аудиокниги на microSD (на USB не пишем во время стриминга).
+if (wasBookReq && !saveIsUsb && sdMounted && saveDir.length() > 0 && coverJpgLen <= COVER_MAX_BYTES) {
+  String savePath = (saveDir == "/") ? "/cover.jpg" : (saveDir + "/cover.jpg");
+  if (!SD.exists(savePath.c_str())) {
+    File cf = SD.open(savePath.c_str(), FILE_WRITE);
+    if (cf) {
+      size_t wr = cf.write(coverJpgBuf, coverJpgLen);
+      cf.close();
+      if (wr == coverJpgLen) {
+        Serial.printf("[LBook] Saved online cover: %s (%u B)\n", savePath.c_str(), (unsigned)wr);
+      } else {
+        SD.remove(savePath.c_str());
+      }
+    }
+  }
+}
 } else {
 hasCoverArt     = false;
 coverRequestInFlight = false;
@@ -6580,7 +6753,7 @@ currentCoverUrl = "";
 xSemaphoreGive(netMutex);
 if (decoded) {
 needFullRedraw = true;
-} else if (decodeAttempted && WiFi.status() == WL_CONNECTED) {
+} else if (decodeAttempted && !wasBookReq && !isCoverDisabledForCurrentMode() && WiFi.status() == WL_CONNECTED) {
 // Повреждённый/неподдерживаемый JPEG: пробуем резервную обложку по метаданным.
 // Запрос не зацикливается: requestCoverArt запоминает уже использованный поисковый ключ.
 requestCoverArt(trackArtist, trackName);
@@ -7790,6 +7963,9 @@ for (int i = 0; i < 6; ++i) {
       return;
     }
     sourceSkinId[i] = (uint8_t)skinId;
+    if (i == (int)MODE_RADIO && activeMode == MODE_RADIO && isCoverDisabledForCurrentMode()) {
+      cancelCoverArt();
+    }
   }
   if (server.hasArg(screensaverKeys[i])) {
     sourceScreensaverMode[i] = (uint8_t)server.arg(screensaverKeys[i]).toInt();

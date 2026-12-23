@@ -261,32 +261,11 @@ inline void renderRadio(LovyanGFX &gfx, const PlayerState &st, Theme theme) {
   }
 
   // Окно информации о треке: опущено ниже, зазор от низа экрана = 6px (240-6-50=184).
+  // Обложка в ретро-скинах 21/22 не отображается — вся ширина окна отдана под текст.
   gfx.fillRoundRect(13, 184, 294, 50, 4, pal.trackBoxBg);
   gfx.drawRoundRect(13, 184, 294, 50, 4, pal.trackBoxBdr);
 
-  gfx.drawRect(16, 188, 42, 42, pal.borderBright);
-  if (st.cover565 && st.coverW > 0 && st.coverH > 0) {
-    if (st.coverW == 40 && st.coverH == 40) {
-      gfx.pushImage(17, 189, 40, 40, st.cover565);
-    } else {
-      uint16_t row[40];
-      for (int dy = 0; dy < 40; ++dy) {
-        int sy = dy * st.coverH / 40;
-        for (int dx = 0; dx < 40; ++dx) {
-          int sx = dx * st.coverW / 40;
-          row[dx] = st.cover565[sy * st.coverW + sx];
-        }
-        gfx.pushImage(17, 189 + dy, 40, 1, row);
-      }
-    }
-  } else {
-    gfx.fillRect(17, 189, 40, 40, 0x2104);
-    gfx.fillTriangle(17, 228, 32, 201, 46, 228, pal.scaleMain);
-    gfx.fillTriangle(30, 228, 43, 207, 56, 228, pal.needleCore);
-    gfx.fillCircle(26, 198, 4, pal.textPrimary);
-  }
-
-  const int textCenterX = 182;
+  const int textCenterX = 160;
   gfx.setTextDatum(lgfx::middle_center);
 
   // Название станции — шрифт 12px.
@@ -300,8 +279,8 @@ inline void renderRadio(LovyanGFX &gfx, const PlayerState &st, Theme theme) {
   setSkinFont(gfx, 12);
   String trackText = st.title.length() ? st.title : (st.artist.length() ? st.artist : "");
   if (trackText.length() == 0) trackText = "В эфире...";
-  if (gfx.textWidth(trackText) > 236) {
-    while (trackText.length() > 0 && gfx.textWidth(trackText + "...") > 236) {
+  if (gfx.textWidth(trackText) > 280) {
+    while (trackText.length() > 0 && gfx.textWidth(trackText + "...") > 280) {
       size_t cut = trackText.length() - 1;
       while (cut > 0 && (((uint8_t)trackText[cut] & 0xC0) == 0x80)) cut--;
       trackText.remove(cut);
