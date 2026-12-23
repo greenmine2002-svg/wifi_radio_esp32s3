@@ -217,10 +217,12 @@ bool PodcastSource::searchItunes(const String& query, std::vector<PodcastSearchI
         String feed = extractJsonField(objStart, objEnd, "feedUrl");
         String title = extractJsonField(objStart, objEnd, "collectionName");
         String author = extractJsonField(objStart, objEnd, "artistName");
-        String cov = extractJsonField(objStart, objEnd, "artworkUrl600");
-        if (cov.length() < 10) {
-            cov = extractJsonField(objStart, objEnd, "artworkUrl100");
-            cov.replace("100x100bb", "600x600bb");
+        String cov = extractJsonField(objStart, objEnd, "artworkUrl100");
+        if (cov.length() > 10) {
+            cov.replace("100x100bb", "300x300bb");
+        } else {
+            cov = extractJsonField(objStart, objEnd, "artworkUrl600");
+            cov.replace("600x600bb", "300x300bb");
         }
         if (feed.startsWith("http") && title.length() > 0) {
             PodcastSearchItem it;

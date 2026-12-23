@@ -1254,7 +1254,10 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
         <div class="setting-row"><span>Яндекс Музыка</span><select id="skinYandex" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="255">Текущий вид</option></select></div>
         <div class="setting-row"><span>Облако Mail.ru</span><select id="skinMailru" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="255">Текущий вид</option></select></div>
         <div class="setting-row"><span>Музыка (SD / USB)</span><select id="skinSd" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="255">Текущий вид</option></select></div>
-        <div class="setting-row"><span>Подкасты</span><select id="skinUsb" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Книжный скин</option><option value="255">Текущий вид</option></select></div>
+        <div class="setting-row"><span>Подкасты</span><select id="skinUsb" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="30">On-Air Studio</option><option value="31">Broadcast Console</option><option value="32">Minimal Dark</option><option value="255">Книжный скин</option></select></div>
+        <div class="setting-row"><span>Книга в ухе</span><select id="skinBook" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Книжный скин</option><option value="30">On-Air Studio</option><option value="31">Broadcast Console</option><option value="32">Minimal Dark</option></select></div>
+        <div class="setting-row"><span>Аудиокниги (SD/USB)</span><select id="skinLbook" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Книжный скин</option><option value="30">On-Air Studio</option><option value="31">Broadcast Console</option><option value="32">Minimal Dark</option></select></div>
+        <div class="setting-row"><span>Меню выбора источника</span><select id="menuStyle" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Классический (старый)</option><option value="1">Hi-Fi Карусель</option><option value="2">Glass Neon 3×3</option><option value="3">Banner + Dock</option></select></div>
       </div>
     </div>
 
@@ -1356,7 +1359,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     <!-- ОБНОВЛЕНИЕ ПРОШИВКИ ПО WI-FI (OTA) -->
     <div class="card">
       <details>
-        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.8</span></summary>
+        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.10</span></summary>
         <div class="form-group" style="margin-top:11px;">
           <div class="card-desc" style="margin-bottom:6px;">Выберите файл прошивки <code>firmware.bin</code> (или <code>*_app.bin</code>). Настройки Wi-Fi, станции и полки сохранятся.</div>
           <input type="file" id="otaFileIn" accept=".bin">
@@ -2139,8 +2142,17 @@ async function fetchState() {
     ];
     settingFields.forEach(([id,key]) => { const el = $(id); if (document.activeElement !== el) el.checked = !!data[key]; });
 
-    const skinFields = [['skinRadio','skinRadio'],['skinYandex','skinYandex'],['skinMailru','skinMailru'],['skinSd','skinSd'],['skinUsb','skinUsb']];
-    skinFields.forEach(([id,key]) => { const el = $(id); if (document.activeElement !== el) el.value = String(data[key] ?? 0); });
+    const skinFields = [['skinRadio','skinRadio'],['skinYandex','skinYandex'],['skinMailru','skinMailru'],['skinSd','skinSd'],['skinUsb','skinUsb'],['skinBook','skinBook'],['skinLbook','skinLbook']];
+    skinFields.forEach(([id,key]) => {
+      const el = $(id);
+      if (!el || document.activeElement === el) return;
+      let v = String(data[key] ?? 0);
+      if (id === 'skinUsb' && v !== '30' && v !== '31' && v !== '32' && v !== '255') v = '30';
+      el.value = v;
+    });
+    if ($('menuStyle') && document.activeElement !== $('menuStyle') && data.menuStyle !== undefined) {
+      $('menuStyle').value = String(data.menuStyle);
+    }
 
     const ssEl = $('ssGlobal');
     if (document.activeElement !== ssEl) {
@@ -2430,7 +2442,8 @@ async function saveDeviceSettings() {
   const ids = ['srcRadio','srcYandex','srcMailru','srcSd','srcUsb','srcBook','srcLbook'];
   const body = new URLSearchParams();
   ids.forEach(id => body.set(id, $(id).checked ? '1' : '0'));
-  ['skinRadio','skinYandex','skinMailru','skinSd','skinUsb'].forEach(id => body.set(id, $(id).value));
+  ['skinRadio','skinYandex','skinMailru','skinSd','skinUsb','skinBook','skinLbook'].forEach(id => { const el = $(id); if (el) body.set(id, el.value); });
+  if ($('menuStyle')) body.set('menuStyle', $('menuStyle').value);
   const globalSs = $('ssGlobal').value;
   ['ssRadio','ssYandex','ssMailru','ssSd','ssUsb'].forEach(key => body.set(key, globalSs));
   body.set('ssGlobal', globalSs);
