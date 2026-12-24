@@ -22,10 +22,9 @@ enum ScreensaverSkin : uint8_t {
 };
 
 // ============================================================================
-// Хелпер: красивая строка названия трека с прокруткой (marquee), если текст
-// не влезает по ширине. Рисует тёмную тень + основной цвет. Использует
-// глобальные переменные screensaverMarqueeOffset/Dir/PauseUntil (обновляются
-// в serviceMusicScreensaver). Шрифт — сглаженный (setRussianFont).
+// Хелпер: красивая строка названия трека с круговой прокруткой справа налево
+// (исчезновение слева и появление справа), если текст не влезает по ширине.
+// Рисует тёмную тень + основной цвет. Шрифт — сглаженный (setRussianFont).
 // ============================================================================
 static void drawScreensaverMarquee(
     const char* raw, int fontSize, int centerX, int centerY,
@@ -37,24 +36,51 @@ static void drawScreensaverMarquee(
   setRussianFont(fontSize);
   const int textW = canvas.textWidth(clean);
 
-  int offset = 0;
-  if (textW > maxWidth) {
-    if (textW - maxWidth > screensaverMarqueeRange) {
-      screensaverMarqueeRange = textW - maxWidth;
-    }
-    offset = screensaverMarqueeOffset;
+  if (textW <= maxWidth) {
+    canvas.setTextDatum(middle_center);
+    canvas.setTextColor(shadowColor);
+    canvas.drawString(clean, centerX + 1, centerY + 1);
+    canvas.setTextColor(color);
+    canvas.drawString(clean, centerX, centerY);
+    canvas.setTextDatum(top_left);
+    return;
   }
 
-  canvas.setTextDatum(middle_center);
+  static int loopOffset = 0;
+  static unsigned long loopLastMs = 0;
+  static String loopLastText;
+  const unsigned long nowMs = millis();
+  if (clean != loopLastText || loopLastMs == 0 || (nowMs - loopLastMs) > 1500UL) {
+    loopLastText = clean;
+    loopOffset = 0;
+    loopLastMs = nowMs;
+  }
+  const unsigned long dtMs = nowMs - loopLastMs;
+  if (dtMs > 0) {
+    const int step = (int)(dtMs * 0.045f);
+    if (step > 0) {
+      loopOffset += step;
+      loopLastMs = nowMs;
+    }
+  }
+  const int cycle = maxWidth + textW + 24;
+  if (cycle > 0 && loopOffset >= cycle) loopOffset %= cycle;
+
+  const int clipLeft = centerX - maxWidth / 2;
+  const int x = clipLeft + maxWidth - loopOffset;
+
+  canvas.setClipRect(clipLeft, centerY - fontSize, maxWidth, fontSize * 2 + 4);
+  canvas.setTextDatum(middle_left);
   canvas.setTextColor(shadowColor);
-  canvas.drawString(clean, centerX + 1 - offset, centerY + 1);
+  canvas.drawString(clean, x + 1, centerY + 1);
   canvas.setTextColor(color);
-  canvas.drawString(clean, centerX - offset, centerY);
+  canvas.drawString(clean, x, centerY);
+  canvas.clearClipRect();
   canvas.setTextDatum(top_left);
 }
 
 // Как drawScreensaverMarquee, но с 8-направленной чёрной обводкой для
-// читаемости поверх неоновых фонов (Outrun и т.п.).
+// читаемости поверх неоновых фонов (Outrun и т.п.). Круговая прокрутка справа налево.
 static void drawScreensaverMarqueeOutlined(
     const char* raw, int fontSize, int centerX, int centerY,
     int maxWidth, uint16_t color, int outlineRadius = 2)
@@ -65,24 +91,56 @@ static void drawScreensaverMarqueeOutlined(
   setRussianFont(fontSize);
   const int textW = canvas.textWidth(clean);
 
-  int offset = 0;
-  if (textW > maxWidth) {
-    if (textW - maxWidth > screensaverMarqueeRange) {
-      screensaverMarqueeRange = textW - maxWidth;
+  if (textW <= maxWidth) {
+    canvas.setTextDatum(middle_center);
+    canvas.setTextColor(0x0000);
+    for (int dy = -outlineRadius; dy <= outlineRadius; ++dy) {
+      for (int dx = -outlineRadius; dx <= outlineRadius; ++dx) {
+        if (dx == 0 && dy == 0) continue;
+        canvas.drawString(clean, centerX + dx, centerY + dy);
+      }
     }
-    offset = screensaverMarqueeOffset;
+    canvas.setTextColor(color);
+    canvas.drawString(clean, centerX, centerY);
+    canvas.setTextDatum(top_left);
+    return;
   }
 
-  canvas.setTextDatum(middle_center);
+  static int loopOffset = 0;
+  static unsigned long loopLastMs = 0;
+  static String loopLastText;
+  const unsigned long nowMs = millis();
+  if (clean != loopLastText || loopLastMs == 0 || (nowMs - loopLastMs) > 1500UL) {
+    loopLastText = clean;
+    loopOffset = 0;
+    loopLastMs = nowMs;
+  }
+  const unsigned long dtMs = nowMs - loopLastMs;
+  if (dtMs > 0) {
+    const int step = (int)(dtMs * 0.045f);
+    if (step > 0) {
+      loopOffset += step;
+      loopLastMs = nowMs;
+    }
+  }
+  const int cycle = maxWidth + textW + 24;
+  if (cycle > 0 && loopOffset >= cycle) loopOffset %= cycle;
+
+  const int clipLeft = centerX - maxWidth / 2;
+  const int x = clipLeft + maxWidth - loopOffset;
+
+  canvas.setClipRect(clipLeft, centerY - fontSize - outlineRadius, maxWidth, fontSize * 2 + outlineRadius * 2 + 4);
+  canvas.setTextDatum(middle_left);
   canvas.setTextColor(0x0000);
   for (int dy = -outlineRadius; dy <= outlineRadius; ++dy) {
     for (int dx = -outlineRadius; dx <= outlineRadius; ++dx) {
       if (dx == 0 && dy == 0) continue;
-      canvas.drawString(clean, centerX + dx - offset, centerY + dy);
+      canvas.drawString(clean, x + dx, centerY + dy);
     }
   }
   canvas.setTextColor(color);
-  canvas.drawString(clean, centerX - offset, centerY);
+  canvas.drawString(clean, x, centerY);
+  canvas.clearClipRect();
   canvas.setTextDatum(top_left);
 }
 
@@ -551,20 +609,29 @@ static void drawScreensaverDualVU(float phase, float levelL, float levelR, const
   const int peakIdxL   = kTopSegs - 1 - ((int)(peakBarL * kTopSegs + 0.5f) - 1);
   const int peakIdxR   = (int)(peakBarR * kTopSegs + 0.5f) - 1;
 
+  // Стандартная аудио-расцветка для каждого канала (0..28 по ходу заполнения):
+  // зелёный (0..60%) -> жёлтый (60..80%) -> красный (80..100%, пики)
+  auto vuSegColor = [&](int idxInBar) -> uint16_t {
+    const float t = (float)idxInBar / (float)(kTopSegs - 1);
+    if (t < 0.60f) return 0x1EE4;   // зелёный
+    if (t < 0.80f) return 0xFFE0;   // жёлтый
+    return 0xF800;                  // красный
+  };
+
   for (int i = 0; i < kTopSegs; ++i) {
-    // Левое плечо (от левого края к центру: бирюзово-зелёный -> циан)
+    // Левое плечо (заполнение слева направо: крайний левый = 0, у центра = 28)
     const int lx = 154 - i * 5;
-    uint16_t onColL  = (i < 13) ? 0x07F3 : 0x07FF;
+    const int barIdxL = kTopSegs - 1 - i;      // 0..28 по ходу заполнения
+    uint16_t onColL  = vuSegColor(barIdxL);
     uint16_t offColL = 0x08E5;
-    // Заполнение слева направо: крайний левый сегмент = индекс kTopSegs-1
     const bool litL  = (i >= (kTopSegs - 1 - (activeTopL - 1))) ||
                        (i == peakIdxL && peakIdxL >= 0);
     canvas.fillRect(lx, 6, 3, 10, litL ? onColL : offColL);
 
-    // Правое плечо (от центра вправо: жёлтый -> янтарно-оранжевый -> красный пик)
+    // Правое плечо (заполнение от центра вправо: у центра = 0, крайний правый = 28)
     const int rx = 164 + i * 5;
-    uint16_t onColR  = (i >= 25) ? 0xF800 : ((i >= 14) ? 0xFD20 : 0xFFE0);
-    uint16_t offColR = 0x18A3;
+    uint16_t onColR  = vuSegColor(i);
+    uint16_t offColR = 0x08E5;
     const bool litR  = (i < activeTopR) || (i == peakIdxR && peakIdxR >= 0);
     canvas.fillRect(rx, 6, 3, 10, litR ? onColR : offColR);
   }
@@ -710,9 +777,60 @@ static void drawScreensaverDualVU(float phase, float levelL, float levelR, const
     canvas.fillRect(120 + c * 5, specBaseY + 2 - h, 3, h, col);
   }
 
-  // 4. Название песни поверх фона внизу экрана (красивая + прокрутка).
-  const char* text = (trackTitle && trackTitle[0]) ? trackTitle : "No Track Info";
-  drawScreensaverMarquee(text, 20, 160, 220, 296, 0xDEFB, 0x0000);
+  // 4. Название трека внизу экрана: обрезка по рамке (не выходит за рамку),
+  //    длинный текст бежит по кругу СПРАВА НАЛЕВО (появляется справа, уезжает
+  //    влево, затем снова появляется справа) — как в «Обложка + VU».
+  {
+    constexpr int textY = 220;
+    constexpr int frameLeft = 4;                 // внутри рамки drawRect(3,3,314,234)
+    constexpr int frameW = 312;                  // x = 4..315
+    constexpr int maxW = frameW - 16;
+    const char* text = (trackTitle && trackTitle[0]) ? trackTitle : "No Track Info";
+    const String clean = sanitizeForTft(text);
+    if (clean.length() > 0) {
+      setRussianFont(20);
+      const int textW = canvas.textWidth(clean);
+      canvas.setClipRect(frameLeft, textY - 14, frameW, 28);
+      canvas.setTextDatum(lgfx::middle_left);
+      if (textW <= maxW) {
+        // Короткий текст — статично по центру.
+        int x = frameLeft + (frameW - textW) / 2;
+        canvas.setTextColor(0x0000);
+        canvas.drawString(clean, x + 1, textY + 1);
+        canvas.setTextColor(0xDEFB);
+        canvas.drawString(clean, x, textY);
+      } else {
+        // Длинный текст — циклическая прокрутка СПРАВА НАЛЕВО (как в «Обложка + VU»).
+        static int loopOffset = 0;
+        static unsigned long loopLastMs = 0;
+        static String loopLastText;
+        unsigned long nowMs = millis();
+        if (loopLastText != clean) {
+          loopLastText = clean;
+          loopOffset = 0;
+          loopLastMs = nowMs;
+        }
+        if (loopLastMs == 0) loopLastMs = nowMs;
+        unsigned long dtMs = nowMs - loopLastMs;
+        if (dtMs > 200UL) dtMs = 200UL;
+        loopLastMs = nowMs;
+        constexpr float kSpeedPxPerMs = 0.045f;  // ~45 px/с
+        loopOffset += (int)(dtMs * kSpeedPxPerMs);
+        const int gapPx = 32;
+        const int cycle = frameW + textW + gapPx;
+        if (loopOffset >= cycle) loopOffset -= cycle;
+        // x — левый край строки: старт за правым краем (x = frameLeft + frameW),
+        // затем уезжает влево до полного ухода за левый край.
+        int x = frameLeft + frameW - loopOffset;
+        canvas.setTextColor(0x0000);
+        canvas.drawString(clean, x + 1, textY + 1);
+        canvas.setTextColor(0xDEFB);
+        canvas.drawString(clean, x, textY);
+      }
+      canvas.clearClipRect();
+      canvas.setTextDatum(lgfx::top_left);
+    }
+  }
 }
 
 // ============================================================================
