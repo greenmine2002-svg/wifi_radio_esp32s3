@@ -1,0 +1,189 @@
+name: Web Builder — Сборка прошивки ESP32-S3
+
+on:
+  workflow_dispatch:
+    inputs:
+      display:
+        description: "Контроллер дисплея 2.4\" 320x240"
+        required: true
+        type: choice
+        default: ST7789V
+        options:
+          - ST7789V
+          - ILI9341
+      tft_pins:
+        description: "TFT пины (CS DC RST BLK SCLK MOSI INVERT RGB)"
+        required: true
+        type: string
+        default: "CS=10 DC=13 RST=14 BLK=9 SCLK=12 MOSI=11 INVERT=false RGB=false"
+      i2s_pins:
+        description: "I2S ЦАП и усилитель/MUTE (BCLK LRC DOUT AMP_EN AMP_PIN AMP_HIGH)"
+        required: true
+        type: string
+        default: "BCLK=18 LRC=17 DOUT=16 AMP_EN=1 AMP_PIN=21 AMP_HIGH=1"
+      sd_pins:
+        description: "microSD (SHARED=1 если на общей шине SPI2 с TFT; CS SCK MOSI MISO)"
+        required: true
+        type: string
+        default: "SHARED=0 CS=39 SCK=40 MOSI=41 MISO=42"
+      enc1_pins:
+        description: "Энкодер 1 — громкость/меню (EN CLK DT SW STEPS REV)"
+        required: true
+        type: string
+        default: "EN=1 CLK=5 DT=7 SW=6 STEPS=4 REV=0"
+      enc2_pins:
+        description: "Энкодер 2 — станции/треки (EN=1 чтобы включить; CLK DT SW REV)"
+        required: true
+        type: string
+        default: "EN=0 CLK=-1 DT=-1 SW=-1 REV=0"
+      btn_ir_pins:
+        description: "Кнопки (-1=выкл), ИК и LED (UP DOWN OK PWR IR_EN IR_PIN LED)"
+        required: true
+        type: string
+        default: "UP=46 DOWN=3 OK=8 PWR=4 IR_EN=1 IR_PIN=2 LED=47"
+
+jobs:
+  build:
+    name: Build Wi-Fi Radio (${{ inputs.display }})
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.platformio
+          key: ${{ runner.os }}-pio-${{ hashFiles('platformio.ini') }}
+          restore-keys: |
+            ${{ runner.os }}-pio-
+
+      - name: Install PlatformIO
+        run: pip install --upgrade platformio
+
+      - name: Parse custom pins into build flags
+        id: parse
+        shell: python
+        env:
+          IN_DISPLAY: ${{ inputs.display }}
+          IN_TFT: ${{ inputs.tft_pins }}
+          IN_I2S: ${{ inputs.i2s_pins }}
+          IN_SD: ${{ inputs.sd_pins }}
+          IN_ENC1: ${{ inputs.enc1_pins }}
+          IN_ENC2: ${{ inputs.enc2_pins }}
+          IN_BTN: ${{ inputs.btn_ir_pins }}
+        run: |
+          import os, re
+
+          def parse_kv(s):
+              out = {}
+              for tok in re.split(r"[\s,;]+", s.strip()):
+                  if "=" in tok:
+                      k, v = tok.split("=", 1)
+                      k = k.strip().upper()
+                      v = v.strip()
+                      if re.fullmatch(r"-?\d+|true|false", v, re.I):
+                          out[k] = v.lower()
+              return out
+
+          flags = []
+          def add(macro, val):
+              if val is not None:
+                  flags.append(f"-D{macro}={val}")
+
+          tft = parse_kv(os.environ["IN_TFT"])
+          add("TFT_CS", tft.get("CS"))
+          add("TFT_DC", tft.get("DC"))
+          add("TFT_RST", tft.get("RST"))
+          add("TFT_BLK", tft.get("BLK"))
+          add("TFT_SCLK", tft.get("SCLK"))
+          add("TFT_MOSI", tft.get("MOSI"))
+          add("TFT_INVERT", tft.get("INVERT"))
+          add("TFT_RGB_ORDER", tft.get("RGB"))
+
+          i2s = parse_kv(os.environ["IN_I2S"])
+          add("I2S_BCLK", i2s.get("BCLK"))
+          add("I2S_LRC", i2s.get("LRC"))
+          add("I2S_DOUT", i2s.get("DOUT"))
+          add("ENABLE_AMP_CTRL", i2s.get("AMP_EN"))
+          add("AMP_PWR_PIN", i2s.get("AMP_PIN"))
+          add("AMP_ACTIVE_HIGH", i2s.get("AMP_HIGH"))
+
+          sd = parse_kv(os.environ["IN_SD"])
+          add("SD_SHARED_SPI", sd.get("SHARED"))
+          add("SD_CS", sd.get("CS"))
+          add("SD_SCK", sd.get("SCK"))
+          add("SD_MOSI", sd.get("MOSI"))
+          add("SD_MISO", sd.get("MISO"))
+
+          e1 = parse_kv(os.environ["IN_ENC1"])
+          add("ENABLE_ENCODER", e1.get("EN"))
+          add("ENC_CLK", e1.get("CLK"))
+          add("ENC_DT", e1.get("DT"))
+          add("ENC_SW", e1.get("SW"))
+          add("ENC_STEPS_PER_DETENT", e1.get("STEPS"))
+          add("ENC_REVERSE", e1.get("REV"))
+
+          e2 = parse_kv(os.environ["IN_ENC2"])
+          add("ENABLE_ENCODER2", e2.get("EN"))
+          add("ENC2_CLK", e2.get("CLK"))
+          add("ENC2_DT", e2.get("DT"))
+          add("ENC2_SW", e2.get("SW"))
+          add("ENC2_REVERSE", e2.get("REV"))
+
+          bt = parse_kv(os.environ["IN_BTN"])
+          add("BTN_UP", bt.get("UP"))
+          add("BTN_DOWN", bt.get("DOWN"))
+          add("BTN_OK", bt.get("OK"))
+          add("BTN_PWR", bt.get("PWR"))
+          add("ENABLE_IR_REMOTE", bt.get("IR_EN"))
+          add("IR_RECEIVE_PIN", bt.get("IR_PIN"))
+          add("STANDBY_LED_PIN", bt.get("LED"))
+
+          pio_env = "esp32s3_ili9341" if os.environ["IN_DISPLAY"] == "ILI9341" else "esp32s3"
+          flags_str = " ".join(flags)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"pio_env={pio_env}\n")
+              f.write(f"build_flags={flags_str}\n")
+
+          summary = (
+              f"Display: {os.environ['IN_DISPLAY']} (env: {pio_env})\n"
+              f"Build flags:\n  " + "\n  ".join(flags) + "\n\n"
+              "Flashing instructions (ESP32-S3-N16R8, DIO, 16MB):\n"
+              "  Full dump (first flash / Android USB): 0x0000 -> firmware_factory.bin\n"
+              "  OTA / App only:                        0x10000 -> firmware_app.bin\n"
+          )
+          os.makedirs("release_out", exist_ok=True)
+          with open("release_out/pins_summary.txt", "w", encoding="utf-8") as f:
+              f.write(summary)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write(f"### Сборка Wi-Fi Радио ({os.environ['IN_DISPLAY']})\n```\n{summary}\n```\n")
+
+      - name: Build firmware
+        env:
+          PLATFORMIO_BUILD_DIR: ${{ github.workspace }}/.pio/build
+          PLATFORMIO_BUILD_FLAGS: ${{ steps.parse.outputs.build_flags }}
+        run: pio run -e ${{ steps.parse.outputs.pio_env }}
+
+      - name: Prepare firmware files
+        run: |
+          ENV_NAME="${{ steps.parse.outputs.pio_env }}"
+          cp ".pio/build/${ENV_NAME}/firmware.bin" "release_out/wifi_radio_${{ inputs.display }}_app.bin"
+          cp ".pio/build/${ENV_NAME}/firmware.factory.bin" "release_out/wifi_radio_${{ inputs.display }}_factory.bin"
+          ls -lh release_out/
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wifi_radio_${{ inputs.display }}_custom
+          path: release_out/*
+          retention-days: 30
