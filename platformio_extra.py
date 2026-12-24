@@ -62,12 +62,41 @@ if os.path.isfile(audio_cpp):
             'int m4a = specialIndexOf(data, "M4A ", 20);\r\n        int isom = specialIndexOf(data, "isom", 20);\r\n        int mp42 = specialIndexOf(data, "mp42", 20);\r\n\r\n        if ((m4a != 8) && (isom != 8) && (mp42 != 8)) {',
             'int m4a = specialIndexOf(data, "M4A ", 20);\r\n        int m4b = specialIndexOf(data, "M4B ", 20);\r\n        int isom = specialIndexOf(data, "isom", 20);\r\n        int mp42 = specialIndexOf(data, "mp42", 20);\r\n\r\n        if ((m4a != 8) && (m4b != 8) && (isom != 8) && (mp42 != 8)) {',
         )
+    # Автопатч безопасности перемотки HTTPS-потоков (Книга в ухе / Подкасты):
+    # 1) setTimeOffset: защита от !m_f_stream, m_audioDataSize == 0 и !m_f_acceptRanges
+    # 2) httpRange: не вызывать stopSong() внутри, пока newInBuffStart держит mutex_audioTaskIsDecoding (deadlock/double-give)
+    # 3) newInBuffStart: проверять результат audioFileSeek и не разыменовывать пустой m_decoder
+    if '/*safe_seek_patch*/' not in apatched:
+        apatched = apatched.replace(
+            'if (!m_f_running) return false;  // guard',
+            'if (!m_f_running || !m_f_stream || m_audioDataSize == 0) return false;  // guard /*safe_seek_patch*/\n    if ((m_streamType == ST_WEBFILE) && (!m_f_acceptRanges)) return false;',
+        )
+        apatched = apatched.replace(
+            'if (!m_client->connect(hwoe.get(), port)) {\n        AUDIO_LOG_ERROR("connection lost {}", c_host.c_get());\n        stopSong();\n        return false;\n    }',
+            'if (!m_client->connect(hwoe.get(), port)) {\n        AUDIO_LOG_ERROR("connection lost {}", c_host.c_get());\n        return false; /*safe_seek_patch*/\n    }',
+        )
+        apatched = apatched.replace(
+            'if (!m_client->connect(hwoe.get(), port)) {\r\n        AUDIO_LOG_ERROR("connection lost {}", c_host.c_get());\r\n        stopSong();\r\n        return false;\r\n    }',
+            'if (!m_client->connect(hwoe.get(), port)) {\r\n        AUDIO_LOG_ERROR("connection lost {}", c_host.c_get());\r\n        return false; /*safe_seek_patch*/\r\n    }',
+        )
+        apatched = apatched.replace(
+            '    audioFileSeek(resumeFilePos);\n    InBuff.reset();',
+            '    if (audioFileSeek(resumeFilePos) <= 0) goto fail; /*safe_seek_patch*/\n    InBuff.reset();',
+        )
+        apatched = apatched.replace(
+            '    audioFileSeek(resumeFilePos);\r\n    InBuff.reset();',
+            '    if (audioFileSeek(resumeFilePos) <= 0) goto fail; /*safe_seek_patch*/\r\n    InBuff.reset();',
+        )
+        apatched = apatched.replace(
+            '        m_decoder->clear();',
+            '        if (m_decoder) m_decoder->clear();',
+        )
     if apatched != asrc:
         with open(audio_cpp, "w", encoding="utf-8") as f:
             f.write(apatched)
-        print("[platformio_extra] Patched ESP32-audioI2S Audio.cpp for .m4b support")
+        print("[platformio_extra] Patched ESP32-audioI2S Audio.cpp (.m4b + safe HTTPS seek)")
     else:
-        print("[platformio_extra] ESP32-audioI2S Audio.cpp already patched for .m4b")
+        print("[platformio_extra] ESP32-audioI2S Audio.cpp already patched (.m4b + safe HTTPS seek)")
 
 
 include_dirs = [

@@ -1258,6 +1258,8 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
         <div class="setting-row"><span>Книга в ухе</span><select id="skinBook" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Книжный скин</option><option value="30">On-Air Studio</option><option value="31">Broadcast Console</option><option value="32">Minimal Dark</option></select></div>
         <div class="setting-row"><span>Аудиокниги (SD/USB)</span><select id="skinLbook" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Книжный скин</option><option value="30">On-Air Studio</option><option value="31">Broadcast Console</option><option value="32">Minimal Dark</option></select></div>
         <div class="setting-row"><span>Меню выбора источника</span><select id="menuStyle" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Классический (старый)</option><option value="1">Hi-Fi Карусель</option><option value="2">Glass Neon 3×3</option><option value="3">Banner + Dock</option></select></div>
+        <div class="setting-row"><span>Переворот экрана на 180°</span><label class="switch"><input id="tftRotate180" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
+        <div class="setting-row"><span>Инверсия цветов (негатив ST7789)</span><label class="switch"><input id="tftInvert" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
       </div>
     </div>
 
@@ -1359,7 +1361,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     <!-- ОБНОВЛЕНИЕ ПРОШИВКИ ПО WI-FI (OTA) -->
     <div class="card">
       <details>
-        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.10</span></summary>
+        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.12</span></summary>
         <div class="form-group" style="margin-top:11px;">
           <div class="card-desc" style="margin-bottom:6px;">Выберите файл прошивки <code>firmware.bin</code> (или <code>*_app.bin</code>). Настройки Wi-Fi, станции и полки сохранятся.</div>
           <input type="file" id="otaFileIn" accept=".bin">
@@ -1468,6 +1470,14 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <button class="activate-src-btn" id="btnActivatePod" style="display:none;" onclick="activateSource('podcast')">▶ Включить</button>
     </h2>
 
+    <div class="book-prog-wrap" id="podProgBox" style="display:none; margin-bottom:8px;">
+      <div class="book-prog-track" style="cursor:pointer; height:10px;" title="Нажмите для перемотки" onclick="seekByBar(event, this, 'podProgFill')"><div class="book-prog-fill" id="podProgFill"></div></div>
+      <div class="book-prog-time">
+        <span id="podTimeElapsed">0:00</span>
+        <span id="podTimeTotal">0:00</span>
+      </div>
+    </div>
+
     <div class="book-transport">
       <button class="book-tr-btn" onclick="podCmd('rw')" title="Назад 30 сек">−30с</button>
       <button class="book-tr-btn" onclick="podCmd('prev')" title="Предыдущий выпуск">⏮</button>
@@ -1533,11 +1543,58 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
   </div>
 
   <div class="card" id="radioAddCardBottom">
-    <h2>Добавить радиостанцию</h2>
+    <details id="rbDetails" style="margin-bottom:12px;">
+      <summary style="cursor:pointer; font-weight:600; color:#68d391; padding:4px 0; list-style:none;">🔍 Поиск станций в каталоге Radio Browser (40 000+)</summary>
+      <div style="margin-top:10px; display:flex; flex-direction:column; gap:8px;">
+        <div class="row" style="gap:6px;">
+          <input type="text" id="rbQuery" placeholder="Название или жанр (например: Retro, Jazz, Rock)..." onkeydown="if(event.key==='Enter')searchRadioBrowser()">
+          <select id="rbCountry" style="max-width:110px;">
+            <option value="RU" selected>Россия</option>
+            <option value="">Все страны</option>
+            <option value="US">США</option>
+            <option value="DE">Германия</option>
+            <option value="GB">Британия</option>
+            <option value="FR">Франция</option>
+            <option value="IT">Италия</option>
+            <option value="BY">Беларусь</option>
+            <option value="KZ">Казахстан</option>
+            <option value="JP">Япония</option>
+          </select>
+          <button onclick="searchRadioBrowser()">Найти</button>
+        </div>
+        <div style="display:flex; flex-wrap:wrap; gap:5px;">
+          <button class="sec-btn" style="padding:4px 8px; font-size:0.78rem;" onclick="searchRadioBrowserTag('rock')">Rock</button>
+          <button class="sec-btn" style="padding:4px 8px; font-size:0.78rem;" onclick="searchRadioBrowserTag('jazz')">Jazz</button>
+          <button class="sec-btn" style="padding:4px 8px; font-size:0.78rem;" onclick="searchRadioBrowserTag('retro')">Retro</button>
+          <button class="sec-btn" style="padding:4px 8px; font-size:0.78rem;" onclick="searchRadioBrowserTag('80s')">80s</button>
+          <button class="sec-btn" style="padding:4px 8px; font-size:0.78rem;" onclick="searchRadioBrowserTag('chillout')">Chillout</button>
+          <button class="sec-btn" style="padding:4px 8px; font-size:0.78rem;" onclick="searchRadioBrowserTag('pop')">Pop</button>
+          <button class="sec-btn" style="padding:4px 8px; font-size:0.78rem;" onclick="searchRadioBrowserTag('classical')">Classic</button>
+          <button class="sec-btn" style="padding:4px 8px; font-size:0.78rem;" onclick="searchRadioBrowserTag('trance')">Trance</button>
+          <button class="sec-btn" style="padding:4px 8px; font-size:0.78rem;" onclick="searchRadioBrowserTag('news')">News</button>
+        </div>
+        <div id="rbStatus" style="font-size:0.82rem; color:#9fb3c8;">Введите название или нажмите на жанр — поиск идёт напрямую в браузере без нагрузки на ESP32.</div>
+        <div id="rbResults" class="scroll-list" style="max-height:260px;"></div>
+      </div>
+    </details>
+    <h2 style="margin-top:4px;">Добавить радиостанцию вручную</h2>
     <div class="form-group">
       <input type="text" id="newNameBottom" placeholder="Название (например: Maximum)">
       <input type="text" id="newUrlBottom" placeholder="URL потока (http://...)">
       <button onclick="addStation('Bottom')">Добавить в список</button>
+    </div>
+    <div style="margin-top:12px; padding-top:10px; border-top:1px solid rgba(255,255,255,0.08); display:flex; flex-direction:column; gap:8px;">
+      <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+        <input type="file" id="radioPlaylistFile" accept=".m3u,.m3u8,.pls,.txt" style="display:none;" onchange="importRadioPlaylist(this)">
+        <button class="sec-btn" onclick="document.getElementById('radioPlaylistFile').click()">📂 Загрузить плейлист (.m3u / .pls / .txt)</button>
+        <button class="sec-btn" onclick="exportRadioPlaylist()">⬇ Экспорт .m3u</button>
+        <button class="sec-btn" style="color:#feb2b2; border-color:rgba(245,101,101,0.45);" onclick="clearAllStations()">🗑 Очистить все</button>
+      </div>
+      <label style="display:flex; align-items:center; gap:6px; font-size:0.82rem; color:#9fb3c8; cursor:pointer;">
+        <input type="checkbox" id="radioImportReplace" style="width:auto;">
+        <span>При загрузке файла заменить текущий список станций</span>
+      </label>
+      <div id="radioImportStatus" style="font-size:0.82rem; color:#9fb3c8;"></div>
     </div>
   </div>
 
@@ -1560,7 +1617,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
         <div class="book-now-author" id="bookNowAuthor"></div>
         <div class="book-now-ch" id="bookNowCh"></div>
         <div class="book-prog-wrap">
-          <div class="book-prog-track"><div class="book-prog-fill" id="bookProgFill"></div></div>
+          <div class="book-prog-track" style="cursor:pointer; height:10px;" title="Нажмите для перемотки" onclick="seekByBar(event, this, 'bookProgFill')"><div class="book-prog-fill" id="bookProgFill"></div></div>
           <div class="book-prog-time">
             <span id="bookTimeElapsed">0:00</span>
             <span id="bookTimeTotal">0:00</span>
@@ -1612,7 +1669,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
         <div class="book-now-author" id="lbookNowMedia"></div>
         <div class="book-now-ch" id="lbookNowCh"></div>
         <div class="book-prog-wrap">
-          <div class="book-prog-track"><div class="book-prog-fill" id="lbookProgFill"></div></div>
+          <div class="book-prog-track" style="cursor:pointer; height:10px;" title="Нажмите для перемотки" onclick="seekByBar(event, this, 'lbookProgFill')"><div class="book-prog-fill" id="lbookProgFill"></div></div>
           <div class="book-prog-time">
             <span id="lbookTimeElapsed">0:00</span>
             <span id="lbookTimeTotal">0:00</span>
@@ -2153,6 +2210,8 @@ async function fetchState() {
     if ($('menuStyle') && document.activeElement !== $('menuStyle') && data.menuStyle !== undefined) {
       $('menuStyle').value = String(data.menuStyle);
     }
+    if ($('tftRotate180') && data.tftRotate180 !== undefined) $('tftRotate180').checked = !!data.tftRotate180;
+    if ($('tftInvert') && data.tftInvert !== undefined) $('tftInvert').checked = !!data.tftInvert;
 
     const ssEl = $('ssGlobal');
     if (document.activeElement !== ssEl) {
@@ -2228,6 +2287,7 @@ async function fetchState() {
     // Автозагрузка книжных полок, подкастов и синхронизация плееров
     updateBookNowUi(data);
     updateLbookNowUi(data);
+    updatePodNowUi(data);
     if (vPodcast && !settingsView) loadPodData(data);
     if (vBook && !settingsView) loadBookChapters();
     if (vLbook && !settingsView) {
@@ -2444,6 +2504,8 @@ async function saveDeviceSettings() {
   ids.forEach(id => body.set(id, $(id).checked ? '1' : '0'));
   ['skinRadio','skinYandex','skinMailru','skinSd','skinUsb','skinBook','skinLbook'].forEach(id => { const el = $(id); if (el) body.set(id, el.value); });
   if ($('menuStyle')) body.set('menuStyle', $('menuStyle').value);
+  if ($('tftRotate180')) body.set('tftRotate180', $('tftRotate180').checked ? '1' : '0');
+  if ($('tftInvert')) body.set('tftInvert', $('tftInvert').checked ? '1' : '0');
   const globalSs = $('ssGlobal').value;
   ['ssRadio','ssYandex','ssMailru','ssSd','ssUsb'].forEach(key => body.set(key, globalSs));
   body.set('ssGlobal', globalSs);
@@ -2685,10 +2747,200 @@ async function addStation(suffix) {
   lastRadioSig = '';
   fetchState();
 }
+let rbItems = [];
+function searchRadioBrowserTag(tag) {
+  const qEl = $('rbQuery');
+  if (qEl) qEl.value = '';
+  searchRadioBrowser(tag);
+}
+async function searchRadioBrowser(forcedTag) {
+  const q = ($('rbQuery') ? $('rbQuery').value.trim() : '');
+  const cc = ($('rbCountry') ? $('rbCountry').value : '');
+  const tag = forcedTag || '';
+  const stEl = $('rbStatus');
+  const resEl = $('rbResults');
+  if (stEl) stEl.textContent = 'Ищу в Radio Browser...';
+  if (resEl) resEl.innerHTML = '';
+
+  const params = new URLSearchParams({
+    limit: '30',
+    hidebroken: 'true',
+    order: 'clickcount',
+    reverse: 'true'
+  });
+  if (cc) params.set('countrycode', cc);
+  if (tag) params.set('tag', tag);
+  else if (q) params.set('name', q);
+
+  const mirrors = [
+    'https://de1.api.radio-browser.info',
+    'https://fi1.api.radio-browser.info',
+    'https://at1.api.radio-browser.info'
+  ];
+  let list = null;
+  for (const host of mirrors) {
+    try {
+      const r = await fetch(`${host}/json/stations/search?${params.toString()}`);
+      if (r.ok) { list = await r.json(); break; }
+    } catch (_) {}
+  }
+  if (!Array.isArray(list)) {
+    if (stEl) stEl.textContent = 'Не удалось подключиться к Radio Browser (проверьте интернет).';
+    return;
+  }
+  rbItems = list.filter(s => {
+    const u = (s.url_resolved || s.url || '').trim();
+    return u.startsWith('http://') || u.startsWith('https://');
+  }).map(s => ({
+    name: String(s.name || 'Без названия').replace(/\s+/g, ' ').trim().slice(0, 48),
+    url: (s.url_resolved || s.url || '').trim(),
+    cc: s.countrycode || '',
+    codec: s.codec || '',
+    br: s.bitrate || 0
+  }));
+  if (stEl) stEl.textContent = rbItems.length
+    ? `Найдено: ${rbItems.length} (▶ — послушать сразу, ＋ — добавить в список)`
+    : 'Ничего не найдено. Попробуйте другой запрос или «Все страны».';
+  if (resEl) {
+    resEl.innerHTML = rbItems.map((it, i) => {
+      const meta = [it.cc, it.codec, it.br ? (it.br + 'k') : ''].filter(Boolean).join(' · ');
+      return `<div class="st-item" style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+        <div style="min-width:0;flex:1;overflow:hidden;">
+          <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(it.name)}</div>
+          <div class="st-url" style="font-size:0.75rem;">${escapeHtml(meta || it.url)}</div>
+        </div>
+        <div style="display:flex;gap:5px;flex-shrink:0;">
+          <button class="sec-btn" style="padding:5px 9px;" title="Послушать сейчас" onclick="previewRadioBrowser(${i})">▶</button>
+          <button style="padding:5px 9px;" title="Добавить в список" onclick="addRadioBrowser(${i}, this)">＋</button>
+        </div>
+      </div>`;
+    }).join('');
+  }
+}
+async function previewRadioBrowser(i) {
+  const it = rbItems[i];
+  if (!it) return;
+  const stEl = $('rbStatus');
+  if (stEl) stEl.textContent = `Включаю предпрослушку: ${it.name}...`;
+  await fetch(`/api/radio/preview?name=${encodeURIComponent(it.name)}&url=${encodeURIComponent(it.url)}`, { method: 'POST' });
+  setTimeout(fetchState, 600);
+}
+async function addRadioBrowser(i, btn) {
+  const it = rbItems[i];
+  if (!it) return;
+  await fetch(`/api/add?name=${encodeURIComponent(it.name)}&url=${encodeURIComponent(it.url)}`, { method: 'POST' });
+  if (btn) { btn.textContent = '✓'; btn.disabled = true; }
+  lastRadioSig = '';
+  fetchState();
+}
 async function delStation(idx) {
   await fetch(`/api/del?id=${idx}`, { method: 'POST' });
   lastRadioSig = '';
   fetchState();
+}
+async function clearAllStations() {
+  if (!confirm('Удалить ВСЕ радиостанции из списка?')) return;
+  const stEl = $('radioImportStatus');
+  if (stEl) stEl.textContent = 'Очищаю список...';
+  await fetch('/api/stations/clear', { method: 'POST' });
+  lastRadioSig = '';
+  if (stEl) stEl.textContent = 'Список радиостанций очищен.';
+  fetchState();
+}
+function exportRadioPlaylist() {
+  if (!radioCache || !radioCache.length) return alert('Список станций пуст');
+  const lines = ['#EXTM3U'];
+  radioCache.forEach(s => {
+    lines.push(`#EXTINF:-1,${s.name || 'Radio'}`);
+    lines.push(s.url || '');
+  });
+  const blob = new Blob([lines.join('\r\n') + '\r\n'], { type: 'audio/x-mpegurl;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'wifi_radio_stations.m3u';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+}
+async function importRadioPlaylist(input) {
+  const file = input && input.files && input.files[0];
+  if (!file) return;
+  const stEl = $('radioImportStatus');
+  if (stEl) stEl.textContent = `Читаю ${file.name}...`;
+  try {
+    const text = await file.text();
+    const rawLines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+    const parsed = [];
+    const lowName = (file.name || '').toLowerCase();
+    if (lowName.endsWith('.pls') || /^\[playlist\]/i.test(text.trim())) {
+      const files = {}, titles = {};
+      rawLines.forEach(l => {
+        const mf = l.match(/^\s*File(\d+)\s*=\s*(.+)$/i);
+        if (mf) files[mf[1]] = mf[2].trim();
+        const mt = l.match(/^\s*Title(\d+)\s*=\s*(.+)$/i);
+        if (mt) titles[mt[1]] = mt[2].trim();
+      });
+      Object.keys(files).sort((a, b) => Number(a) - Number(b)).forEach(k => {
+        const u = files[k];
+        if (/^https?:\/\//i.test(u)) parsed.push({ name: titles[k] || ('Station ' + k), url: u });
+      });
+    } else {
+      let pendingName = '';
+      for (const raw of rawLines) {
+        const line = raw.trim();
+        if (!line) continue;
+        if (line.startsWith('#EXTINF')) {
+          const comma = line.indexOf(',');
+          pendingName = (comma >= 0) ? line.slice(comma + 1).trim() : '';
+          continue;
+        }
+        if (line.startsWith('#')) continue;
+        if (line.includes('|')) {
+          const parts = line.split('|');
+          const n = (parts[0] || '').trim();
+          const u = (parts[1] || '').trim();
+          if (/^https?:\/\//i.test(u)) { parsed.push({ name: n || 'Radio', url: u }); pendingName = ''; continue; }
+        }
+        if (line.includes('\t')) {
+          const parts = line.split('\t');
+          const n = (parts[0] || '').trim();
+          const u = (parts[1] || '').trim();
+          if (/^https?:\/\//i.test(u)) { parsed.push({ name: n || 'Radio', url: u }); pendingName = ''; continue; }
+        }
+        if (/^https?:\/\//i.test(line)) {
+          let fallback = pendingName;
+          if (!fallback) {
+            try { fallback = new URL(line).hostname.replace(/^www\./, ''); } catch (_) { fallback = 'Radio'; }
+          }
+          parsed.push({ name: fallback, url: line });
+          pendingName = '';
+        }
+      }
+    }
+    if (!parsed.length) {
+      if (stEl) stEl.textContent = 'В файле не найдено ни одной ссылки http:// или https://';
+      input.value = '';
+      return;
+    }
+    const replace = $('radioImportReplace') && $('radioImportReplace').checked ? '1' : '0';
+    const payload = parsed.slice(0, 300).map(s => `${s.name.replace(/[\r\n|]+/g, ' ').trim()}|${s.url}`).join('\n');
+    if (stEl) stEl.textContent = `Загружаю ${Math.min(parsed.length, 300)} станций на ESP32...`;
+    const r = await fetch(`/api/stations/import?replace=${replace}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      body: payload
+    });
+    if (r.ok) {
+      const res = await r.json();
+      if (stEl) stEl.textContent = `Готово! Добавлено: ${res.added}, всего станций: ${res.total}.`;
+      lastRadioSig = '';
+      fetchState();
+    } else {
+      if (stEl) stEl.textContent = 'Ошибка загрузки плейлиста на устройство.';
+    }
+  } catch (e) {
+    if (stEl) stEl.textContent = 'Ошибка чтения файла: ' + e.message;
+  }
+  input.value = '';
 }
 async function playStation(idx) {
   await ensureActiveMode('radio');
@@ -3334,6 +3586,35 @@ async function podCmd(c) {
   try {
     await fetch(`/api/podcast/cmd?c=${c}`, { method: 'POST' });
     setTimeout(fetchState, 350);
+  } catch (_) {}
+}
+function updatePodNowUi(data) {
+  const box = $('podProgBox');
+  if (!box) return;
+  const hasPod = !!(data.podTitle && Number(data.podTotal) > 0);
+  if (hasPod) {
+    box.style.display = 'block';
+    const elap = Number(data.podElapsed) || 0;
+    const dur = Number(data.podDuration) || 0;
+    const pct = dur > 0 ? Math.min(100, Math.round((elap * 100) / dur)) : 0;
+    if ($('podProgFill')) $('podProgFill').style.width = pct + '%';
+    if ($('podTimeElapsed')) $('podTimeElapsed').textContent = fmtBookSec(elap);
+    if ($('podTimeTotal')) $('podTimeTotal').textContent = dur > 0 ? fmtBookSec(dur) : '--:--';
+  } else {
+    box.style.display = 'none';
+  }
+}
+async function seekByBar(ev, trackEl, fillId) {
+  const rect = trackEl.getBoundingClientRect();
+  if (!rect.width) return;
+  const x = (ev.clientX !== undefined ? ev.clientX : (ev.touches && ev.touches[0] ? ev.touches[0].clientX : rect.left));
+  const frac = Math.max(0, Math.min(0.995, (x - rect.left) / rect.width));
+  const pct = Math.round(frac * 1000);
+  const fill = $(fillId);
+  if (fill) fill.style.width = Math.round(frac * 100) + '%';
+  try {
+    await fetch(`/api/seekto?pct=${pct}`, { method: 'POST' });
+    setTimeout(fetchState, 400);
   } catch (_) {}
 }
 async function podDel(e, url) {

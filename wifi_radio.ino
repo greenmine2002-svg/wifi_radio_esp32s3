@@ -85,7 +85,7 @@ MODE_PODCAST = 4,   // Подкасты (RSS + поиск iTunes)
 MODE_BOOK    = 5,
 MODE_LBOOK   = 6
 };
-static constexpr const char* FW_VERSION = "v39.10";
+static constexpr const char* FW_VERSION = "v39.12";
 constexpr uint8_t SOURCE_SKIN_CURRENT = 255;
 enum UIState {
 STATE_RADIO,
@@ -191,6 +191,7 @@ void enableAmpBeforeBootSound();
 void encISR();
 void initEncoder();
 int  readEncoderDetents();
+int  readEncoder2Detents();
 
 bool     isValidUtf8(const String& s);
 uint32_t nextUtf8Codepoint(const String& s, size_t& i);
@@ -405,6 +406,7 @@ void podcastPlayCurrentEpisode(uint32_t resumeBytePos = 0);
 void queuePodcastCmd(int cmd, const String& argStr, int epIdx = -1);
 void servicePodcastResult();
 void drawPodcastListScreen();
+static int spokenProgressiveSeek(int dir);
 
 int  nextEnabledSource(int from, int direction);
 void loadAutoOffSettings();
@@ -542,14 +544,14 @@ LGFX(void) {
 auto cfg = _bus_instance.config();
 cfg.spi_host    = SPI2_HOST;
 cfg.spi_mode    = 0;
-cfg.freq_write  = 80000000;
+cfg.freq_write  = SD_SHARED_SPI ? 40000000 : 80000000;
 cfg.freq_read   = 16000000;
-cfg.spi_3wire   = !TFT_CONTROLLER_ILI9341;
+cfg.spi_3wire   = SD_SHARED_SPI ? false : !TFT_CONTROLLER_ILI9341;
 cfg.use_lock    = true;
 cfg.dma_channel = SPI_DMA_CH_AUTO;
 cfg.pin_sclk    = TFT_SCLK;
 cfg.pin_mosi    = TFT_MOSI;
-cfg.pin_miso    = -1;
+cfg.pin_miso    = SD_SHARED_SPI ? SD_MISO : -1;
 cfg.pin_dc      = TFT_DC;
 _bus_instance.config(cfg);
 _panel_instance.setBus(&_bus_instance);
@@ -805,7 +807,9 @@ return BTN_NONE;
 };
 Button btnUp(BTN_UP);
 Button btnDown(BTN_DOWN);
-#if ENABLE_ENCODER && (ENC_SW >= 0)
+#if ENABLE_ENCODER && (ENC_SW >= 0) && ENABLE_ENCODER2 && (ENC2_SW >= 0) && (BTN_OK < 0)
+Button btnOk(ENC_SW, ENC2_SW);
+#elif ENABLE_ENCODER && (ENC_SW >= 0)
 Button btnOk(BTN_OK, ENC_SW);
 #else
 Button btnOk(BTN_OK);
@@ -873,6 +877,22 @@ static const DRAM_ATTR int8_t ENC_QUAD_TABLE[16] = {
 volatile uint8_t encPrevState = 0;
 volatile int32_t encRawCount  = 0;
 portMUX_TYPE     encMux       = portMUX_INITIALIZER_UNLOCKED;
+#if ENABLE_ENCODER2
+volatile uint8_t enc2PrevState = 0;
+volatile int32_t enc2RawCount  = 0;
+portMUX_TYPE     enc2Mux       = portMUX_INITIALIZER_UNLOCKED;
+void IRAM_ATTR enc2ISR() {
+uint8_t cur   = ((uint8_t)gpio_get_level((gpio_num_t)ENC2_CLK) << 1) | (uint8_t)gpio_get_level((gpio_num_t)ENC2_DT);
+uint8_t idx   = (uint8_t)((enc2PrevState << 2) | cur);
+int8_t  delta = ENC_QUAD_TABLE[idx];
+if (delta != 0) {
+portENTER_CRITICAL_ISR(&enc2Mux);
+enc2RawCount += delta;
+portEXIT_CRITICAL_ISR(&enc2Mux);
+}
+enc2PrevState = cur;
+}
+#endif
 void IRAM_ATTR encISR() {
 #if ENABLE_ENCODER
 uint8_t cur   = ((uint8_t)gpio_get_level((gpio_num_t)ENC_CLK) << 1) | (uint8_t)gpio_get_level((gpio_num_t)ENC_DT);
@@ -896,6 +916,51 @@ attachInterrupt(digitalPinToInterrupt(ENC_CLK), encISR, CHANGE);
 attachInterrupt(digitalPinToInterrupt(ENC_DT),  encISR, CHANGE);
 Serial.printf("[ENC] Готов: CLK=GPIO%d, DT=GPIO%d, SW=GPIO%d (шагов/щелчок=%d, rev=%d)\n",
 ENC_CLK, ENC_DT, ENC_SW, ENC_STEPS_PER_DETENT, ENC_REVERSE);
+#endif
+#if ENABLE_ENCODER2
+if (ENC2_CLK >= 0 && ENC2_DT >= 0) {
+pinMode(ENC2_CLK, INPUT_PULLUP);
+pinMode(ENC2_DT,  INPUT_PULLUP);
+enc2PrevState = ((uint8_t)digitalRead(ENC2_CLK) << 1) | (uint8_t)digitalRead(ENC2_DT);
+enc2RawCount  = 0;
+attachInterrupt(digitalPinToInterrupt(ENC2_CLK), enc2ISR, CHANGE);
+attachInterrupt(digitalPinToInterrupt(ENC2_DT),  enc2ISR, CHANGE);
+Serial.printf("[ENC2] Готов: CLK=GPIO%d, DT=GPIO%d, SW=GPIO%d (rev=%d)\n",
+ENC2_CLK, ENC2_DT, ENC2_SW, ENC2_REVERSE);
+}
+#endif
+}
+int readEncoder2Detents() {
+#if !ENABLE_ENCODER2
+return 0;
+#else
+static int32_t       lastRaw2Seen   = 0;
+static unsigned long lastRaw2MoveMs = 0;
+int32_t raw = 0;
+portENTER_CRITICAL(&enc2Mux);
+raw = enc2RawCount;
+portEXIT_CRITICAL(&enc2Mux);
+if (raw != lastRaw2Seen) {
+  lastRaw2Seen   = raw;
+  lastRaw2MoveMs = millis();
+} else if (raw != 0 && (millis() - lastRaw2MoveMs > 300UL)) {
+  portENTER_CRITICAL(&enc2Mux);
+  if (enc2RawCount == raw) enc2RawCount = 0;
+  portEXIT_CRITICAL(&enc2Mux);
+  lastRaw2Seen = 0;
+  return 0;
+}
+int steps = raw / ENC_STEPS_PER_DETENT;
+if (steps != 0) {
+  portENTER_CRITICAL(&enc2Mux);
+  enc2RawCount -= (int32_t)steps * ENC_STEPS_PER_DETENT;
+  portEXIT_CRITICAL(&enc2Mux);
+  lastRaw2Seen = raw - (int32_t)steps * ENC_STEPS_PER_DETENT;
+}
+#if ENC2_REVERSE
+steps = -steps;
+#endif
+return steps;
 #endif
 }
 int readEncoderDetents() {
@@ -963,8 +1028,10 @@ Preferences prefs;
 bool sourceEnabled[7] = {SOURCE_RADIO_DEFAULT, SOURCE_YANDEX_DEFAULT, SOURCE_MAILRU_DEFAULT, SOURCE_SD_DEFAULT, SOURCE_USB_DEFAULT, SOURCE_BOOK_DEFAULT, SOURCE_LBOOK_DEFAULT};
 uint8_t sourceSkinId[7] = {0, 0, 0, 0, 0, 0, 0};
 uint8_t sourceMenuStyle = 0; // 0=Классика, 1=Hi-Fi Карусель, 2=Glass Neon 3x3, 3=Banner + Dock
-// Буфер имён радиостанций для передачи в радио-скины (PlayerState).
-String radioSkinStationNames[64];
+bool tftRotate180 = false;
+bool tftInvert    = TFT_INVERT;
+// Буфер имён 7 станций текущего окна для передачи в радио-скины (PlayerState).
+String radioSkinStationNames[7];
 int radioSkinStationCount = 0;
 uint8_t sourceScreensaverMode[7] = {
   SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART,
@@ -1098,6 +1165,7 @@ unsigned long bookResumeWaitStartMs = 0; // когда начали ждать �
 // knigavuhe.org (Accept-Ranges: bytes) позицию можно восстановить через
 // setAudioFilePosition — храним последнюю «здоровую» позицию и флаг восстановления.
 LocalBookSource lbookSource;
+unsigned long bookSaveSoonAtMs = 0;
 uint32_t lbookResumePos = 0;
 unsigned long lbookResumeWaitStartMs = 0;
 unsigned long lbookResumeRetryAtMs = 0;
@@ -3950,9 +4018,16 @@ sdBrowseIsFavs   = false;
 sdShuffle        = false;
 currentMp3       = 0;
 SD.end();
+#if SD_SHARED_SPI
+pinMode(TFT_CS, OUTPUT); digitalWrite(TFT_CS, HIGH);
+pinMode(SD_CS, OUTPUT);  digitalWrite(SD_CS, HIGH);
+SPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
+if (!SD.begin(SD_CS, SPI, SD_SPI_FREQ)) {
+#else
 sdSPI.end();
 sdSPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
 if (!SD.begin(SD_CS, sdSPI, SD_SPI_FREQ)) {
+#endif
 sdMounted = false;
 sdBrowseVer++;
 Serial.println("[SD] Карта не обнаружена");
@@ -4193,27 +4268,32 @@ state.activeStationIndex = 0;
 if (activeMode == MODE_RADIO) {
   state.trackIndex = currentStation + 1;
   state.totalTracks = (int)stations.size();
-  // Передаём имена станций плейлиста в радио-скин (окно из 7 станций).
-  // Кэшируем: перезаполняем массив только если список станций изменился,
-  // иначе 64 присваивания String делаются каждый кадр (~15 FPS) и
-  // провоцируют аллокации/фрагментацию DRAM.
-  int wantCount = (int)stations.size();
-  if (wantCount > 64) wantCount = 64;
-  bool namesChanged = (radioSkinStationCount != wantCount);
+  // Передаём окно из 7 станций вокруг текущей в радио-скин (без лимита в 64 станции).
+  // Кэшируем 7 строк: перезаполняем только если сменилось окно или имена станций.
+  const int WINDOW = 7;
+  const int totalSt = (int)stations.size();
+  int activeIdx = constrain(currentStation, 0, max(0, totalSt - 1));
+  int winStart = 0;
+  if (totalSt > WINDOW) {
+    winStart = (activeIdx / WINDOW) * WINDOW;
+    if (winStart + WINDOW > totalSt) winStart = totalSt - WINDOW;
+  }
+  int winCount = (totalSt > 0) ? min(WINDOW, totalSt - winStart) : 0;
+  bool namesChanged = (radioSkinStationCount != winCount);
   if (!namesChanged) {
-    for (int i = 0; i < wantCount; ++i) {
-      if (radioSkinStationNames[i] != stations[i].name) { namesChanged = true; break; }
+    for (int i = 0; i < winCount; ++i) {
+      if (radioSkinStationNames[i] != stations[winStart + i].name) { namesChanged = true; break; }
     }
   }
   if (namesChanged) {
-    radioSkinStationCount = wantCount;
-    for (int i = 0; i < wantCount; ++i) {
-      radioSkinStationNames[i] = stations[i].name;
+    radioSkinStationCount = winCount;
+    for (int i = 0; i < winCount; ++i) {
+      radioSkinStationNames[i] = stations[winStart + i].name;
     }
   }
   state.stationNames = radioSkinStationNames;
   state.stationCount = radioSkinStationCount;
-  state.activeStationIndex = currentStation;
+  state.activeStationIndex = (winCount > 0) ? (activeIdx - winStart) : 0;
 } else if (activeMode == MODE_YANDEX) {
   if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
   state.trackIndex = ymTrackIdx + 1;
@@ -5196,8 +5276,12 @@ setRussianFont(20);
 canvas.setTextColor(TFT_WHITE);
 int textW = canvas.textWidth(mainLine);
 canvas.setClipRect(tx, 54, tw, 26);
-if (textW > tw) canvas.drawString(mainLine, tx - marqueeOffset, 57);
-else canvas.drawString(mainLine, tx, 57);
+if (textW > tw) {
+  int cycle = textW + 36;
+  int x1 = tx - (marqueeOffset % cycle);
+  canvas.drawString(mainLine, x1, 57);
+  if (x1 + cycle < tx + tw) canvas.drawString(mainLine, x1 + cycle, 57);
+} else canvas.drawString(mainLine, tx, 57);
 canvas.setClipRect(tx, 82, tw, 22);
 setRussianFont(16);
 canvas.setTextColor(0xE73F);
@@ -5302,8 +5386,12 @@ setRussianFont(20);
 canvas.setTextColor(TFT_WHITE);
 int textW = canvas.textWidth(mainLine);
 canvas.setClipRect(tx, 53, tw, 26);
-if (textW > tw) canvas.drawString(mainLine, tx - marqueeOffset, 56);
-else canvas.drawString(mainLine, tx, 56);
+if (textW > tw) {
+  int cycle = textW + 36;
+  int x1 = tx - (marqueeOffset % cycle);
+  canvas.drawString(mainLine, x1, 56);
+  if (x1 + cycle < tx + tw) canvas.drawString(mainLine, x1 + cycle, 56);
+} else canvas.drawString(mainLine, tx, 56);
 canvas.setClipRect(tx, 81, tw, 22);
 setRussianFont(16);
 canvas.setTextColor(0xDEDB);
@@ -5496,8 +5584,12 @@ setRussianFont(20);
 canvas.setTextColor(TFT_WHITE);
 int textW = canvas.textWidth(mainLine);
 canvas.setClipRect(tx, 53, tw, 26);
-if (textW > tw) canvas.drawString(mainLine, tx - marqueeOffset, 56);
-else canvas.drawString(mainLine, tx, 56);
+if (textW > tw) {
+  int cycle = textW + 36;
+  int x1 = tx - (marqueeOffset % cycle);
+  canvas.drawString(mainLine, x1, 56);
+  if (x1 + cycle < tx + tw) canvas.drawString(mainLine, x1 + cycle, 56);
+} else canvas.drawString(mainLine, tx, 56);
 canvas.setClipRect(tx, 81, tw, 22);
 setRussianFont(16);
 canvas.setTextColor(0xDEDB);
@@ -5627,8 +5719,12 @@ canvas.setTextColor(WA_LCD_GRN);
 canvas.setClipRect(111, 22, 199, 18);
 String cleanMarq = sanitizeForTft(marq);
 int tw = canvas.textWidth(cleanMarq);
-if (tw > 199) canvas.drawString(cleanMarq, 111 - marqueeOffset, 31);
-else canvas.drawString(cleanMarq, 111, 31);
+if (tw > 199) {
+  int cycle = tw + 36;
+  int x1 = 111 - (marqueeOffset % cycle);
+  canvas.drawString(cleanMarq, x1, 31);
+  if (x1 + cycle < 111 + 199) canvas.drawString(cleanMarq, x1 + cycle, 31);
+} else canvas.drawString(cleanMarq, 111, 31);
 canvas.clearClipRect();
 }
 void drawWinampProgressBar() {
@@ -7485,6 +7581,14 @@ json += "\"podTitle\":\"" + jsonEscape(podcastSource.getTitle()) + "\",";
 json += "\"podEpisode\":\"" + jsonEscape(podcastSource.getCurrentEpisode() ? podcastSource.getCurrentEpisode()->title : "") + "\",";
 json += "\"podIdx\":" + String(podcastSource.getCurrentIndex()) + ",";
 json += "\"podTotal\":" + String((int)podcastSource.getEpisodeCount()) + ",";
+{
+  const PodcastEpisode* curPep = podcastSource.getCurrentEpisode();
+  uint32_t pEl = (activeMode == MODE_PODCAST) ? (uint32_t)audio.getAudioCurrentTime() : 0;
+  uint32_t pDur = (activeMode == MODE_PODCAST) ? audio.getAudioFileDuration() : 0;
+  if (pDur == 0 && curPep) pDur = curPep->durationSec;
+  json += "\"podElapsed\":" + String(pEl) + ",";
+  json += "\"podDuration\":" + String(pDur) + ",";
+}
 json += "\"standby\":" + String(uiState == STATE_STANDBY ? "true" : "false") + ",";
 json += "\"paused\":" + String(audioPaused ? "true" : "false") + ",";
 json += "\"curFav\":" + String(isCurrentItemFav() ? "true" : "false") + ",";
@@ -7520,6 +7624,8 @@ json += "\"skinUsb\":" + String(sourceSkinId[4]) + ",";
 json += "\"skinBook\":" + String(sourceSkinId[5]) + ",";
 json += "\"skinLbook\":" + String(sourceSkinId[6]) + ",";
 json += "\"menuStyle\":" + String(sourceMenuStyle) + ",";
+json += "\"tftRotate180\":" + String(tftRotate180 ? "true" : "false") + ",";
+json += "\"tftInvert\":" + String(tftInvert ? "true" : "false") + ",";
 json += "\"ssRadio\":" + String(sourceScreensaverMode[0]) + ",";
 json += "\"ssYandex\":" + String(sourceScreensaverMode[1]) + ",";
 json += "\"ssMailru\":" + String(sourceScreensaverMode[2]) + ",";
@@ -7958,15 +8064,17 @@ if (c == "next") {
   audioPaused = !audioPaused;
   if (audioPaused) bookSource.saveProgress(audio.getAudioFilePosition());
 } else if (c == "ff") {
-  audio.setTimeOffset(30);
-  bookWatchPos = audio.getAudioFilePosition();
-  bookRestorePos = 0;
-  bookSource.saveProgress(bookWatchPos);
+  if (audio.isRunning() && !audioPaused && audio.getBitRate() > 0 && audio.getFileSize() > 4096 && audio.getAudioFileDuration() > 0) {
+    audio.setTimeOffset(30);
+    bookRestorePos = 0;
+    bookSaveSoonAtMs = millis() + 1500UL;
+  }
 } else if (c == "rw") {
-  audio.setTimeOffset(-30);
-  bookWatchPos = audio.getAudioFilePosition();
-  bookRestorePos = 0;
-  bookSource.saveProgress(bookWatchPos);
+  if (audio.isRunning() && !audioPaused && audio.getBitRate() > 0 && audio.getFileSize() > 4096 && audio.getAudioFileDuration() > 0) {
+    audio.setTimeOffset(-30);
+    bookRestorePos = 0;
+    bookSaveSoonAtMs = millis() + 1500UL;
+  }
 }
 needFullRedraw = true;
 server.send(200, "text/plain", "OK");
@@ -8261,6 +8369,60 @@ deleteStationAt((int)server.arg("id").toInt(), (uiState == STATE_RADIO_MENU));
 }
 server.send(200, "text/plain", "OK");
 });
+server.on("/api/stations/clear", HTTP_POST, []() {
+stations.clear();
+currentStation = 0;
+saveStations();
+if (activeMode == MODE_RADIO) {
+  audio.stopSong();
+  cancelCoverArt();
+  streamStationName = "Список пуст";
+  trackName = ""; trackArtist = ""; streamRawTitle = "";
+}
+needFullRedraw = true;
+server.send(200, "text/plain", "OK");
+});
+server.on("/api/stations/import", HTTP_POST, []() {
+bool replaceAll = (server.hasArg("replace") && server.arg("replace") == "1");
+String body = server.arg("plain");
+if (body.length() == 0) {
+  server.send(400, "text/plain", "Empty body");
+  return;
+}
+if (replaceAll) {
+  stations.clear();
+  currentStation = 0;
+}
+int added = 0;
+int pos = 0;
+const int blen = (int)body.length();
+while (pos < blen && stations.size() < 300) {
+  int nl = body.indexOf('\n', pos);
+  if (nl < 0) nl = blen;
+  String line = body.substring(pos, nl);
+  pos = nl + 1;
+  line.trim();
+  if (line.length() == 0) continue;
+  int sep = line.indexOf('|');
+  if (sep <= 0) continue;
+  String name = line.substring(0, sep);
+  String url  = line.substring(sep + 1);
+  name.replace("|", " "); name.trim();
+  url.trim();
+  if (name.length() == 0) name = "Radio";
+  if (name.length() > 64) name = name.substring(0, 64);
+  if (!url.startsWith("http://") && !url.startsWith("https://")) continue;
+  if (hasStationUrl(url)) continue;
+  stations.push_back({name, url, false});
+  added++;
+}
+saveStations();
+if (activeMode == MODE_RADIO && uiState != STATE_STANDBY && !stations.empty() && (replaceAll || !audio.isRunning())) {
+  playStation(0);
+}
+needFullRedraw = true;
+server.send(200, "application/json", "{\"added\":" + String(added) + ",\"total\":" + String((int)stations.size()) + "}");
+});
 server.on("/api/fav", HTTP_POST, []() {
 if (server.hasArg("id")) {
 int id = (int)server.arg("id").toInt();
@@ -8273,6 +8435,56 @@ server.send(200, "text/plain", "OK");
 server.on("/api/play", HTTP_POST, []() {
 if (server.hasArg("id")) playStation(server.arg("id").toInt());
 server.send(200, "text/plain", "OK");
+});
+server.on("/api/radio/preview", HTTP_POST, []() {
+String url = server.arg("url"); url.trim();
+String name = server.arg("name"); name.trim();
+if (!url.startsWith("http://") && !url.startsWith("https://")) {
+  server.send(400, "text/plain", "Bad URL");
+  return;
+}
+if (uiState == STATE_STANDBY) saveStandbySettings(false);
+activeMode = MODE_RADIO;
+uiState = STATE_RADIO;
+audioPaused = false;
+isScreenDimmed = false;
+tft.setBrightness(ACTIVE_BRIGHT);
+if (!ampIsOn && !ampManualMute) scheduleAmpOn(AMP_ON_DELAY_MS);
+audio.stopSong();
+audio.setVolume(volume);
+cancelCoverArt();
+streamStationName = name.length() ? name : "Radio Preview";
+trackName = ""; trackArtist = ""; streamRawTitle = "";
+audio.connecttohost(url.c_str());
+needFullRedraw = true;
+server.send(200, "text/plain", "OK");
+});
+server.on("/api/seekto", HTTP_POST, []() {
+if (activeMode != MODE_BOOK && activeMode != MODE_LBOOK && activeMode != MODE_PODCAST) {
+  server.send(400, "text/plain", "Not seekable");
+  return;
+}
+if (!audio.isRunning() || audioPaused || audio.getBitRate() == 0 || audio.getAudioFileDuration() == 0) {
+  server.send(409, "text/plain", "Stream not ready");
+  return;
+}
+int pct = constrain(server.arg("pct").toInt(), 0, 995);
+uint32_t fsize = audio.getFileSize();
+if (fsize > 4096) {
+  uint32_t targetPos = (uint32_t)(((uint64_t)fsize * (uint64_t)pct) / 1000ULL);
+  audio.setAudioFilePosition(targetPos);
+  if (activeMode == MODE_LBOOK) lbookSaveSoonAtMs = millis() + 1500UL;
+  else if (activeMode == MODE_PODCAST) podSaveSoonAtMs = millis() + 1500UL;
+  else if (activeMode == MODE_BOOK) {
+    bookWatchPos = targetPos;
+    bookRestorePos = 0;
+    bookSaveSoonAtMs = millis() + 1500UL;
+  }
+  needFullRedraw = true;
+  server.send(200, "text/plain", "OK");
+} else {
+  server.send(400, "text/plain", "No file size");
+}
 });
 // --- API Файлового менеджера microSD (Winamp + Избранное) ---
 server.on("/api/mp3/media", HTTP_POST, []() {
@@ -8662,6 +8874,22 @@ for (int i = 0; i < 7; ++i) {
 if (server.hasArg("menuStyle")) {
   int ms = server.arg("menuStyle").toInt();
   if (ms >= 0 && ms <= 3) sourceMenuStyle = (uint8_t)ms;
+}
+if (server.hasArg("tftRotate180")) {
+  bool rot = (server.arg("tftRotate180") == "1");
+  if (rot != tftRotate180) {
+    tftRotate180 = rot;
+    tft.setRotation(tftRotate180 ? 3 : 1);
+    needFullRedraw = true;
+  }
+}
+if (server.hasArg("tftInvert")) {
+  bool inv = (server.arg("tftInvert") == "1");
+  if (inv != tftInvert) {
+    tftInvert = inv;
+    tft.invertDisplay(tftInvert);
+    needFullRedraw = true;
+  }
 }
 bool anySource = false; for (int i = 0; i < 7; ++i) anySource |= sourceEnabled[i];
 if (!anySource) sourceEnabled[(int)activeMode] = true;
@@ -9850,16 +10078,8 @@ setRussianFont(20);
 int textW = canvas.textWidth(sanitizeForTft(trackName));
 const int maxW = 198;
 if (textW > maxW && millis() >= marqueePauseUntil) {
-marqueeOffset += marqueeDir * 2;
-if (marqueeOffset >= textW - maxW) {
-marqueeOffset = textW - maxW;
-marqueeDir = -1;
-marqueePauseUntil = millis() + 1400;
-} else if (marqueeOffset <= 0) {
-marqueeOffset = 0;
-marqueeDir = 1;
-marqueePauseUntil = millis() + 1800;
-}
+int cycle = textW + 36;
+marqueeOffset = (marqueeOffset + 2) % cycle;
 if (uiState == STATE_YANDEX) drawYandexPanelRight(true);
 else if (uiState == STATE_MAILRU) drawMailruPanelRight(true);
 else drawTrackPanelRight(true);
@@ -9877,16 +10097,8 @@ String marq = mp3Tracks.empty()
 setRussianFont(16);
 int textW = canvas.textWidth(marq);
 if (textW > 199 && millis() >= marqueePauseUntil) {
-marqueeOffset += marqueeDir * 2;
-if (marqueeOffset >= textW - 199) {
-marqueeOffset = textW - 199;
-marqueeDir = -1;
-marqueePauseUntil = millis() + 1400;
-} else if (marqueeOffset <= 0) {
-marqueeOffset = 0;
-marqueeDir = 1;
-marqueePauseUntil = millis() + 1800;
-}
+int cycle = textW + 36;
+marqueeOffset = (marqueeOffset + 2) % cycle;
 }
 drawWinampMarquee();
 tft.setClipRect(6, 19, 308, 82);
@@ -9967,7 +10179,9 @@ duty = (uint8_t)(127.5f - 127.5f * cosf(phase * 6.2831853f));
 #if !STANDBY_LED_ACTIVE_HIGH
 duty = 255 - duty;
 #endif
+#if STANDBY_LED_PIN >= 0
 ledcWrite(STANDBY_LED_PIN, duty);
+#endif
 }
 void loadStartupSettings() {
   prefs.begin("startup", true);
@@ -10402,6 +10616,10 @@ sourceScreensaverMode[6] = prefs.getUChar("ssLbook", legacyScreensaverMode);
 sdAutoAdvanceFolder = prefs.getBool("advFolder", false);
 sourceMenuStyle = prefs.getUChar("menuStyle", 0);
 if (sourceMenuStyle > 3) sourceMenuStyle = 0;
+tftRotate180 = prefs.getBool("tftRot180", false);
+tftInvert    = prefs.getBool("tftInvert", TFT_INVERT);
+tft.setRotation(tftRotate180 ? 3 : 1);
+tft.invertDisplay(tftInvert);
 for (int i = 0; i < 7; ++i) {
   if (!isSourceSkinAllowed(sourceSkinId[i], i)) sourceSkinId[i] = 0;
   if (!isScreensaverModeSupported(sourceScreensaverMode[i])) {
@@ -10438,6 +10656,8 @@ prefs.putUChar("ssBook", sourceScreensaverMode[5]);
 prefs.putUChar("ssLbook", sourceScreensaverMode[6]);
 prefs.putBool("advFolder", sdAutoAdvanceFolder);
 prefs.putUChar("menuStyle", sourceMenuStyle);
+prefs.putBool("tftRot180", tftRotate180);
+prefs.putBool("tftInvert", tftInvert);
 prefs.end();
 }
 bool isSourceSkinSupported(int skinId) {
@@ -10915,46 +11135,48 @@ void drawSourceMenuScreen() {
     // Верхний баннер
     const int bx = 10, by = 32, bw = 300, bh = 128;
     canvas.fillRoundRect(bx, by, bw, bh, 14, selDark);
-    canvas.fillRoundRect(bx + 110, by + 2, bw - 112, bh - 4, 12, 0x10A5);
+    canvas.fillRoundRect(bx + 104, by + 2, bw - 106, bh - 4, 12, 0x10A5);
     canvas.drawRoundRect(bx, by, bw, bh, 14, selAcc);
 
-    // Круглая иконка слева
+    // Круглая иконка строго по центру левой панели (10..114 -> cx=62)
     canvas.fillCircle(62, by + bh / 2, 34, 0x10A6);
     canvas.drawCircle(62, by + bh / 2, 34, selAcc);
     drawSourceTileIcon(selectedMode, 62, by + bh / 2, true, 0x10A6);
 
-    // Бейдж N ИЗ M
-    canvas.fillRoundRect(114, by + 16, 66, 15, 7, selDark);
-    canvas.drawRoundRect(114, by + 16, 66, 15, 7, selAcc);
+    // Бейдж N / M и текст с отступом 14px от границы панелей (x = 128)
+    const int tx = 128;
+    const int tw = 172;
+    canvas.fillRoundRect(tx, by + 16, 66, 15, 7, selDark);
+    canvas.drawRoundRect(tx, by + 16, 66, 15, 7, selAcc);
     canvas.setFont(&fonts::Font0);
     canvas.setTextDatum(MC_DATUM);
     canvas.setTextColor(selAcc);
     char bbuf[16];
     snprintf(bbuf, sizeof(bbuf), "%d / %d", sourceMenuCursor + 1, n);
-    canvas.drawString(bbuf, 147, by + 23);
+    canvas.drawString(bbuf, tx + 33, by + 23);
 
     bool isCur = (!startupSourceMenuActive && selectedMode < 7 && selectedMode == (int)activeMode);
     if (isCur) {
-      canvas.fillRoundRect(186, by + 16, 52, 15, 7, 0x0A42);
+      canvas.fillRoundRect(tx + 72, by + 16, 52, 15, 7, 0x0A42);
       canvas.setTextColor(0x67F0);
-      canvas.drawString("PLAY", 212, by + 23);
+      canvas.drawString("PLAY", tx + 98, by + 23);
     }
 
     canvas.setTextDatum(ML_DATUM);
     setSkinFont(canvas, 16);
     canvas.setTextColor(TFT_WHITE);
-    canvas.drawString(PodcastSkin::trimToWidth(canvas, String(selectedName), 188), 114, by + 56);
+    canvas.drawString(PodcastSkin::trimToWidth(canvas, String(selectedName), tw), tx, by + 56);
 
     setSkinFont(canvas, 12);
     canvas.setTextColor(0xCE79);
-    canvas.drawString(PodcastSkin::trimToWidth(canvas, getSub(selectedMode), 188), 114, by + 78);
+    canvas.drawString(PodcastSkin::trimToWidth(canvas, getSub(selectedMode), tw), tx, by + 78);
 
     // Кнопка OK — ОТКРЫТЬ
-    canvas.fillRoundRect(114, by + 96, 116, 20, 9, selAcc);
+    canvas.fillRoundRect(tx, by + 96, 116, 20, 9, selAcc);
     canvas.setTextDatum(MC_DATUM);
     setSkinFont(canvas, 12);
     canvas.setTextColor(0x0842);
-    canvas.drawString("OK — ОТКРЫТЬ", 172, by + 106);
+    canvas.drawString("OK — ОТКРЫТЬ", tx + 58, by + 106);
 
     // Нижняя док-панель
     canvas.fillRoundRect(8, 170, 304, 62, 12, 0x10A5);
@@ -11786,12 +12008,14 @@ if (tlsAllocatorResult != 0) {
 Serial.printf("[TLS] Failed to install mbedTLS allocator: %d\n", tlsAllocatorResult);
 }
 }
+#if STANDBY_LED_PIN >= 0
 standbyLedPwmReady = ledcAttach(STANDBY_LED_PIN, 5000, 8);
 if (standbyLedPwmReady) {
 ledcWrite(STANDBY_LED_PIN, STANDBY_LED_ACTIVE_HIGH ? 0 : 255);
 } else {
 Serial.println("[LED] Не удалось включить PWM светодиода ожидания");
 }
+#endif
 btnUp.begin();
 btnDown.begin();
 btnOk.begin();
@@ -11913,7 +12137,9 @@ if (netMutex) {
 xTaskCreatePinnedToCore(netBackgroundTask, "netBgTask", 16384, nullptr, 1, nullptr, 1);
 }
 if (standbyOnBoot) {
-  // Спящий режим имеет приоритет над любым выбранным режимом запуска.
+  // Спящий режим имеет приоритет над любым выбранным режимом запуска,
+  // но Wi-Fi обязательно поднимаем в фоне (для NTP-часов, веб-интерфейса и выхода из сна).
+  beginWifiConnectionBackground();
   enterStandby();
 } else if (startupMode == 1) {
   startupSourceMenuActive = true;
@@ -11959,6 +12185,8 @@ if (standbyOnBoot) {
   } else if (activeMode == MODE_MAILRU) {
     startupRestoreMailruPending = lastPlaybackValid && lastPlayedMode == MODE_MAILRU && lastMrTrackWeblink.length() > 0;
     enterMailruMode();
+  } else if (activeMode == MODE_PODCAST) {
+    enterPodcastMode();
   } else if (activeMode == MODE_BOOK) {
     enterBookMode();
   } else {
@@ -11966,6 +12194,32 @@ if (standbyOnBoot) {
   }
 }
 if (!ampIsOn && !standbyOnBoot) scheduleAmpOn(AMP_ON_DELAY_MS);
+}
+// Прогрессивная перемотка для книг и подкастов: 30с -> 1м -> 2м -> 5м -> 10м (сброс через 2.5с или при смене направления)
+static int spokenProgressiveSeek(int dir) {
+  if (!audio.isRunning() || audioPaused || audio.getBitRate() == 0 || audio.getFileSize() <= 4096 || audio.getAudioFileDuration() == 0) {
+    showToast("Поток загружается...", false);
+    return 0;
+  }
+  static unsigned long lastTapMs = 0;
+  static int lastDir = 0;
+  static int combo = 0;
+  const unsigned long now = millis();
+  if (dir == lastDir && (now - lastTapMs) <= 2500UL) {
+    combo = min(combo + 1, 4);
+  } else {
+    combo = 0;
+  }
+  lastDir = dir;
+  lastTapMs = now;
+  static const int stepsSec[5] = { 30, 60, 120, 300, 600 };
+  int delta = dir * stepsSec[combo];
+  audio.setTimeOffset(delta);
+  char msg[24];
+  if (stepsSec[combo] < 60) snprintf(msg, sizeof(msg), "%s%d сек", dir > 0 ? "+" : "-", stepsSec[combo]);
+  else snprintf(msg, sizeof(msg), "%s%d мин", dir > 0 ? "+" : "-", stepsSec[combo] / 60);
+  showToast(msg, true);
+  return delta;
 }
 void loop() {
 #if ENABLE_USB_HOST
@@ -12018,11 +12272,13 @@ if (uiState != STATE_STANDBY && startupNetworkModePending) {
   if (activeMode == MODE_RADIO) playStation(currentStation);
   else if (activeMode == MODE_YANDEX) enterYandexMode();
   else if (activeMode == MODE_MAILRU) enterMailruMode();
+  else if (activeMode == MODE_PODCAST) enterPodcastMode();
   else if (activeMode == MODE_BOOK) enterBookMode();
 } else if (uiState != STATE_STANDBY && !startupSourceMenuActive) {
   if (activeMode == MODE_RADIO) playStation(currentStation);
   else if (activeMode == MODE_YANDEX) enterYandexMode();
   else if (activeMode == MODE_MAILRU) enterMailruMode();
+  else if (activeMode == MODE_PODCAST) enterPodcastMode();
   else if (activeMode == MODE_BOOK) enterBookMode();
 }
 needFullRedraw = true;
@@ -12136,12 +12392,19 @@ if (activeMode == MODE_BOOK && uiState != STATE_STANDBY && !audioPaused) {
     }
   }
 }
-// Периодическое сохранение позиции внутри главы аудиокниги (раз в 60 с для бережного ресурса Flash)
+// Периодическое сохранение позиции внутри главы аудиокниги (раз в 60 с и через 1.5 с после перемотки)
 if (activeMode == MODE_BOOK && uiState != STATE_STANDBY && !audioPaused && audio.isRunning()) {
 static unsigned long lastBookSaveMs = 0;
-if (millis() - lastBookSaveMs > 60000UL) {
-  lastBookSaveMs = millis();
-  bookSource.saveProgress(audio.getAudioFilePosition());
+const unsigned long nowB = millis();
+const bool bSoon = (bookSaveSoonAtMs > 0 && (long)(nowB - bookSaveSoonAtMs) >= 0);
+if (bSoon || (nowB - lastBookSaveMs > 60000UL)) {
+  lastBookSaveMs = nowB;
+  if (bSoon) bookSaveSoonAtMs = 0;
+  uint32_t curP = audio.getAudioFilePosition();
+  if (curP > 0) {
+    bookWatchPos = curP;
+    bookSource.saveProgress(curP);
+  }
 }
 }
 // Возобновление позиции внутри главы локальной аудиокниги (SD/USB)
@@ -12342,9 +12605,17 @@ needFullRedraw = true;
 }
 // --- 2. РОТАЦИОННЫЙ ЭНКОДЕР + КНОПКИ ВВЕРХ (Prev) / ВНИЗ (Next) / ВВОД ---
 int encDelta = readEncoderDetents();
-// --- Инъекция команд ИК-пульта в общий тракт управления ---
+// --- Инъекция команд ИК-пульта и 2-го энкодера в общий тракт управления ---
 int irUpSteps   = irInjectUpSteps;
 int irDownSteps = irInjectDownSteps;
+#if ENABLE_ENCODER2
+int enc2Delta = readEncoder2Detents();
+if (enc2Delta != 0) {
+  noteUserActivity();
+  if (enc2Delta > 0) irUpSteps += enc2Delta;
+  else irDownSteps += -enc2Delta;
+}
+#endif
 BtnEvent irOkEv = irInjectOkEv;
 irInjectUpSteps   = 0;
 irInjectDownSteps = 0;
@@ -12483,13 +12754,13 @@ bool isTrackCtxPopup  = (uiState == STATE_YANDEX_ACTION || uiState == STATE_MAIL
 if (isPlaybackScreen) {
 if (uiState == STATE_PODCAST) {
   if (irUpSteps > 0 && !screensaverWakeGuardActive()) {
-    audio.setTimeOffset(30);
+    spokenProgressiveSeek(+1);
     podSaveSoonAtMs = millis() + 1500UL;
     irUpSteps = 0;
     needFullRedraw = true;
   }
   if (irDownSteps > 0 && !screensaverWakeGuardActive()) {
-    audio.setTimeOffset(-30);
+    spokenProgressiveSeek(-1);
     podSaveSoonAtMs = millis() + 1500UL;
     irDownSteps = 0;
     needFullRedraw = true;
@@ -12498,7 +12769,7 @@ if (uiState == STATE_PODCAST) {
   if (upEvP != BTN_NONE) noteUserActivity();
   if (!screensaverWakeGuardActive()) {
     if (upEvP == BTN_SHORT || upEvP == BTN_DOUBLE) {
-      audio.setTimeOffset(30);
+      spokenProgressiveSeek(+1);
       podSaveSoonAtMs = millis() + 1500UL;
       needFullRedraw = true;
     } else if (upEvP == BTN_LONG) {
@@ -12510,7 +12781,7 @@ if (uiState == STATE_PODCAST) {
   if (dnEvP != BTN_NONE) noteUserActivity();
   if (!screensaverWakeGuardActive()) {
     if (dnEvP == BTN_SHORT || dnEvP == BTN_DOUBLE) {
-      audio.setTimeOffset(-30);
+      spokenProgressiveSeek(-1);
       podSaveSoonAtMs = millis() + 1500UL;
       needFullRedraw = true;
     } else if (dnEvP == BTN_LONG) {
@@ -12520,13 +12791,13 @@ if (uiState == STATE_PODCAST) {
   }
 } else if (uiState == STATE_LBOOK) {
   if (irUpSteps > 0 && !screensaverWakeGuardActive()) {
-    audio.setTimeOffset(30);
+    spokenProgressiveSeek(+1);
     lbookSaveSoonAtMs = millis() + 1500UL;
     irUpSteps = 0;
     needFullRedraw = true;
   }
   if (irDownSteps > 0 && !screensaverWakeGuardActive()) {
-    audio.setTimeOffset(-30);
+    spokenProgressiveSeek(-1);
     lbookSaveSoonAtMs = millis() + 1500UL;
     irDownSteps = 0;
     needFullRedraw = true;
@@ -12535,7 +12806,7 @@ if (uiState == STATE_PODCAST) {
   if (upEvLb != BTN_NONE) noteUserActivity();
   if (!screensaverWakeGuardActive()) {
     if (upEvLb == BTN_SHORT || upEvLb == BTN_DOUBLE) {
-      audio.setTimeOffset(30);
+      spokenProgressiveSeek(+1);
       lbookSaveSoonAtMs = millis() + 1500UL;
       needFullRedraw = true;
     } else if (upEvLb == BTN_LONG) {
@@ -12547,7 +12818,7 @@ if (uiState == STATE_PODCAST) {
   if (dnEvLb != BTN_NONE) noteUserActivity();
   if (!screensaverWakeGuardActive()) {
     if (dnEvLb == BTN_SHORT || dnEvLb == BTN_DOUBLE) {
-      audio.setTimeOffset(-30);
+      spokenProgressiveSeek(-1);
       lbookSaveSoonAtMs = millis() + 1500UL;
       needFullRedraw = true;
     } else if (dnEvLb == BTN_LONG) {
@@ -12556,21 +12827,15 @@ if (uiState == STATE_PODCAST) {
     }
   }
 } else if (uiState == STATE_BOOK) {
-  // Книга: короткий тап Prev/Next (и шаги ИК) — перемотка на 30 с внутри главы.
+  // Книга: короткий тап Prev/Next (и шаги ИК) — прогрессивная перемотка внутри главы.
   // Долгое удержание — переход к предыдущей/следующей главе.
   if (irUpSteps > 0 && !screensaverWakeGuardActive()) {
-    audio.setTimeOffset(30);
-    bookWatchPos = audio.getAudioFilePosition();
-    bookRestorePos = 0;
-    bookSource.saveProgress(audio.getAudioFilePosition());
+    if (spokenProgressiveSeek(+1) != 0) { bookRestorePos = 0; bookSaveSoonAtMs = millis() + 1500UL; }
     irUpSteps = 0;
     needFullRedraw = true;
   }
   if (irDownSteps > 0 && !screensaverWakeGuardActive()) {
-    audio.setTimeOffset(-30);
-    bookWatchPos = audio.getAudioFilePosition();
-    bookRestorePos = 0;
-    bookSource.saveProgress(audio.getAudioFilePosition());
+    if (spokenProgressiveSeek(-1) != 0) { bookRestorePos = 0; bookSaveSoonAtMs = millis() + 1500UL; }
     irDownSteps = 0;
     needFullRedraw = true;
   }
@@ -12578,10 +12843,7 @@ if (uiState == STATE_PODCAST) {
   if (upEvBook != BTN_NONE) noteUserActivity();
   if (!screensaverWakeGuardActive()) {
     if (upEvBook == BTN_SHORT || upEvBook == BTN_DOUBLE) {
-      audio.setTimeOffset(30);
-      bookWatchPos = audio.getAudioFilePosition();
-      bookRestorePos = 0;
-      bookSource.saveProgress(audio.getAudioFilePosition());
+      if (spokenProgressiveSeek(+1) != 0) { bookRestorePos = 0; bookSaveSoonAtMs = millis() + 1500UL; }
       needFullRedraw = true;
     } else if (upEvBook == BTN_LONG) {
       if (bookSource.nextChapter()) bookPlayCurrentChapter(0);
@@ -12592,10 +12854,7 @@ if (uiState == STATE_PODCAST) {
   if (dnEvBook != BTN_NONE) noteUserActivity();
   if (!screensaverWakeGuardActive()) {
     if (dnEvBook == BTN_SHORT || dnEvBook == BTN_DOUBLE) {
-      audio.setTimeOffset(-30);
-      bookWatchPos = audio.getAudioFilePosition();
-      bookRestorePos = 0;
-      bookSource.saveProgress(audio.getAudioFilePosition());
+      if (spokenProgressiveSeek(-1) != 0) { bookRestorePos = 0; bookSaveSoonAtMs = millis() + 1500UL; }
       needFullRedraw = true;
     } else if (dnEvBook == BTN_LONG) {
       if (bookSource.prevChapter()) bookPlayCurrentChapter(0);

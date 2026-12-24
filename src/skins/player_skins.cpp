@@ -215,26 +215,44 @@ void renderSkin1_Player(LovyanGFX &gfx, const PlayerState &st) {
   gfx.fillScreen(BG);
 
   gfx.fillRect(0, 0, 320, 24, CARD);
+  setSkinFont(gfx, 12);
+  String rightInfo = fmtTemp(st.tempC) + " " + st.timeStr + " VOL " + String(st.volume) + "%";
+  int rightW = gfx.textWidth(rightInfo);
+  int leftMaxX = max(80, 306 - rightW);
+
+  gfx.setClipRect(0, 0, leftMaxX, 24);
   gfx.setTextDatum(lgfx::top_left);
   gfx.setTextColor(TFT_LIGHTGREY, CARD);
-  setSkinFont(gfx, 12);
-  gfx.drawString("WiFi:" + String(st.wifiRssi) + "  " + st.codecInfo, 8, 8);
+  gfx.drawString("WiFi:" + String(st.wifiRssi) + " " + st.codecInfo, 8, 8);
+  gfx.clearClipRect();
 
   gfx.setTextDatum(lgfx::top_right);
   gfx.setTextColor(ACCENT, CARD);
-  gfx.drawString(fmtTemp(st.tempC) + "  " + st.timeStr + "  VOL " + String(st.volume) + "%", 312, 8);
+  gfx.drawString(rightInfo, 312, 8);
 
   drawAlbumCover(gfx, st, 12, 34, 116, 0x0000U, CARD, ACCENT);
 
-  gfx.setTextDatum(lgfx::top_left);
   gfx.setTextColor(TFT_WHITE, BG);
-  setSkinFont(gfx, 20);
-  gfx.drawString(st.title.substring(0, 14), 140, 36);
+  gfx.setClipRect(140, 32, 174, 26);
+  drawSkinMarquee(gfx, st.title, 20, 140, 45, 172);
+  gfx.clearClipRect();
 
+  gfx.setTextDatum(lgfx::top_left);
   setSkinFont(gfx, 12);
   gfx.setTextColor(TFT_LIGHTGREY, BG);
-  gfx.drawString(st.artist.substring(0, 28), 140, 60);
-  gfx.drawString("Альбом: " + st.album.substring(0, 20), 140, 74);
+  auto trimUtf8 = [&](String s, int maxW) -> String {
+    if (gfx.textWidth(s) <= maxW) return s;
+    while (s.length() > 0 && gfx.textWidth(s + "...") > maxW) {
+      size_t cut = s.length() - 1;
+      while (cut > 0 && (((uint8_t)s[cut] & 0xC0) == 0x80)) cut--;
+      s.remove(cut);
+    }
+    return s + "...";
+  };
+  gfx.drawString(trimUtf8(st.artist, 172), 140, 60);
+  if (st.album.length() > 0) {
+    gfx.drawString(trimUtf8("Альбом: " + st.album, 172), 140, 74);
+  }
 
   for (int i = 0; i < 16; i++) {
     int h = map(st.spectrum[i], 0, 100, 2, 48);

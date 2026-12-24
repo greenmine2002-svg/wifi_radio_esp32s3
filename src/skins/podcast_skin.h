@@ -341,7 +341,7 @@ inline void renderPodcastList(LovyanGFX& gfx, const String& header,
   gfx.drawString(trimToWidth(gfx, header, 240), 18, 14);
 
   if (!items.empty()) {
-    gfx.setFont(&fonts::Font0);
+    setSkinFont(gfx, 12);
     gfx.setTextDatum(lgfx::middle_right);
     gfx.setTextColor(pal.txtSub);
     char cntBuf[20];
@@ -349,8 +349,8 @@ inline void renderPodcastList(LovyanGFX& gfx, const String& header,
     gfx.drawString(cntBuf, 312, 14);
   }
 
-  const int visibleRows = 7;
-  const int rowH = 26;
+  const int visibleRows = 6;
+  const int rowH = 30;
   const int listY = 33;
   int total = (int)items.size();
   if (total == 0) {
@@ -361,16 +361,16 @@ inline void renderPodcastList(LovyanGFX& gfx, const String& header,
   } else {
     selectedIdx = constrain(selectedIdx, 0, total - 1);
     int startIdx = max(0, min(selectedIdx - visibleRows / 2, total - visibleRows));
-    setSkinFont(gfx, 12);
+    setSkinFont(gfx, 16);
     gfx.setTextDatum(lgfx::middle_left);
     for (int i = 0; i < visibleRows && (startIdx + i) < total; ++i) {
       int idx = startIdx + i;
       int y = listY + i * rowH;
       bool sel = (idx == selectedIdx);
       if (sel) {
-        gfx.fillRoundRect(6, y, 308, rowH - 2, 5, pal.selBg);
-        gfx.drawRoundRect(6, y, 308, rowH - 2, 5, pal.acc1);
-        gfx.fillRect(8, y + 4, 3, rowH - 10, pal.acc2);
+        gfx.fillRoundRect(6, y, 308, rowH - 2, 6, pal.selBg);
+        gfx.drawRoundRect(6, y, 308, rowH - 2, 6, pal.acc1);
+        gfx.fillRect(8, y + 5, 3, rowH - 12, pal.acc2);
       }
       gfx.setTextColor(sel ? pal.txtMain : pal.txtSub);
       gfx.drawString(trimToWidth(gfx, items[idx], 292), 16, y + (rowH - 2) / 2);
