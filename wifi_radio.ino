@@ -6389,8 +6389,15 @@ while (true) {
 dnsServer.processNextRequest();
 server.handleClient();
 if (apConnectRequested && !wifiCreds.empty()) {
-wantConnect = true;
-break;
+// Даём браузеру получить HTTP 200 OK, чисто гасим AP и перезагружаемся в свежий STA
+unsigned long tFlush = millis();
+while (millis() - tFlush < 350UL) {
+  server.handleClient();
+  delay(5);
+}
+stopWifiAp();
+delay(150);
+ESP.restart();
 }
 BtnEvent okEv = btnOk.pollEvent(LONG_PRESS_MS);
 if ((okEv == BTN_SHORT || okEv == BTN_LONG) && !wifiCreds.empty()) {
@@ -6462,22 +6469,28 @@ unsigned long startMs     = millis();
 unsigned long credStartMs = startMs;
 int animStep = 0;
 bool openApNow = false;
+bool prevOk = btnOk.isPressedRaw();
+bool prevDn = btnDown.isPressedRaw();
 while (WiFi.status() != WL_CONNECTED) {
 unsigned long now = millis();
-// Кнопка ВВОД: запустить точку доступа и веб-сервер настройки Wi-Fi
+// Кнопка ВВОД (только новое нажатие HIGH->LOW, чтобы залипший/чужой пин не выкидывал в AP)
 pumpBootSound();
-if (btnOk.isPressedRaw() && (now - startMs > 450)) {
+bool curOk = btnOk.isPressedRaw();
+bool curDn = btnDown.isPressedRaw();
+if (!prevOk && curOk && (now - startMs > 450)) {
 stopBootSound();
 openApNow = true;
 break;
 }
-// Кнопка ВНИЗ: пропустить Wi-Fi и перейти в оффлайн MP3
-if (btnDown.isPressedRaw() && (now - startMs > 450)) {
+// Кнопка ВНИЗ (только новое нажатие HIGH->LOW): пропустить Wi-Fi и перейти в оффлайн MP3
+if (!prevDn && curDn && (now - startMs > 450)) {
 stopBootSound();
 activeMode = MODE_MP3;
 uiState    = STATE_MP3;
 return;
 }
+prevOk = curOk;
+prevDn = curDn;
 wl_status_t st = WiFi.status();
 int elapsedSec = (int)((now - startMs) / 1000UL);
 // Если текущая сеть не подключилась за 12 секунд — пробуем следующую сохранённую сеть
