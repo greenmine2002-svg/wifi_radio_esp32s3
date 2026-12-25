@@ -20,3 +20,8 @@ tools/book_tts/models/
 tools/book_tts/output/
 tools/book_tts/__pycache__/
 
+
+# Релизные бинарники и временные README
+wifi_radio_v*_factory.bin
+wifi_radio_v*_ota.bin
+README_v*.txt
