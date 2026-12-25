@@ -139,6 +139,12 @@
 #ifndef TFT_CONTROLLER_ST7796
 #define TFT_CONTROLLER_ST7796  0               // 1 = ST7796S (320x480, авто-масштаб интерфейса 320x240 -> 480x320)
 #endif
+#ifndef TFT_CONTROLLER_ILI9486
+#define TFT_CONTROLLER_ILI9486 0               // 1 = ILI9486 (320x480, авто-масштаб интерфейса 320x240 -> 480x320)
+#endif
+#ifndef TFT_CONTROLLER_ILI9342
+#define TFT_CONTROLLER_ILI9342 0               // 1 = ILI9342 (320x240, ландшафтная матрица)
+#endif
 #ifndef TFT_SCLK
 #define TFT_SCLK              12
 #endif

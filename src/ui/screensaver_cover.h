@@ -76,16 +76,37 @@ static void drawCoverTrackOverlay(const char* trackTitle) {
   // Клиппинг строго по обложке — текст не выходит за её границы.
   const int clipTop = textY - 12;
   const int clipH = 26;
+  // Полупрозрачная тёмная подложка (~75% затемнения фона) поверх нижней полосы обложки,
+  // чтобы белый текст 100% читался даже на светлых/пёстрых обложках с чужими надписями.
+  {
+    const int barTop = max(4, textY - 11);
+    const int barBot = min(235, textY + 11);
+    for (int y = barTop; y <= barBot; ++y) {
+      for (int x = coverX; x < coverX + coverW; ++x) {
+        uint16_t px = canvas.readPixel(x, y);
+        // Побитовое затемнение RGB565 до ~25% яркости (с сохранением просвечивания обложки)
+        uint16_t dim = (uint16_t)((px >> 2) & 0x39E7U);
+        canvas.drawPixel(x, y, dim);
+      }
+    }
+  }
   canvas.setClipRect(coverX, clipTop, coverW, clipH);
   canvas.setTextDatum(lgfx::middle_left);
+
+  auto drawOutlinedCoverText = [&](const String& s, int x) {
+    canvas.setTextColor(0x0000);
+    canvas.drawString(s, x - 1, textY);
+    canvas.drawString(s, x + 1, textY);
+    canvas.drawString(s, x, textY - 1);
+    canvas.drawString(s, x, textY + 1);
+    canvas.setTextColor(0xFFFF);
+    canvas.drawString(s, x, textY);
+  };
 
   if (textW <= maxW) {
     // Короткий текст — статично по центру обложки.
     int x = coverX + (coverW - textW) / 2;
-    canvas.setTextColor(0x0000);
-    canvas.drawString(clean, x + 1, textY + 1);
-    canvas.setTextColor(0xFFFF);
-    canvas.drawString(clean, x, textY);
+    drawOutlinedCoverText(clean, x);
   } else {
     // Длинный текст — циклическая прокрутка справа налево, потом заново справа.
     static int loopOffset = 0;
@@ -115,11 +136,7 @@ static void drawCoverTrackOverlay(const char* trackTitle) {
     // x — левый край строки: стартует за правым краем обложки (coverX+coverW),
     // уходит влево на (coverW + textW + gapPx).
     int x = coverX + coverW - loopOffset;
-
-    canvas.setTextColor(0x0000);
-    canvas.drawString(clean, x + 1, textY + 1);
-    canvas.setTextColor(0xFFFF);
-    canvas.drawString(clean, x, textY);
+    drawOutlinedCoverText(clean, x);
   }
 
   canvas.clearClipRect();
@@ -458,7 +475,8 @@ static void drawScreensaverFloatClockCover(const char* trackTitle) {
   if (dt < 0.0f || dt > 0.15f) dt = 0.045f;
   lastMs = now;
 
-  constexpr int kFloatCovSize = 128;
+  constexpr int kFloatCovSize = 144;
+  constexpr int kFloatCovRad  = 10;
   constexpr int kClkBoxW = 116;
   constexpr int kClkBoxH = 60;
 
@@ -480,34 +498,49 @@ static void drawScreensaverFloatClockCover(const char* trackTitle) {
   // 1. Чистый чёрный фон
   canvas.fillScreen(0x0000);
 
-  // 2. Слой 1: плавающая обложка (заходит за часы и за название трека)
+  // 2. Слой 1: плавающая обложка 144x144 со скруглёнными углами (заходит за часы и трек)
   const int icx = (int)roundf(covX);
   const int icy = (int)roundf(covY);
   if (hasValidCoverArt && screensaverCoverSprite.width() > 0) {
     const float sc = (float)kFloatCovSize / (float)screensaverCoverSprite.width();
     screensaverCoverSprite.pushRotateZoom(&canvas,
-                                          covX + kFloatCovSize * 0.5f,
-                                          covY + kFloatCovSize * 0.5f,
+                                          (float)icx + kFloatCovSize * 0.5f,
+                                          (float)icy + kFloatCovSize * 0.5f,
                                           0.0f, sc, sc);
   } else if (hasCoverArt && coverSprite.width() > 0 && coverSprite.height() > 0) {
     const float sx = (float)kFloatCovSize / (float)coverSprite.width();
     const float sy = (float)kFloatCovSize / (float)coverSprite.height();
     coverSprite.pushRotateZoom(&canvas,
-                               covX + kFloatCovSize * 0.5f,
-                               covY + kFloatCovSize * 0.5f,
+                               (float)icx + kFloatCovSize * 0.5f,
+                               (float)icy + kFloatCovSize * 0.5f,
                                0.0f, sx, sy);
   } else {
     // Минималистичная заглушка-винил
-    canvas.fillRect(icx, icy, kFloatCovSize, kFloatCovSize, 0x0842);
+    canvas.fillRoundRect(icx, icy, kFloatCovSize, kFloatCovSize, kFloatCovRad, 0x0842);
     const int cx = icx + kFloatCovSize / 2;
     const int cy = icy + kFloatCovSize / 2;
-    canvas.fillCircle(cx, cy, 48, 0x0821);
-    canvas.drawCircle(cx, cy, 48, 0x059F);
-    canvas.drawCircle(cx, cy, 34, 0xB81F);
-    canvas.fillCircle(cx, cy, 14, 0x1947);
-    canvas.drawCircle(cx, cy, 14, 0xFD20);
+    canvas.fillCircle(cx, cy, 54, 0x0821);
+    canvas.drawCircle(cx, cy, 54, 0x059F);
+    canvas.drawCircle(cx, cy, 38, 0xB81F);
+    canvas.fillCircle(cx, cy, 16, 0x1947);
+    canvas.drawCircle(cx, cy, 16, 0xFD20);
     canvas.fillCircle(cx, cy, 3, 0x07FF);
   }
+  // Маскируем 4 внешних уголка чёрным фоном (r = 10 px) + тонкая аккуратная рамка
+  const float rSq = (float)(kFloatCovRad * kFloatCovRad);
+  for (int dy = 0; dy < kFloatCovRad; ++dy) {
+    const float fy = (float)kFloatCovRad - 0.5f - (float)dy;
+    for (int dx = 0; dx < kFloatCovRad; ++dx) {
+      const float fx = (float)kFloatCovRad - 0.5f - (float)dx;
+      if (fx * fx + fy * fy > rSq) {
+        canvas.drawPixel(icx + dx, icy + dy, 0x0000);
+        canvas.drawPixel(icx + kFloatCovSize - 1 - dx, icy + dy, 0x0000);
+        canvas.drawPixel(icx + dx, icy + kFloatCovSize - 1 - dy, 0x0000);
+        canvas.drawPixel(icx + kFloatCovSize - 1 - dx, icy + kFloatCovSize - 1 - dy, 0x0000);
+      }
+    }
+  }
+  canvas.drawRoundRect(icx, icy, kFloatCovSize, kFloatCovSize, kFloatCovRad, 0x2967);
 
   // 3. Слой 2: плавающие часы + погода (поверх обложки, но за названием трека)
   const int ix = (int)roundf(clkX);
@@ -571,18 +604,18 @@ static void drawScreensaverFloatClockCover(const char* trackTitle) {
     if (textW <= 304) {
       drawOutlined(clean, (320 - textW) / 2);
     } else {
-      static int fOff = 0;
+      static float fOff = 0.0f;
       static unsigned long fLastMs = 0;
       static String fLastTxt;
-      if (fLastTxt != clean) { fLastTxt = clean; fOff = 0; fLastMs = now; }
+      if (fLastTxt != clean) { fLastTxt = clean; fOff = 0.0f; fLastMs = now; }
       if (fLastMs == 0) fLastMs = now;
       unsigned long dtm = now - fLastMs;
       if (dtm > 200UL) dtm = 200UL;
       fLastMs = now;
-      fOff += (int)roundf(dtm * 0.044f);
-      if (loopW > 0 && fOff >= loopW) fOff %= loopW;
+      fOff += (float)dtm * 0.028f; // спокойная плавная скорость ~28 px/с
+      if (loopW > 0 && fOff >= (float)loopW) fOff = fmodf(fOff, (float)loopW);
 
-      int x = -fOff;
+      int x = -(int)roundf(fOff);
       while (x < 320 && loopW > 0) {
         drawOutlined(loopStr, x);
         x += loopW;

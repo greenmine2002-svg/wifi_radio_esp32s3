@@ -13,6 +13,8 @@ on:
           - ILI9341
           - ILI9488_480x320
           - ST7796_480x320
+          - ILI9486_480x320
+          - ILI9342_320x240
       tft_pins:
         description: "TFT пины (CS DC RST BLK SCLK MOSI INVERT RGB)"
         required: true
@@ -155,8 +157,14 @@ jobs:
               "ILI9341": "esp32s3_ili9341",
               "ILI9488_480x320": "esp32s3_ili9488",
               "ST7796_480x320": "esp32s3_st7796",
+              "ILI9486_480x320": "esp32s3",
+              "ILI9342_320x240": "esp32s3",
           }
           pio_env = env_map.get(os.environ["IN_DISPLAY"], "esp32s3")
+          if os.environ["IN_DISPLAY"] == "ILI9486_480x320":
+              flags.append("-DTFT_CONTROLLER_ILI9486=1")
+          elif os.environ["IN_DISPLAY"] == "ILI9342_320x240":
+              flags.append("-DTFT_CONTROLLER_ILI9342=1")
           flags_str = " ".join(flags)
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:

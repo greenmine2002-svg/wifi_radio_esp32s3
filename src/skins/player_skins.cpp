@@ -4,6 +4,7 @@
 #include "player_skins.h"
 #include "cassette_skin.h"
 #include "radio_skin.h"
+#include "staroe_radio_skin.h"
 
 // ============================================================================
 // 1. СКИН 0: «СТУДИЙНЫЙ КОНТРОЛЛЕР» (ID: 0)
@@ -827,6 +828,15 @@ void renderPlayerSkin(LovyanGFX &gfx, const PlayerState &st) {
       break;
     case 22:
       renderSkin22_RadioAmber(gfx, st);
+      break;
+    case 23:
+      VintageRadioSkin::renderBaltika52(gfx, st);
+      break;
+    case 24:
+      VintageRadioSkin::renderVefSpidola(gfx, st);
+      break;
+    case 25:
+      VintageRadioSkin::renderZvezda54(gfx, st);
       break;
     case 0:
     default:

@@ -1098,8 +1098,8 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <button id="tabPodcast" onclick="openTab('podcast')"><span class="tab-dot"></span>Подкасты</button>
       <button id="tabBook" onclick="openTab('book')"><span class="tab-dot"></span>Книга в ухе</button>
       <button id="tabLbook" onclick="openTab('lbook')"><span class="tab-dot"></span>Аудиокниги</button>
+      <button id="tabStaroe" onclick="openTab('staroe')"><span class="tab-dot"></span>Старое радио</button>
       <button id="tabSettings" onclick="setSettingsView()">Настройки</button>
-      <button id="tabPins" onclick="setPinsView()">Пины</button>
     </div>
   </div>
 
@@ -1234,120 +1234,129 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     </div>
   </div>
 
-  <!-- РАЗДЕЛ НАСТРОЙКИ ПИНОВ (GPIO) -->
-  <div id="pinsPanel" style="display:none;">
-    <div class="card">
-      <h2>
-        <span>Распиновка (GPIO)</span>
-        <span class="mr-badge" id="pinsModeBadge">По умолчанию</span>
-      </h2>
-      <p class="card-desc">Настройка контроллера и частоты дисплея, пинов экрана, энкодеров, кнопок, ЦАП, microSD и ИК-приёмника без перекомпиляции. Укажите <b>-1</b> чтобы отключить пин. Запрещены <b>GPIO 22–37</b> (Flash/OPI PSRAM).</p>
-      <div id="pinsSafeWarn" class="err-box" style="display:none; margin-top:8px;">Аварийный режим: после 3 сбоев загружены заводские пины. Исправьте распиновку и сохраните.</div>
-
-      <div class="pin-sec">
-        <div class="pin-sec-title">Дисплей (TFT SPI)</div>
-        <div class="pin-grid">
-          <label class="pin-field">Контроллер
-            <select id="p_tftType">
-              <option value="0">ST7789V (240×320)</option>
-              <option value="1">ILI9341 (240×320)</option>
-              <option value="2">ILI9488 (480×320, зум)</option>
-              <option value="3">ST7796S (480×320, зум)</option>
-            </select>
-          </label>
-          <label class="pin-field">Частота SPI
-            <select id="p_tftFreqMhz">
-              <option value="20">20 МГц (максимум стабильности)</option>
-              <option value="27">27 МГц</option>
-              <option value="40">40 МГц (рекомендуется)</option>
-              <option value="60">60 МГц</option>
-              <option value="80">80 МГц (только ST7789V)</option>
-            </select>
-          </label>
-          <label class="pin-field">CS<input type="number" id="p_tftCs" min="-1" max="48"></label>
-          <label class="pin-field">DC<input type="number" id="p_tftDc" min="0" max="48"></label>
-          <label class="pin-field">RST (-1=нет)<input type="number" id="p_tftRst" min="-1" max="48"></label>
-          <label class="pin-field">BLK (-1=нет)<input type="number" id="p_tftBlk" min="-1" max="48"></label>
-          <label class="pin-field">SCLK<input type="number" id="p_tftSclk" min="0" max="48"></label>
-          <label class="pin-field">MOSI<input type="number" id="p_tftMosi" min="0" max="48"></label>
-        </div>
-        <div class="pin-grid" style="margin-top:6px;">
-          <label class="pin-chk"><input type="checkbox" id="p_tftInvert"> Инверсия цветов</label>
-          <label class="pin-chk"><input type="checkbox" id="p_tftRgb"> RGB порядок (BGR↔RGB)</label>
-        </div>
-      </div>
-
-      <div class="pin-sec">
-        <div class="pin-sec-title">Энкодер 1 (громкость / меню) и Энкодер 2 (станции / треки)</div>
-        <div class="pin-grid">
-          <label class="pin-chk"><input type="checkbox" id="p_enc1En"> Включить Энкодер 1</label>
-          <label class="pin-chk"><input type="checkbox" id="p_enc1Rev"> Реверс Энкодер 1</label>
-          <label class="pin-field">ENC1 CLK<input type="number" id="p_enc1Clk" min="-1" max="48"></label>
-          <label class="pin-field">ENC1 DT<input type="number" id="p_enc1Dt" min="-1" max="48"></label>
-          <label class="pin-field">ENC1 SW (-1=нет)<input type="number" id="p_enc1Sw" min="-1" max="48"></label>
-          <label class="pin-field">Шагов/щелчок
-            <select id="p_enc1Steps"><option value="4">4 (EC11 / KY-040)</option><option value="2">2 (полушаговый)</option></select>
-          </label>
-        </div>
-        <div class="pin-grid" style="margin-top:8px;">
-          <label class="pin-chk"><input type="checkbox" id="p_enc2En"> Включить Энкодер 2</label>
-          <label class="pin-chk"><input type="checkbox" id="p_enc2Rev"> Реверс Энкодер 2</label>
-          <label class="pin-field">ENC2 CLK<input type="number" id="p_enc2Clk" min="-1" max="48"></label>
-          <label class="pin-field">ENC2 DT<input type="number" id="p_enc2Dt" min="-1" max="48"></label>
-          <label class="pin-field">ENC2 SW (-1=нет)<input type="number" id="p_enc2Sw" min="-1" max="48"></label>
-        </div>
-      </div>
-
-      <div class="pin-sec">
-        <div class="pin-sec-title">Кнопки, ИК-приёмник и LED Standby (-1 = отключить)</div>
-        <div class="pin-grid">
-          <label class="pin-field">BTN UP<input type="number" id="p_btnUp" min="-1" max="48"></label>
-          <label class="pin-field">BTN DOWN<input type="number" id="p_btnDown" min="-1" max="48"></label>
-          <label class="pin-field">BTN OK<input type="number" id="p_btnOk" min="-1" max="48"></label>
-          <label class="pin-field">BTN PWR (Сон)<input type="number" id="p_btnPwr" min="-1" max="48"></label>
-          <label class="pin-chk"><input type="checkbox" id="p_irEn"> Включить ИК-пульт</label>
-          <label class="pin-field">IR PIN<input type="number" id="p_irPin" min="-1" max="48"></label>
-          <label class="pin-field">LED Standby (-1=нет)<input type="number" id="p_ledPin" min="-1" max="48"></label>
-        </div>
-      </div>
-
-      <div class="pin-sec">
-        <div class="pin-sec-title">I²S ЦАП (PCM5100A / PCM5102A / MAX98357A) и Усилитель</div>
-        <div class="pin-grid">
-          <label class="pin-field">I2S BCLK<input type="number" id="p_i2sBclk" min="0" max="48"></label>
-          <label class="pin-field">I2S LRC / WS<input type="number" id="p_i2sLrc" min="0" max="48"></label>
-          <label class="pin-field">I2S DOUT<input type="number" id="p_i2sDout" min="0" max="48"></label>
-          <label class="pin-field">AMP_PIN (-1=нет)<input type="number" id="p_ampPin" min="-1" max="48"></label>
-          <label class="pin-chk"><input type="checkbox" id="p_ampEn"> Управление усилителем</label>
-          <label class="pin-chk"><input type="checkbox" id="p_ampHigh"> Усилитель Active HIGH</label>
-        </div>
-      </div>
-
-      <div class="pin-sec">
-        <div class="pin-sec-title">microSD (SPI)</div>
-        <label class="pin-chk" style="margin-bottom:6px;"><input type="checkbox" id="p_sdShared"> Общая шина SPI2 с дисплеем (SD_SCK=TFT_SCLK, SD_MOSI=TFT_MOSI)</label>
-        <div class="pin-grid">
-          <label class="pin-field">SD CS (-1=нет)<input type="number" id="p_sdCs" min="-1" max="48"></label>
-          <label class="pin-field">SD SCK<input type="number" id="p_sdSck" min="-1" max="48"></label>
-          <label class="pin-field">SD MOSI<input type="number" id="p_sdMosi" min="-1" max="48"></label>
-          <label class="pin-field">SD MISO<input type="number" id="p_sdMiso" min="-1" max="48"></label>
-        </div>
-      </div>
-
-      <p class="card-desc" style="margin-top:10px;">USB Host (<b>D-=19, D+=20</b>) аппаратно фиксирован в ESP32-S3. Аварийный сброс пинов: удерживайте кнопку <b>BOOT (GPIO 0)</b> &gt;2.5 сек при включении.</p>
-      <div id="pinsStatusMsg" style="margin-top:8px; font-size:0.86rem;"></div>
-      <div class="row" style="margin-top:10px; gap:8px;">
-        <button class="play" style="flex:1; min-height:46px;" onclick="savePinsForm()">💾 Сохранить и перезагрузить</button>
-        <button class="sec-btn" style="min-height:46px;" onclick="resetPinsForm()">↩ По умолчанию</button>
-      </div>
-    </div>
-  </div>
-
   <!-- РАЗДЕЛ НАСТРОЕК -->
   <div id="settingsPanel" style="display:none;">
     <div class="card">
       <h2>Настройки устройства</h2>
-      <p class="card-desc">Все параметры собраны здесь независимо от выбранного источника.</p>
+      <p class="card-desc">Все параметры, распиновка GPIO и обновление прошивки собраны здесь.</p>
+    </div>
+
+    <!-- 1. РАСПИНОВКА И ДИСПЛЕЙ (GPIO) -->
+    <div class="card" id="pinsCard">
+      <details id="pinsDetails" ontoggle="if(this.open&&!pinsLoaded)loadPinsForm()">
+        <summary style="cursor:pointer; display:flex; align-items:center; justify-content:space-between; gap:8px; width:100%; min-height:46px; padding:10px 14px; border-radius:10px; background:linear-gradient(180deg, #1b3a5c 0%, #132842 100%); border:1px solid #38bdf8; color:#e0f2fe; font-weight:700; font-size:0.92rem; list-style:none;">
+          <span>🔌 Пины и дисплей (GPIO)</span>
+          <span style="display:flex; align-items:center; gap:6px;"><span class="mr-badge" id="pinsModeBadge">По умолчанию</span><span>▾</span></span>
+        </summary>
+        <div style="margin-top:10px;">
+          <p class="card-desc">Смена контроллера и частоты дисплея, пинов экрана, энкодеров, кнопок, ЦАП, microSD и ИК без перекомпиляции. <b>-1</b> = отключить пин. Запрещены <b>GPIO 22–37</b> (Flash/OPI PSRAM).</p>
+          <div id="pinsSafeWarn" class="err-box" style="display:none; margin-top:8px;">Аварийный режим: после 3 сбоев загружены заводские пины. Исправьте распиновку и сохраните.</div>
+
+          <div class="pin-sec">
+            <div class="pin-sec-title">Дисплей (TFT SPI)</div>
+            <div class="pin-grid">
+              <label class="pin-field">Контроллер
+                <select id="p_tftType">
+                  <option value="0">ST7789V (240×320)</option>
+                  <option value="1">ILI9341 (240×320)</option>
+                  <option value="2">ILI9488 (480×320, зум)</option>
+                  <option value="3">ST7796S (480×320, зум)</option>
+                  <option value="4">ILI9486 (480×320, зум)</option>
+                  <option value="5">ILI9342 (320×240)</option>
+                </select>
+              </label>
+              <label class="pin-field">Частота SPI
+                <select id="p_tftFreqMhz">
+                  <option value="20">20 МГц (макс. стабильность)</option>
+                  <option value="27">27 МГц</option>
+                  <option value="40">40 МГц (рекомендуется)</option>
+                  <option value="60">60 МГц</option>
+                  <option value="80">80 МГц (только ST7789V)</option>
+                </select>
+              </label>
+              <label class="pin-field">CS<input type="number" id="p_tftCs" min="-1" max="48"></label>
+              <label class="pin-field">DC<input type="number" id="p_tftDc" min="0" max="48"></label>
+              <label class="pin-field">RST (-1=нет)<input type="number" id="p_tftRst" min="-1" max="48"></label>
+              <label class="pin-field">BLK (-1=нет)<input type="number" id="p_tftBlk" min="-1" max="48"></label>
+              <label class="pin-field">SCLK<input type="number" id="p_tftSclk" min="0" max="48"></label>
+              <label class="pin-field">MOSI<input type="number" id="p_tftMosi" min="0" max="48"></label>
+            </div>
+            <div class="pin-grid" style="margin-top:6px;">
+              <label class="pin-chk"><input type="checkbox" id="p_tftInvert"> Инверсия цветов</label>
+              <label class="pin-chk"><input type="checkbox" id="p_tftRgb"> RGB порядок (BGR↔RGB)</label>
+            </div>
+          </div>
+
+          <div class="pin-sec">
+            <div class="pin-sec-title">Энкодер 1 (громкость / меню) и Энкодер 2 (станции / треки)</div>
+            <div class="pin-grid">
+              <label class="pin-chk"><input type="checkbox" id="p_enc1En"> Включить Энкодер 1</label>
+              <label class="pin-chk"><input type="checkbox" id="p_enc1Rev"> Реверс Энкодер 1</label>
+              <label class="pin-field">ENC1 CLK<input type="number" id="p_enc1Clk" min="-1" max="48"></label>
+              <label class="pin-field">ENC1 DT<input type="number" id="p_enc1Dt" min="-1" max="48"></label>
+              <label class="pin-field">ENC1 SW (-1=нет)<input type="number" id="p_enc1Sw" min="-1" max="48"></label>
+              <label class="pin-field">Шагов/щелчок
+                <select id="p_enc1Steps"><option value="4">4 (EC11 / KY-040)</option><option value="2">2 (полушаговый)</option></select>
+              </label>
+            </div>
+            <div class="pin-grid" style="margin-top:8px;">
+              <label class="pin-chk"><input type="checkbox" id="p_enc2En"> Включить Энкодер 2</label>
+              <label class="pin-chk"><input type="checkbox" id="p_enc2Rev"> Реверс Энкодер 2</label>
+              <label class="pin-field">ENC2 CLK<input type="number" id="p_enc2Clk" min="-1" max="48"></label>
+              <label class="pin-field">ENC2 DT<input type="number" id="p_enc2Dt" min="-1" max="48"></label>
+              <label class="pin-field">ENC2 SW (-1=нет)<input type="number" id="p_enc2Sw" min="-1" max="48"></label>
+            </div>
+          </div>
+
+          <div class="pin-sec">
+            <div class="pin-sec-title">Кнопки, ИК-приёмник и LED Standby (-1 = отключить)</div>
+            <div class="pin-grid">
+              <label class="pin-field">BTN UP<input type="number" id="p_btnUp" min="-1" max="48"></label>
+              <label class="pin-field">BTN DOWN<input type="number" id="p_btnDown" min="-1" max="48"></label>
+              <label class="pin-field">BTN OK<input type="number" id="p_btnOk" min="-1" max="48"></label>
+              <label class="pin-field">BTN PWR (Сон)<input type="number" id="p_btnPwr" min="-1" max="48"></label>
+              <label class="pin-chk"><input type="checkbox" id="p_irEn"> Включить ИК-пульт</label>
+              <label class="pin-field">IR PIN<input type="number" id="p_irPin" min="-1" max="48"></label>
+              <label class="pin-field">LED Standby (-1=нет)<input type="number" id="p_ledPin" min="-1" max="48"></label>
+            </div>
+          </div>
+
+          <div class="pin-sec">
+            <div class="pin-sec-title">I²S ЦАП (PCM5100A / PCM5102A / MAX98357A) и Усилитель</div>
+            <div class="pin-grid">
+              <label class="pin-field">I2S BCLK<input type="number" id="p_i2sBclk" min="0" max="48"></label>
+              <label class="pin-field">I2S LRC / WS<input type="number" id="p_i2sLrc" min="0" max="48"></label>
+              <label class="pin-field">I2S DOUT<input type="number" id="p_i2sDout" min="0" max="48"></label>
+              <label class="pin-field">AMP_PIN (-1=нет)<input type="number" id="p_ampPin" min="-1" max="48"></label>
+              <label class="pin-chk"><input type="checkbox" id="p_ampEn"> Управление усилителем</label>
+              <label class="pin-chk"><input type="checkbox" id="p_ampHigh"> Усилитель Active HIGH</label>
+            </div>
+          </div>
+
+          <div class="pin-sec">
+            <div class="pin-sec-title">microSD (SPI)</div>
+            <label class="pin-chk" style="margin-bottom:6px;"><input type="checkbox" id="p_sdShared"> Общая шина SPI2 с дисплеем (SD_SCK=TFT_SCLK, SD_MOSI=TFT_MOSI)</label>
+            <div class="pin-grid">
+              <label class="pin-field">SD CS (-1=нет)<input type="number" id="p_sdCs" min="-1" max="48"></label>
+              <label class="pin-field">SD SCK<input type="number" id="p_sdSck" min="-1" max="48"></label>
+              <label class="pin-field">SD MOSI<input type="number" id="p_sdMosi" min="-1" max="48"></label>
+              <label class="pin-field">SD MISO<input type="number" id="p_sdMiso" min="-1" max="48"></label>
+            </div>
+          </div>
+
+          <p class="card-desc" style="margin-top:10px;">USB Host (<b>D-=19, D+=20</b>) аппаратно фиксирован. Аварийный сброс: удерживайте <b>BOOT (GPIO 0)</b> &gt;2.5 сек при включении.</p>
+          <div id="pinsStatusMsg" style="margin-top:8px; font-size:0.86rem;"></div>
+          <div class="row" style="margin-top:10px; gap:8px;">
+            <button class="play" style="flex:1; min-height:46px;" onclick="savePinsForm()">💾 Сохранить и перезагрузить</button>
+            <button class="sec-btn" style="min-height:46px;" onclick="resetPinsForm()">↩ По умолчанию</button>
+          </div>
+          <div class="row" style="margin-top:8px; gap:8px;">
+            <input type="file" id="pinsImportFile" accept=".json" style="display:none;" onchange="importPinsJson(this)">
+            <button class="sec-btn" style="flex:1; min-height:40px;" onclick="exportPinsJson()">⬇ Экспорт pins.json</button>
+            <button class="sec-btn" style="flex:1; min-height:40px;" onclick="document.getElementById('pinsImportFile').click()">📂 Импорт pins.json</button>
+          </div>
+        </div>
+      </details>
     </div>
 
     <!-- Эквалайзер доступен через кнопку EQ под регулятором громкости -->
@@ -1363,6 +1372,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
         <div class="setting-row"><span>Подкасты</span><label class="switch"><input id="srcUsb" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
         <div class="setting-row"><span>Книга в ухе</span><label class="switch"><input id="srcBook" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
         <div class="setting-row"><span>Аудиокниги (SD/USB)</span><label class="switch"><input id="srcLbook" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
+        <div class="setting-row"><span>Старое Радио</span><label class="switch"><input id="srcStaroe" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
       </div>
     </div>
 
@@ -1370,13 +1380,14 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     <div class="card" id="skinsCard">
       <h2>Скины источников</h2>
       <div class="setting-list">
-        <div class="setting-row"><span>Радио</span><select id="skinRadio" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="21">Ретро-радио (зелёный)</option><option value="22">Ретро-радио (янтарный)</option><option value="255">Текущий вид</option></select></div>
-        <div class="setting-row"><span>Яндекс Музыка</span><select id="skinYandex" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="255">Текущий вид</option></select></div>
-        <div class="setting-row"><span>Облако Mail.ru</span><select id="skinMailru" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="255">Текущий вид</option></select></div>
-        <div class="setting-row"><span>Музыка (SD / USB)</span><select id="skinSd" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="255">Текущий вид</option></select></div>
-        <div class="setting-row"><span>Подкасты</span><select id="skinUsb" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="30">On-Air Studio</option><option value="31">Broadcast Console</option><option value="32">Minimal Dark</option><option value="255">Книжный скин</option></select></div>
-        <div class="setting-row"><span>Книга в ухе</span><select id="skinBook" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Книжный скин</option><option value="30">On-Air Studio</option><option value="31">Broadcast Console</option><option value="32">Minimal Dark</option></select></div>
-        <div class="setting-row"><span>Аудиокниги (SD/USB)</span><select id="skinLbook" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Книжный скин</option><option value="30">On-Air Studio</option><option value="31">Broadcast Console</option><option value="32">Minimal Dark</option></select></div>
+        <div class="setting-row"><span>Радио</span><select id="skinRadio" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="21">Ретро-радио (зелёный)</option><option value="22">Ретро-радио (янтарный)</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Текущий вид</option></select></div>
+        <div class="setting-row"><span>Яндекс Музыка</span><select id="skinYandex" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Текущий вид</option></select></div>
+        <div class="setting-row"><span>Облако Mail.ru</span><select id="skinMailru" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Текущий вид</option></select></div>
+        <div class="setting-row"><span>Музыка (SD / USB)</span><select id="skinSd" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Текущий вид</option></select></div>
+        <div class="setting-row"><span>Подкасты</span><select id="skinUsb" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="30">On-Air Studio</option><option value="31">Broadcast Console</option><option value="32">Minimal Dark</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Книжный скин</option></select></div>
+        <div class="setting-row"><span>Книга в ухе</span><select id="skinBook" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Книжный скин</option><option value="30">On-Air Studio</option><option value="31">Broadcast Console</option><option value="32">Minimal Dark</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option></select></div>
+        <div class="setting-row"><span>Аудиокниги (SD/USB)</span><select id="skinLbook" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Книжный скин</option><option value="30">On-Air Studio</option><option value="31">Broadcast Console</option><option value="32">Minimal Dark</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option></select></div>
+        <div class="setting-row"><span>Старое Радио</span><select id="skinStaroe" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option></select></div>
         <div class="setting-row"><span>Меню выбора источника</span><select id="menuStyle" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Классический (старый)</option><option value="1">Hi-Fi Карусель</option><option value="2">Glass Neon 3×3</option><option value="3">Banner + Dock</option></select></div>
         <div class="setting-row"><span>Переворот экрана на 180°</span><label class="switch"><input id="tftRotate180" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
         <div class="setting-row"><span>Инверсия цветов (негатив ST7789)</span><label class="switch"><input id="tftInvert" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
@@ -1395,6 +1406,12 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     <!-- 4. СКРИНСЕЙВЕР И ЗАТЕМНЕНИЕ -->
     <div class="card" id="screenSaverCard">
       <h2>Скринсейвер и затемнение</h2>
+      <div class="setting-group">
+        <div class="setting-range">
+          <div class="setting-range-head"><span>Яркость экрана</span><b id="brightPctVal">100%</b></div>
+          <input id="brightPct" type="range" min="10" max="100" step="5" value="100" oninput="document.getElementById('brightPctVal').textContent=this.value+'%'" onchange="saveDeviceSettings()">
+        </div>
+      </div>
       <div class="setting-group" id="saverSettingsGroup">
         <div class="setting-row"><span>Скринсейвер</span><label class="switch"><input id="saverEnabled" type="checkbox" onchange="updateDimControls(); saveDeviceSettings()"><span class="switch-track"></span></label></div>
         <div class="setting-row"><span>Заставка (для всех)</span><select id="ssGlobal" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="11">Обложка + VU</option><option value="15">Часы + обложка (плавающие)</option><option value="1">Неоновый спектр</option><option value="4">Outrun — машина и пальмы</option><option value="3">Двойные VFD-индикаторы</option></select></div>
@@ -1493,7 +1510,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
 
     <div class="card">
       <details>
-        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.14</span></summary>
+        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.15</span></summary>
         <div class="form-group" style="margin-top:11px;">
           <div class="card-desc" style="margin-bottom:6px;">Выберите файл прошивки <code>firmware.bin</code> (или <code>*_app.bin</code>). Настройки Wi-Fi, станции и полки сохранятся.</div>
           <input type="file" id="otaFileIn" accept=".bin">
@@ -1731,6 +1748,39 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       </label>
       <div id="radioImportStatus" style="font-size:0.82rem; color:#9fb3c8;"></div>
     </div>
+  </div>
+
+  <!-- СТАРОЕ РАДИО (staroeradio.ru / staroeradio.com: 3 живых эфира + архив 40 000+) -->
+  <div class="card" id="staroeCard" style="display:none; background:linear-gradient(180deg,#211810 0%,#17110b 100%); border-color:#594126;">
+    <h2 style="color:#f3d28f;">
+      <span>📻 Старое Радио</span>
+      <button class="activate-src-btn" id="btnActivateStaroe" style="display:none;" onclick="activateSource('staroe')">▶ Включить</button>
+    </h2>
+    <div id="srProgWrap" style="display:none; margin-bottom:10px;">
+      <div class="book-prog-track" style="height:8px; cursor:pointer;" onclick="seekSpokenTo(event)"><div class="book-prog-fill" id="srProgFill"></div></div>
+      <div class="book-prog-time"><span id="srTimeCur">00:00</span><span id="srTimeDur">00:00</span></div>
+    </div>
+    <div class="book-transport">
+      <button class="book-tr-btn" onclick="staroeSeek(-30)">-30с</button>
+      <button class="book-tr-btn" onclick="staroeStepShelf(-1)">⏮</button>
+      <button class="book-tr-btn main" onclick="fetch('/api/pause',{method:'POST'}).then(fetchState)">⏯</button>
+      <button class="book-tr-btn" onclick="staroeStepShelf(1)">⏭</button>
+      <button class="book-tr-btn" onclick="staroeSeek(30)">+30с</button>
+    </div>
+    <div class="book-shelf-head"><span>🔍 Поиск по архиву (40 000+ записей)</span></div>
+    <div class="book-add-row">
+      <input type="text" id="srSearchIn" placeholder="Автор, спектакль, актёр (напр. Булгаков)..." onkeydown="if(event.key==='Enter')staroeSearch()">
+      <button id="srSearchBtn" onclick="staroeSearch()">Найти</button>
+    </div>
+    <div id="srSearchStatus" class="card-desc" style="margin-bottom:6px; display:none;"></div>
+    <div id="srSearchList" class="scroll-list" style="max-height:240px; display:none; margin-bottom:10px;"></div>
+    <div class="book-shelf-head"><span>Полка архивных записей</span></div>
+    <div class="book-add-row">
+      <input type="text" id="srUrlIn" placeholder="staroeradio.ru/audio/35914 или ID..." onkeydown="if(event.key==='Enter')staroeAdd()">
+      <button onclick="staroeAdd()">+ На полку</button>
+    </div>
+    <div id="srMsg" class="card-desc" style="margin-bottom:8px;">Поддерживаются ссылки staroeradio.ru, staroeradio.com и числовой ID.</div>
+    <div id="srShelfList" class="scroll-list" style="max-height:260px;"></div>
   </div>
 
   <!-- КНИГА В УХЕ: ПЛЕЕР + ДОБАВЛЕНИЕ ПО ССЫЛКЕ + КНИЖНАЯ ПОЛКА -->
@@ -1994,6 +2044,197 @@ async function resetPinsForm() {
     pinsLoaded = false;
     setTimeout(() => location.reload(), 6500);
   } catch (e) {}
+}
+
+async function exportPinsJson() {
+  if (!pinsLoaded) await loadPinsForm();
+  const numIds = ['tftType','tftFreqMhz','tftCs','tftDc','tftRst','tftBlk','tftSclk','tftMosi',
+    'i2sBclk','i2sLrc','i2sDout','ampPin','sdCs','sdSck','sdMosi','sdMiso',
+    'enc1Clk','enc1Dt','enc1Sw','enc1Steps','enc2Clk','enc2Dt','enc2Sw',
+    'btnUp','btnDown','btnOk','btnPwr','irPin','ledPin'];
+  const chkIds = ['tftInvert','tftRgb','ampEn','ampHigh','sdShared','enc1En','enc1Rev','enc2En','enc2Rev','irEn'];
+  const obj = { format: 'wifi_radio_pins_v1' };
+  numIds.forEach(k => obj[k] = Number($('p_' + k).value));
+  chkIds.forEach(k => obj[k] = !!$('p_' + k).checked);
+  const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'wifi_radio_pins.json';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+}
+
+async function importPinsJson(input) {
+  const f = input && input.files && input.files[0];
+  if (!f) return;
+  const msg = $('pinsStatusMsg');
+  try {
+    const obj = JSON.parse(await f.text());
+    Object.entries(obj).forEach(([k, v]) => {
+      const el = $('p_' + k);
+      if (!el) return;
+      if (el.type === 'checkbox') el.checked = !!v;
+      else el.value = String(v);
+    });
+    pinsLoaded = true;
+    if (msg) { msg.style.color = '#86efac'; msg.textContent = 'Профиль загружен из файла! Нажмите «💾 Сохранить и перезагрузить» для применения.'; }
+  } catch (e) {
+    if (msg) { msg.style.color = '#fca5a5'; msg.textContent = 'Ошибка чтения JSON: ' + e.message; }
+  }
+  input.value = '';
+}
+
+let staroeCurLive = 0;
+let staroeListLoaded = false;
+async function loadStaroeList() {
+  try {
+    const r = await fetch('/api/staroe/list', { cache: 'no-store' });
+    if (!r.ok) return;
+    const d = await r.json();
+    staroeListLoaded = true;
+    staroeShelfCache = d.shelf || [];
+    staroeActiveId = d.activeArchId || 0;
+    const el = $('srShelfList');
+    if (!el) return;
+    const list = staroeShelfCache;
+    if (!list.length) {
+      el.innerHTML = '<div class="st-url">Полка пуста — вставьте ссылку с staroeradio.ru или staroeradio.com выше.</div>';
+      return;
+    }
+    el.innerHTML = list.map(it => `
+      <div class="station-item" style="${(d.playingArchive && d.activeArchId === it.id) ? 'border-color:#eab308;' : ''}">
+        <div class="st-info">
+          <div class="st-name">${escapeHtml(it.title)}</div>
+          <div class="st-url">ID #${it.id}</div>
+        </div>
+        <div class="st-actions">
+          <button class="play" onclick="staroePlay(${it.id})">▶</button>
+          <button class="del" onclick="staroeDel(${it.id})">✕</button>
+        </div>
+      </div>`).join('');
+  } catch (_) {}
+}
+let staroeShelfCache = [];
+let staroeActiveId = 0;
+async function staroeStepShelf(dir) {
+  if (!staroeShelfCache.length) return;
+  let idx = staroeShelfCache.findIndex(x => x.id === staroeActiveId);
+  if (idx < 0) idx = 0;
+  else idx = (idx + dir + staroeShelfCache.length) % staroeShelfCache.length;
+  await staroePlay(staroeShelfCache[idx].id);
+}
+async function staroePlay(id) {
+  await fetch(`/api/staroe/play?id=${id}`, { method: 'POST' });
+  staroeListLoaded = false;
+  fetchState();
+}
+async function staroeAdd() {
+  const inp = $('srUrlIn');
+  const raw = (inp && inp.value || '').trim();
+  if (!raw) return;
+  const r = await fetch('/api/staroe/add', { method: 'POST', body: new URLSearchParams({ url: raw }) });
+  if (r.ok) {
+    inp.value = '';
+    if ($('srMsg')) $('srMsg').textContent = 'Добавлено на полку и запущено!';
+    staroeListLoaded = false;
+    setTimeout(loadStaroeList, 2500);
+    fetchState();
+  } else {
+    if ($('srMsg')) $('srMsg').textContent = await r.text();
+  }
+}
+async function staroeDel(id) {
+  await fetch(`/api/staroe/del?id=${id}`, { method: 'POST' });
+  loadStaroeList();
+}
+async function staroeSeek(delta) {
+  await fetch(`/api/staroe/seek?delta=${delta}`, { method: 'POST' });
+  fetchState();
+}
+let staroeSearchItems = [];
+let staroeSearchTimer = null;
+async function staroeSearch() {
+  const inp = $('srSearchIn');
+  const q = (inp && inp.value || '').trim();
+  const st = $('srSearchStatus');
+  const listEl = $('srSearchList');
+  if (q.length < 2) {
+    if (st) { st.style.display = 'block'; st.textContent = 'Введите минимум 2 символа для поиска.'; }
+    return;
+  }
+  if (staroeSearchTimer) { clearTimeout(staroeSearchTimer); staroeSearchTimer = null; }
+  if (st) { st.style.display = 'block'; st.textContent = '🔍 Ищу в архиве staroeradio.ru...'; }
+  if (listEl) { listEl.style.display = 'none'; listEl.innerHTML = ''; }
+  if ($('srSearchBtn')) $('srSearchBtn').disabled = true;
+  try {
+    const r = await fetch('/api/staroe/search?q=' + encodeURIComponent(q));
+    if (!r.ok) {
+      if (st) st.textContent = 'Ошибка запуска поиска.';
+      if ($('srSearchBtn')) $('srSearchBtn').disabled = false;
+      return;
+    }
+    let tries = 0;
+    const poll = async () => {
+      tries++;
+      try {
+        const rr = await fetch('/api/staroe/search/res');
+        if (rr.ok) {
+          const d = await rr.json();
+          if (d.done) {
+            if ($('srSearchBtn')) $('srSearchBtn').disabled = false;
+            if (d.err) {
+              if (st) st.textContent = d.err;
+              return;
+            }
+            staroeSearchItems = d.items || [];
+            if (!staroeSearchItems.length) {
+              if (st) st.textContent = 'Ничего не найдено по запросу «' + q + '».';
+              return;
+            }
+            if (st) st.textContent = 'Найдено записей: ' + staroeSearchItems.length + (staroeSearchItems.length >= 35 ? ' (показаны первые 35)' : '');
+            if (listEl) {
+              listEl.style.display = 'block';
+              listEl.innerHTML = staroeSearchItems.map((it, idx) => `
+                <div class="station-item">
+                  <div class="st-info">
+                    <div class="st-name">${escapeHtml(it.title)}</div>
+                    <div class="st-url">ID #${it.id}</div>
+                  </div>
+                  <div class="st-actions">
+                    <button class="sec-btn" style="padding:0 10px; min-height:38px;" title="Добавить на полку" onclick="staroeAddFound(${idx}, true)">＋</button>
+                    <button class="play" title="Слушать" onclick="staroeAddFound(${idx}, false)">▶</button>
+                  </div>
+                </div>`).join('');
+            }
+            return;
+          }
+        }
+      } catch (_) {}
+      if (tries < 22) {
+        staroeSearchTimer = setTimeout(poll, 350);
+      } else {
+        if ($('srSearchBtn')) $('srSearchBtn').disabled = false;
+        if (st) st.textContent = 'Таймаут поиска — попробуйте ещё раз.';
+      }
+    };
+    staroeSearchTimer = setTimeout(poll, 350);
+  } catch (_) {
+    if ($('srSearchBtn')) $('srSearchBtn').disabled = false;
+    if (st) st.textContent = 'Ошибка соединения с устройством.';
+  }
+}
+async function staroeAddFound(idx, noPlay) {
+  const it = staroeSearchItems[idx];
+  if (!it) return;
+  const params = new URLSearchParams({ id: String(it.id), title: it.title });
+  if (noPlay) params.set('noplay', '1');
+  const r = await fetch('/api/staroe/add', { method: 'POST', body: params });
+  if (r.ok) {
+    if ($('srMsg')) $('srMsg').textContent = noPlay ? ('Добавлено на полку: ' + it.title) : ('Запущено: ' + it.title);
+    staroeListLoaded = false;
+    loadStaroeList();
+    if (!noPlay) fetchState();
+  }
 }
 
 function jumpToActiveSource() {
@@ -2340,6 +2581,7 @@ async function fetchState() {
     const vPodcast = (viewMode === 'podcast');
     const vBook    = (viewMode === 'book');
     const vLbook   = (viewMode === 'lbook');
+    const vStaroe  = (viewMode === 'staroe');
     const vLocal   = vMp3;
     localIsUsb = (data.localMedia === 'usb');
 
@@ -2350,7 +2592,8 @@ async function fetchState() {
       ['tabMp3', 'mp3', 'active-wa'],
       ['tabPodcast', 'podcast', 'active'],
       ['tabBook', 'book', 'active'],
-      ['tabLbook', 'lbook', 'active']
+      ['tabLbook', 'lbook', 'active'],
+      ['tabStaroe', 'staroe', 'active-ym']
     ];
     const specialView = settingsView || pinsView;
     tabMap.forEach(([id, modeKey, activeCls]) => {
@@ -2372,7 +2615,8 @@ async function fetchState() {
       : (activeMode === 'podcast' ? 'Подкасты'
       : (activeMode === 'book' ? 'Книга в ухе'
       : (activeMode === 'lbook' ? 'Аудиокниги'
-      : (activeMode === 'mp3' ? (localIsUsb ? 'Музыка (USB)' : 'Музыка (microSD)') : 'Wi-Fi Радио'))))));
+      : (activeMode === 'staroe' ? 'Старое Радио'
+      : (activeMode === 'mp3' ? (localIsUsb ? 'Музыка (USB)' : 'Музыка (microSD)') : 'Wi-Fi Радио')))))));
     $('modeHeader').textContent = hdr;
     if (data.fwVersion && $('fwVerBadge')) $('fwVerBadge').textContent = data.fwVersion + ' ▼';
 
@@ -2421,14 +2665,17 @@ async function fetchState() {
     ];
     settingFields.forEach(([id,key]) => { const el = $(id); if (document.activeElement !== el) el.checked = !!data[key]; });
 
-    const skinFields = [['skinRadio','skinRadio'],['skinYandex','skinYandex'],['skinMailru','skinMailru'],['skinSd','skinSd'],['skinUsb','skinUsb'],['skinBook','skinBook'],['skinLbook','skinLbook']];
+    const skinFields = [['skinRadio','skinRadio'],['skinYandex','skinYandex'],['skinMailru','skinMailru'],['skinSd','skinSd'],['skinUsb','skinUsb'],['skinBook','skinBook'],['skinLbook','skinLbook'],['skinStaroe','skinStaroe']];
     skinFields.forEach(([id,key]) => {
       const el = $(id);
       if (!el || document.activeElement === el) return;
-      let v = String(data[key] ?? 0);
-      if (id === 'skinUsb' && v !== '30' && v !== '31' && v !== '32' && v !== '255') v = '30';
+      let v = String(data[key] ?? (id === 'skinStaroe' ? 23 : 0));
+      if (id === 'skinUsb' && v !== '30' && v !== '31' && v !== '32' && v !== '23' && v !== '24' && v !== '25' && v !== '255') v = '30';
       el.value = v;
     });
+    if ($('srcStaroe') && document.activeElement !== $('srcStaroe') && data.srcStaroe !== undefined) {
+      $('srcStaroe').checked = !!data.srcStaroe;
+    }
     if ($('menuStyle') && document.activeElement !== $('menuStyle') && data.menuStyle !== undefined) {
       $('menuStyle').value = String(data.menuStyle);
     }
@@ -2461,6 +2708,10 @@ async function fetchState() {
     if (document.activeElement !== $('saverSeconds')) $('saverSeconds').value = String(data.screensaverSeconds || 10);
     if (document.activeElement !== $('autoMinutes')) $('autoMinutes').value = data.autoOffMinutes || 30;
     $('autoMinutesVal').textContent = (data.autoOffMinutes || 30) + ' мин';
+    if ($('brightPct') && data.brightPct !== undefined && document.activeElement !== $('brightPct')) {
+      $('brightPct').value = data.brightPct;
+      if ($('brightPctVal')) $('brightPctVal').textContent = data.brightPct + '%';
+    }
 
     const advEl = $('advFolder');
     if (document.activeElement !== advEl) advEl.checked = !!data.advFolder;
@@ -2507,6 +2758,7 @@ async function fetchState() {
     $('podCard').style.display            = (!specialView && vPodcast) ? 'block' : 'none';
     $('bookCard').style.display           = (!specialView && vBook)    ? 'block' : 'none';
     $('lbookCard').style.display          = (!specialView && vLbook)   ? 'block' : 'none';
+    if ($('staroeCard')) $('staroeCard').style.display = (!specialView && vStaroe) ? 'block' : 'none';
 
     $('btnActivateRadio').style.display = (data.standby || activeMode !== 'radio')   ? 'inline-block' : 'none';
     $('btnActivateYm').style.display    = (data.standby || activeMode !== 'yandex')  ? 'inline-block' : 'none';
@@ -2514,6 +2766,17 @@ async function fetchState() {
     $('btnActivatePod').style.display   = (data.standby || activeMode !== 'podcast') ? 'inline-block' : 'none';
     $('btnActivateBook').style.display  = (data.standby || activeMode !== 'book')    ? 'inline-block' : 'none';
     $('btnActivateLbook').style.display = (data.standby || activeMode !== 'lbook')   ? 'inline-block' : 'none';
+    if ($('btnActivateStaroe')) $('btnActivateStaroe').style.display = (data.standby || activeMode !== 'staroe') ? 'inline-block' : 'none';
+    if (vStaroe && !specialView) {
+      if (!staroeListLoaded) loadStaroeList();
+      const pw = $('srProgWrap');
+      if (pw) pw.style.display = (activeMode === 'staroe' && data.staroeIsArch && data.staroeDuration > 0) ? 'block' : 'none';
+      if (data.staroeDuration > 0 && $('srProgFill')) {
+        $('srProgFill').style.width = Math.min(100, Math.round((data.staroeElapsed * 100) / data.staroeDuration)) + '%';
+        $('srTimeCur').textContent = fmtSec(data.staroeElapsed);
+        $('srTimeDur').textContent = fmtSec(data.staroeDuration);
+      }
+    }
     const actLocBtn = $('btnActivateLocal');
     actLocBtn.style.display = (data.standby || activeMode !== 'mp3') ? 'inline-block' : 'none';
     actLocBtn.textContent = '▶ Включить SD/USB';
@@ -2737,15 +3000,15 @@ function updateDimControls() {
   $('saverSettingsGroup').classList.toggle('disabled-controls', !saverEnabled);
 }
 async function saveDeviceSettings() {
-  const ids = ['srcRadio','srcYandex','srcMailru','srcSd','srcUsb','srcBook','srcLbook'];
+  const ids = ['srcRadio','srcYandex','srcMailru','srcSd','srcUsb','srcBook','srcLbook','srcStaroe'];
   const body = new URLSearchParams();
-  ids.forEach(id => body.set(id, $(id).checked ? '1' : '0'));
-  ['skinRadio','skinYandex','skinMailru','skinSd','skinUsb','skinBook','skinLbook'].forEach(id => { const el = $(id); if (el) body.set(id, el.value); });
+  ids.forEach(id => { const el = $(id); if (el) body.set(id, el.checked ? '1' : '0'); });
+  ['skinRadio','skinYandex','skinMailru','skinSd','skinUsb','skinBook','skinLbook','skinStaroe'].forEach(id => { const el = $(id); if (el) body.set(id, el.value); });
   if ($('menuStyle')) body.set('menuStyle', $('menuStyle').value);
   if ($('tftRotate180')) body.set('tftRotate180', $('tftRotate180').checked ? '1' : '0');
   if ($('tftInvert')) body.set('tftInvert', $('tftInvert').checked ? '1' : '0');
   const globalSs = $('ssGlobal').value;
-  ['ssRadio','ssYandex','ssMailru','ssSd','ssUsb'].forEach(key => body.set(key, globalSs));
+  ['ssRadio','ssYandex','ssMailru','ssSd','ssUsb','ssBook','ssLbook','ssStaroe'].forEach(key => body.set(key, globalSs));
   body.set('ssGlobal', globalSs);
   body.set('dimEnabled', $('dimEnabled').checked ? '1' : '0');
   body.set('dimSeconds', $('dimSeconds').value);
@@ -2753,6 +3016,7 @@ async function saveDeviceSettings() {
   body.set('saverSeconds', $('saverSeconds').value);
   body.set('autoEnabled', $('autoEnabled').checked ? '1' : '0');
   body.set('autoMinutes', $('autoMinutes').value);
+  if ($('brightPct')) body.set('brightPct', $('brightPct').value);
   body.set('advFolder', $('advFolder').checked ? '1' : '0');
   await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body.toString() });
   fetchState();

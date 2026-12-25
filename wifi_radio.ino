@@ -64,6 +64,7 @@ static void serviceSystemMonitor() {
 #include "src/net/knigavuhe_source.h"
 #include "src/net/local_book_source.h"
 #include "src/net/podcast_source.h"
+#include "src/net/staroe_radio_source.h"
 #include "src/skins/book_skin.h"
 #include "src/skins/podcast_skin.h"
 #include "src/ui/default_stations.h"
@@ -111,9 +112,10 @@ MODE_MAILRU  = 2,
 MODE_MP3     = 3,   // Объединённый «SD / USB» (носитель задаётся флагом activeLocalUsb)
 MODE_PODCAST = 4,   // Подкасты (RSS + поиск iTunes)
 MODE_BOOK    = 5,
-MODE_LBOOK   = 6
+MODE_LBOOK   = 6,
+MODE_STAROE  = 7    // Старое Радио (staroeradio.ru / staroeradio.com: 3 эфира + архив 40 000+)
 };
-static constexpr const char* FW_VERSION = "v39.14";
+static constexpr const char* FW_VERSION = "v39.15";
 constexpr uint8_t SOURCE_SKIN_CURRENT = 255;
 enum UIState {
 STATE_RADIO,
@@ -139,6 +141,8 @@ STATE_BOOK_ACTION,
 STATE_LBOOK,
 STATE_LBOOK_SHELF,
 STATE_LBOOK_CHAPTERS,
+STATE_STAROE,
+STATE_STAROE_SHELF,
 STATE_SOURCE_MENU,
 STATE_SETTINGS,
 STATE_AUTO_OFF,
@@ -435,6 +439,7 @@ void podcastPlayCurrentEpisode(uint32_t resumeBytePos = 0);
 void queuePodcastCmd(int cmd, const String& argStr, int epIdx = -1);
 void servicePodcastResult();
 void drawPodcastListScreen();
+void drawStaroeShelfScreen();
 static int spokenProgressiveSeek(int dir);
 
 int  nextEnabledSource(int from, int direction);
@@ -563,7 +568,9 @@ enum TftType : uint8_t {
   TFT_TYPE_ST7789  = 0,  // 240x320
   TFT_TYPE_ILI9341 = 1,  // 240x320
   TFT_TYPE_ILI9488 = 2,  // 320x480 (авто-масштаб 320x240 -> 480x320)
-  TFT_TYPE_ST7796  = 3   // 320x480 (авто-масштаб 320x240 -> 480x320)
+  TFT_TYPE_ST7796  = 3,  // 320x480 (авто-масштаб 320x240 -> 480x320)
+  TFT_TYPE_ILI9486 = 4,  // 320x480 (авто-масштаб 320x240 -> 480x320)
+  TFT_TYPE_ILI9342 = 5   // 320x240 (нативный ландшафт)
 };
 
 struct PinConfig {
@@ -609,6 +616,10 @@ static void setDefaultPinConfig(PinConfig &c) {
   c.tftType = TFT_TYPE_ILI9488;
 #elif TFT_CONTROLLER_ST7796
   c.tftType = TFT_TYPE_ST7796;
+#elif TFT_CONTROLLER_ILI9486
+  c.tftType = TFT_TYPE_ILI9486;
+#elif TFT_CONTROLLER_ILI9342
+  c.tftType = TFT_TYPE_ILI9342;
 #elif TFT_CONTROLLER_ILI9341
   c.tftType = TFT_TYPE_ILI9341;
 #else
@@ -756,7 +767,7 @@ static void loadPinConfig() {
     return isValidEsp32S3Gpio(v, allowOff) ? v : defVal;
   };
   uint8_t tt = p.getUChar("tftType", pinCfg.tftType);
-  pinCfg.tftType    = (tt <= TFT_TYPE_ST7796) ? tt : pinCfg.tftType;
+  pinCfg.tftType    = (tt <= TFT_TYPE_ILI9342) ? tt : pinCfg.tftType;
   uint8_t tf = p.getUChar("tftFreq", pinCfg.tftFreqMhz);
   pinCfg.tftFreqMhz = (tf >= 10 && tf <= 80) ? tf : pinCfg.tftFreqMhz;
   pinCfg.tftCs      = rdPin("tftCs", pinCfg.tftCs, true);
@@ -815,9 +826,11 @@ void initPanel(const PinConfig &pc) {
     case TFT_TYPE_ILI9341: _panel_ptr = new lgfx::Panel_ILI9341(); break;
     case TFT_TYPE_ILI9488: _panel_ptr = new lgfx::Panel_ILI9488(); break;
     case TFT_TYPE_ST7796:  _panel_ptr = new lgfx::Panel_ST7796();  break;
+    case TFT_TYPE_ILI9486: _panel_ptr = new lgfx::Panel_ILI9486(); break;
+    case TFT_TYPE_ILI9342: _panel_ptr = new lgfx::Panel_ILI9342(); break;
     default:               _panel_ptr = new lgfx::Panel_ST7789();  break;
   }
-  isLarge480 = (pc.tftType == TFT_TYPE_ILI9488 || pc.tftType == TFT_TYPE_ST7796);
+  isLarge480 = (pc.tftType == TFT_TYPE_ILI9488 || pc.tftType == TFT_TYPE_ST7796 || pc.tftType == TFT_TYPE_ILI9486);
   {
     auto cfg = _bus_instance.config();
     cfg.spi_host    = SPI2_HOST;
@@ -839,8 +852,8 @@ void initPanel(const PinConfig &pc) {
     cfg.pin_cs       = pc.tftCs;
     cfg.pin_rst      = pc.tftRst;
     cfg.pin_busy     = -1;
-    cfg.panel_width  = isLarge480 ? 320 : 240;
-    cfg.panel_height = isLarge480 ? 480 : 320;
+    cfg.panel_width  = isLarge480 ? 320 : ((pc.tftType == TFT_TYPE_ILI9342) ? 320 : 240);
+    cfg.panel_height = isLarge480 ? 480 : ((pc.tftType == TFT_TYPE_ILI9342) ? 240 : 320);
     cfg.offset_x     = 0;
     cfg.offset_y     = 0;
     cfg.invert       = pc.tftInvert;
@@ -1335,17 +1348,23 @@ bool usbShuffle = false;
 String usbCurTrackFolder = "";
 uint32_t usbBrowseVer = 0;
 Preferences prefs;
-bool sourceEnabled[7] = {SOURCE_RADIO_DEFAULT, SOURCE_YANDEX_DEFAULT, SOURCE_MAILRU_DEFAULT, SOURCE_SD_DEFAULT, SOURCE_USB_DEFAULT, SOURCE_BOOK_DEFAULT, SOURCE_LBOOK_DEFAULT};
-uint8_t sourceSkinId[7] = {0, 0, 0, 0, 0, 0, 0};
+bool sourceEnabled[8] = {SOURCE_RADIO_DEFAULT, SOURCE_YANDEX_DEFAULT, SOURCE_MAILRU_DEFAULT, SOURCE_SD_DEFAULT, SOURCE_USB_DEFAULT, SOURCE_BOOK_DEFAULT, SOURCE_LBOOK_DEFAULT, true};
+uint8_t sourceSkinId[8] = {0, 0, 0, 0, 0, 0, 0, 23};
 uint8_t sourceMenuStyle = 0; // 0=Классика, 1=Hi-Fi Карусель, 2=Glass Neon 3x3, 3=Banner + Dock
 bool tftRotate180 = false;
 bool tftInvert    = TFT_INVERT;
+uint8_t activeBrightness = ACTIVE_BRIGHT; // Настраиваемая рабочая яркость (25..255 = 10..100%)
+bool brightnessEditing = false;
+static inline void applyTftRotation() {
+  uint8_t baseRot = (pinCfg.tftType == TFT_TYPE_ILI9342) ? 0 : 1;
+  tft.setRotation(tftRotate180 ? (baseRot + 2) : baseRot);
+}
 // Буфер имён 7 станций текущего окна для передачи в радио-скины (PlayerState).
 String radioSkinStationNames[7];
 int radioSkinStationCount = 0;
-uint8_t sourceScreensaverMode[7] = {
+uint8_t sourceScreensaverMode[8] = {
   SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART,
-  SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART
+  SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART
 };
 int sourceMenuCursor = 0;
 int settingsCursor = 0;
@@ -1493,6 +1512,17 @@ enum PodCmdType {
   POD_CMD_SEARCH
 };
 PodcastSource podcastSource;
+StaroeRadioSource staroeSource;
+uint32_t          staroeResumePos = 0;
+unsigned long     staroeResumeWaitStartMs = 0;
+unsigned long     staroeLastSaveMs = 0;
+volatile uint32_t staroePendingTitleId = 0;
+int               staroeMenuCursor     = 0;
+volatile bool     staroeSearchPending  = false;
+volatile bool     staroeSearchDone     = false;
+String            staroeSearchQuery    = "";
+String            staroeSearchJson     = "[]";
+String            staroeSearchErr      = "";
 uint32_t podResumePos = 0;
 unsigned long podResumeWaitStartMs = 0;
 unsigned long podResumeRetryAtMs = 0;
@@ -3452,6 +3482,45 @@ if (WiFi.status() != WL_CONNECTED) {
 vTaskDelay(pdMS_TO_TICKS(400));
 continue;
 }
+if (staroePendingTitleId > 0) {
+  uint32_t sid = staroePendingTitleId;
+  staroePendingTitleId = 0;
+  String fetched = StaroeRadioSource::fetchTitleForId(sid);
+  if (fetched.length() > 0) {
+    staroeSource.addOrUpdate(sid, fetched);
+    if (activeMode == MODE_STAROE && staroeSource.playingArchive && staroeSource.activeArchId == sid) {
+      trackName = fetched;
+      streamRawTitle = fetched;
+      needFullRedraw = true;
+    }
+  }
+}
+if (staroeSearchPending) {
+  String q;
+  if (netMutex && xSemaphoreTake(netMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+    q = staroeSearchQuery;
+    staroeSearchPending = false;
+    xSemaphoreGive(netMutex);
+  } else {
+    staroeSearchPending = false;
+  }
+  std::vector<StaroeSearchItem> res;
+  bool ok = StaroeRadioSource::searchArchive(q, res, 35);
+  String j = "[";
+  for (size_t i = 0; i < res.size(); ++i) {
+    if (i > 0) j += ",";
+    j += "{\"id\":" + String(res[i].id) + ",\"title\":\"" + jsonEscape(res[i].title) + "\"}";
+  }
+  j += "]";
+  if (netMutex && xSemaphoreTake(netMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+    staroeSearchJson = j;
+    staroeSearchErr  = ok ? "" : "Не удалось выполнить поиск (проверьте интернет или повторите)";
+    staroeSearchDone = true;
+    xSemaphoreGive(netMutex);
+  } else {
+    staroeSearchDone = true;
+  }
+}
 // 1. Команды Яндекс Музыки
 YmCmdType ymCmd = YM_CMD_NONE;
 int ymArg = 0; bool ymSkip = false; uint32_t ymPlayed = 0; uint32_t ymGen = 0;
@@ -4626,6 +4695,21 @@ if (activeMode == MODE_RADIO) {
 } else if (activeMode == MODE_MP3) {
   state.trackIndex = currentMp3 + 1;
   state.totalTracks = (int)mp3Tracks.size();
+} else if (activeMode == MODE_STAROE) {
+  if (staroeSource.playingArchive) {
+    const StaroeShelfItem* it = staroeSource.findById(staroeSource.activeArchId);
+    state.stationName = "АРХИВ #" + String(staroeSource.activeArchId);
+    state.title = it ? it->title : ("Запись #" + String(staroeSource.activeArchId));
+    state.artist = "Старое Радио · Архив";
+    state.trackIndex = max(1, staroeSource.findIndexById(staroeSource.activeArchId) + 1);
+    state.totalTracks = max(1, (int)staroeSource.shelf.size());
+  } else {
+    state.stationName = StaroeRadioSource::liveName(staroeSource.liveIndex);
+    if (state.title.length() == 0) state.title = state.stationName;
+    if (state.artist.length() == 0) state.artist = "Старое Радио · Прямой эфир";
+    state.stationCount = StaroeRadioSource::kLiveCount;
+    state.activeStationIndex = staroeSource.liveIndex;
+  }
 } else if (activeMode == MODE_LBOOK) {
   state.trackIndex = lbookSource.getCurrentIndex() + 1;
   state.totalTracks = (int)lbookSource.getChapterCount();
@@ -4978,6 +5062,24 @@ void drawPodcastListScreen() {
   int pStyle = activeSpokenSkinStyle(MODE_PODCAST);
   if (pStyle >= 0) PodcastSkin::renderPodcastList(canvas, header, items, podMenuCursor, footer, (uint8_t)pStyle);
   else BookSkin::renderBookList(canvas, header, items, podMenuCursor, footer);
+  canvas.endWrite();
+  drawToastOverlay();
+  canvas.pushSprite(0, 0);
+}
+void drawStaroeShelfScreen() {
+  canvas.startWrite();
+  std::vector<String> items;
+  String header = "СТАРОЕ РАДИО — ПОЛКА";
+  items.push_back("◀ К плееру");
+  for (size_t i = 0; i < staroeSource.shelf.size(); ++i) {
+    items.push_back(String((int)i + 1) + ". " + staroeSource.shelf[i].title);
+  }
+  String footer = staroeSource.shelf.empty()
+    ? "Полка пуста — найдите записи в вебе"
+    : "OK: слушать   УДЕРЖ.: к плееру";
+  int cnt = (int)items.size();
+  if (staroeMenuCursor >= cnt) staroeMenuCursor = max(0, cnt - 1);
+  BookSkin::renderBookList(canvas, header, items, staroeMenuCursor, footer);
   canvas.endWrite();
   drawToastOverlay();
   canvas.pushSprite(0, 0);
@@ -6703,7 +6805,7 @@ mp3EofPending = false;
 ymEofPending  = false;
 mrEofPending  = false;
 isScreenDimmed = false;
-tft.setBrightness(ACTIVE_BRIGHT);
+tft.setBrightness(activeBrightness);
 if (stations.empty()) {
 audio.stopSong();
 needFullRedraw = true;
@@ -6763,7 +6865,7 @@ ymEofPending  = false;
 mrEofPending  = false;
 ymConsecutiveFails = 0;
 isScreenDimmed = false;
-tft.setBrightness(ACTIVE_BRIGHT);
+tft.setBrightness(activeBrightness);
 audio.stopSong();
 cancelCoverArt();
 streamCodec       = "";
@@ -6812,7 +6914,7 @@ ymEofPending  = false;
 mrEofPending  = false;
 mrConsecutiveFails = 0;
 isScreenDimmed = false;
-tft.setBrightness(ACTIVE_BRIGHT);
+tft.setBrightness(activeBrightness);
 audio.stopSong();
 cancelCoverArt();
 streamCodec       = "";
@@ -6861,7 +6963,7 @@ ymEofPending  = false;
 mrEofPending  = false;
 bookEofPending = false;
 isScreenDimmed = false;
-tft.setBrightness(ACTIVE_BRIGHT);
+tft.setBrightness(activeBrightness);
 audio.stopSong();
 cancelCoverArt();
 streamCodec       = "";
@@ -7058,7 +7160,7 @@ void podcastPlayCurrentEpisode(uint32_t resumeBytePos) {
   if (!ep || ep->url.length() < 8) return;
   if (uiState == STATE_STANDBY) saveStandbySettings(false);
   isScreenDimmed = false;
-  tft.setBrightness(ACTIVE_BRIGHT);
+  tft.setBrightness(activeBrightness);
   if (!ampIsOn && !ampManualMute) scheduleAmpOn(AMP_ON_DELAY_MS);
   audio.stopSong();
   audio.setVolume(volume);
@@ -7084,7 +7186,7 @@ void enterPodcastMode() {
   audioPaused   = false;
   podEofPending = false;
   isScreenDimmed = false;
-  tft.setBrightness(ACTIVE_BRIGHT);
+  tft.setBrightness(activeBrightness);
   saveLastPlaybackCommon(MODE_PODCAST);
   audio.stopSong();
   cancelCoverArt();
@@ -7148,7 +7250,7 @@ void enterLocalBookMode() {
   audioPaused     = false;
   lbookEofPending = false;
   isScreenDimmed  = false;
-  tft.setBrightness(ACTIVE_BRIGHT);
+  tft.setBrightness(activeBrightness);
   saveLastPlaybackCommon(MODE_LBOOK);
   audio.stopSong();
   cancelCoverArt();
@@ -7183,7 +7285,7 @@ void lbookPlayCurrentChapter(uint32_t resumeBytePos) {
   }
   if (uiState == STATE_STANDBY) saveStandbySettings(false);
   isScreenDimmed = false;
-  tft.setBrightness(ACTIVE_BRIGHT);
+  tft.setBrightness(activeBrightness);
   if (!ampIsOn && !ampManualMute) scheduleAmpOn(AMP_ON_DELAY_MS);
   activeLocalUsb = isUsb;
   audio.stopSong();
@@ -7228,7 +7330,7 @@ mp3EofPending = false;
 ymEofPending  = false;
 mrEofPending  = false;
 isScreenDimmed = false;
-tft.setBrightness(ACTIVE_BRIGHT);
+tft.setBrightness(activeBrightness);
 if (!localMounted()) { if(activeLocalUsb) mountAndScanUSB(); else mountAndScanSD(); }
 audio.stopSong();
 usbStreamReady = false;
@@ -7415,7 +7517,7 @@ playMp3Track(r);
 void enterMp3Mode() {
 // Единый локальный плеер «SD / USB» (носитель задаётся флагом activeLocalUsb)
 isScreenDimmed = false;
-tft.setBrightness(ACTIVE_BRIGHT);
+tft.setBrightness(activeBrightness);
 if (!localMounted() || browseIsUsb != activeLocalUsb) {
 audio.stopSong();
 cancelCoverArt();
@@ -7441,11 +7543,99 @@ uiState = STATE_MP3;
 needFullRedraw = true;
 }
 }
+void saveCurrentStaroeProgressSafe() {
+  if (activeMode != MODE_STAROE || !staroeSource.playingArchive || staroeSource.activeArchId == 0) return;
+  uint32_t pos = (staroeResumePos > 0) ? staroeResumePos : (audio.isRunning() ? audio.getAudioFilePosition() : 0);
+  uint32_t dur = audio.isRunning() ? audio.getAudioFileDuration() : 0;
+  if (pos > 0) staroeSource.saveProgress(staroeSource.activeArchId, pos, dur);
+}
+void staroePlayLive(int chIdx) {
+  chIdx = ((chIdx % StaroeRadioSource::kLiveCount) + StaroeRadioSource::kLiveCount) % StaroeRadioSource::kLiveCount;
+  saveCurrentStaroeProgressSafe();
+  activeMode = MODE_STAROE;
+  uiState = STATE_STAROE;
+  saveLastPlaybackCommon(MODE_STAROE);
+  staroeSource.playingArchive = false;
+  staroeSource.liveIndex = chIdx;
+  staroeResumePos = 0;
+  audio.stopSong();
+  cancelCoverArt();
+  audioPaused = false;
+  trackName = StaroeRadioSource::liveName(chIdx);
+  trackArtist = "Старое Радио · Эфир";
+  streamStationName = StaroeRadioSource::liveName(chIdx);
+  streamRawTitle = "";
+  String u = staroeSource.liveUrl(chIdx, staroeSource.useSuMirror);
+  bool ok = audio.connecttohost(u.c_str());
+  if (!ok) {
+    staroeSource.useSuMirror = !staroeSource.useSuMirror;
+    u = staroeSource.liveUrl(chIdx, staroeSource.useSuMirror);
+    audio.connecttohost(u.c_str());
+  }
+  needFullRedraw = true;
+}
+void staroePlayArchive(uint32_t id, uint32_t resumePos = 0) {
+  if (id == 0) return;
+  saveCurrentStaroeProgressSafe();
+  if (uiState == STATE_STANDBY) {
+    saveStandbySettings(false);
+    scheduleAmpOn(AMP_ON_DELAY_MS);
+  }
+  activeMode = MODE_STAROE;
+  uiState = STATE_STAROE;
+  staroeSource.playingArchive = true;
+  staroeSource.activeArchId = id;
+  saveLastPlaybackCommon(MODE_STAROE);
+  StaroeShelfItem* it = staroeSource.findById(id);
+  if (!it) {
+    staroeSource.addOrUpdate(id, "Запись #" + String(id));
+    it = staroeSource.findById(id);
+  }
+  if (resumePos == 0 && it) resumePos = it->bytePos;
+  audio.stopSong();
+  cancelCoverArt();
+  audioPaused = false;
+  trackName = it ? it->title : ("Запись #" + String(id));
+  trackArtist = "Старое Радио · Архив #" + String(id);
+  streamStationName = "АРХИВ #" + String(id);
+  streamRawTitle = trackName;
+  String u = staroeSource.archiveUrl(id, staroeSource.useSuMirror);
+  bool ok = audio.connecttohost(u.c_str());
+  if (!ok) {
+    staroeSource.useSuMirror = !staroeSource.useSuMirror;
+    u = staroeSource.archiveUrl(id, staroeSource.useSuMirror);
+    audio.connecttohost(u.c_str());
+  }
+  staroeResumePos = resumePos;
+  staroeResumeWaitStartMs = (resumePos > 0) ? millis() : 0;
+  staroeLastSaveMs = millis();
+  needFullRedraw = true;
+}
+void enterStaroeMode() {
+  if (staroeSource.playingArchive && staroeSource.activeArchId > 0) {
+    staroePlayArchive(staroeSource.activeArchId, 0);
+  } else {
+    // Не запускаем прямой эфир автоматически — пользователь сам выберет запись из поиска/полки или нажмёт эфир
+    activeMode = MODE_STAROE;
+    uiState = STATE_STAROE;
+    staroeSource.playingArchive = false;
+    audio.stopSong();
+    cancelCoverArt();
+    audioPaused = false;
+    streamStationName = "СТАРОЕ РАДИО";
+    trackName = "Выберите запись (OK: полка)";
+    trackArtist = "Поиск записей — в веб-интерфейсе";
+    streamRawTitle = "";
+    needFullRedraw = true;
+  }
+}
 void switchMode(AppMode target) {
 if (activeMode == MODE_LBOOK && target != MODE_LBOOK) {
   saveCurrentLbookProgressSafe();
 } else if (activeMode == MODE_PODCAST && target != MODE_PODCAST) {
   saveCurrentPodcastProgressSafe();
+} else if (activeMode == MODE_STAROE && target != MODE_STAROE) {
+  saveCurrentStaroeProgressSafe();
 } else if (activeMode == MODE_BOOK && target != MODE_BOOK && audio.isRunning() && bookSource.hasChapters() && bookResumePos == 0) {
   uint32_t bpos = audio.getAudioFilePosition();
   if (bpos > 0) bookSource.saveProgress(bpos);
@@ -7468,6 +7658,8 @@ enterPodcastMode();
 enterBookMode();
 } else if (target == MODE_LBOOK) {
 enterLocalBookMode();
+} else if (target == MODE_STAROE) {
+enterStaroeMode();
 } else {
 activeLocalUsb = false;
 playStation(currentStation);
@@ -7483,6 +7675,8 @@ standbyWasPlaying = !audioPaused && (audio.isRunning() || activeMode == MODE_RAD
 if (activeMode == MODE_BOOK && audio.isRunning() && bookSource.hasChapters()) {
   uint32_t bpos = (bookResumePos > 0) ? bookResumePos : audio.getAudioFilePosition();
   if (bpos > 0) bookSource.saveProgress(bpos);
+} else if (activeMode == MODE_STAROE) {
+  saveCurrentStaroeProgressSafe();
 } else if (activeMode == MODE_LBOOK) {
   saveCurrentLbookProgressSafe();
 } else if (activeMode == MODE_PODCAST) {
@@ -7511,13 +7705,14 @@ if (standbyWasPlaying) {
   saveStandbySettings(false);
   audioPaused = true;
   isScreenDimmed = false;
-  tft.setBrightness(ACTIVE_BRIGHT);
+  tft.setBrightness(activeBrightness);
   if (activeMode == MODE_YANDEX) uiState = STATE_YANDEX;
   else if (activeMode == MODE_MAILRU) uiState = STATE_MAILRU;
   else if (activeMode == MODE_MP3) uiState = STATE_MP3;
   else if (activeMode == MODE_PODCAST) uiState = STATE_PODCAST;
   else if (activeMode == MODE_BOOK) uiState = STATE_BOOK;
   else if (activeMode == MODE_LBOOK) uiState = STATE_LBOOK;
+  else if (activeMode == MODE_STAROE) uiState = STATE_STAROE;
   else uiState = STATE_RADIO;
   scheduleAmpOn(AMP_ON_DELAY_MS);
   needFullRedraw = true;
@@ -7825,6 +8020,7 @@ bool isPodcast = (activeMode == MODE_PODCAST);
 bool isMp3     = (activeMode == MODE_MP3);
 bool isBook    = (activeMode == MODE_BOOK);
 bool isLbook   = (activeMode == MODE_LBOOK);
+bool isStaroe  = (activeMode == MODE_STAROE);
 // Потокобезопасный снимок состояния Облака Mail.ru (изменяется в netBackgroundTask)
 String mrLinkCopy, mrPlayTitleCopy, mrBrowseTitleCopy, mrCurFolderCopy, mrStatusCopy, mrErrCopy;
 bool   mrPlayIsMixCopy = false, mrHasPlayCopy = false, mrBusyCopy = false;
@@ -7879,10 +8075,14 @@ String fn = (sdPlayIsMix && sdCurTrackFolder.length() > 0)
 ? ("🔀 " + sdCurTrackFolder)
 : (sdPlayTitle.length() > 0 ? sdPlayTitle : localStorageName());
 stName = mp3Tracks.empty() ? fn : (fn + " (" + String(currentMp3 + 1) + "/" + String(mp3Tracks.size()) + ")");
+} else if (isStaroe) {
+stName = staroeSource.playingArchive
+  ? ("Старое Радио · Архив #" + String(staroeSource.activeArchId))
+  : StaroeRadioSource::liveName(staroeSource.liveIndex);
 } else {
 stName = stations.empty() ? "Нет станций" : stations[currentStation].name;
 }
-String modeStr = isLbook ? "lbook" : (isBook ? "book" : (isPodcast ? "podcast" : (isYandex ? "yandex" : (isMailru ? "mailru" : (isMp3 ? "mp3" : "radio")))));
+String modeStr = isStaroe ? "staroe" : (isLbook ? "lbook" : (isBook ? "book" : (isPodcast ? "podcast" : (isYandex ? "yandex" : (isMailru ? "mailru" : (isMp3 ? "mp3" : "radio"))))));
 String json;
 json.reserve(isRadio ? 16384 : 4096);
 json += "{";
@@ -7940,6 +8140,7 @@ json += "\"srcSd\":" + String(sourceEnabled[3] ? "true" : "false") + ",";
 json += "\"srcUsb\":" + String(sourceEnabled[4] ? "true" : "false") + ",";
 json += "\"srcBook\":" + String(sourceEnabled[5] ? "true" : "false") + ",";
 json += "\"srcLbook\":" + String(sourceEnabled[6] ? "true" : "false") + ",";
+json += "\"srcStaroe\":" + String(sourceEnabled[7] ? "true" : "false") + ",";
 json += "\"skinRadio\":" + String(sourceSkinId[0]) + ",";
 json += "\"skinYandex\":" + String(sourceSkinId[1]) + ",";
 json += "\"skinMailru\":" + String(sourceSkinId[2]) + ",";
@@ -7947,9 +8148,20 @@ json += "\"skinSd\":" + String(sourceSkinId[3]) + ",";
 json += "\"skinUsb\":" + String(sourceSkinId[4]) + ",";
 json += "\"skinBook\":" + String(sourceSkinId[5]) + ",";
 json += "\"skinLbook\":" + String(sourceSkinId[6]) + ",";
+json += "\"skinStaroe\":" + String(sourceSkinId[7]) + ",";
+json += "\"staroeIsArch\":" + String(staroeSource.playingArchive ? "true" : "false") + ",";
+json += "\"staroeLiveIdx\":" + String(staroeSource.liveIndex) + ",";
+json += "\"staroeArchId\":" + String(staroeSource.activeArchId) + ",";
+{
+  uint32_t srEl = (isStaroe && staroeSource.playingArchive) ? (uint32_t)audio.getAudioCurrentTime() : 0;
+  uint32_t srDur = (isStaroe && staroeSource.playingArchive) ? audio.getAudioFileDuration() : 0;
+  json += "\"staroeElapsed\":" + String(srEl) + ",";
+  json += "\"staroeDuration\":" + String(srDur) + ",";
+}
 json += "\"menuStyle\":" + String(sourceMenuStyle) + ",";
 json += "\"tftRotate180\":" + String(tftRotate180 ? "true" : "false") + ",";
 json += "\"tftInvert\":" + String(tftInvert ? "true" : "false") + ",";
+json += "\"brightPct\":" + String(constrain((int)lroundf(activeBrightness * 100.0f / 255.0f), 10, 100)) + ",";
 json += "\"ssRadio\":" + String(sourceScreensaverMode[0]) + ",";
 json += "\"ssYandex\":" + String(sourceScreensaverMode[1]) + ",";
 json += "\"ssMailru\":" + String(sourceScreensaverMode[2]) + ",";
@@ -8078,6 +8290,7 @@ else if (m == "usb") { activeLocalUsb = true; switchMode(MODE_MP3); }
 else if (m == "podcast") switchMode(MODE_PODCAST);
 else if (m == "book") switchMode(MODE_BOOK);
 else if (m == "lbook") switchMode(MODE_LBOOK);
+else if (m == "staroe") switchMode(MODE_STAROE);
 else switchMode(MODE_RADIO);
 }
 server.send(200, "text/plain", "OK");
@@ -8772,7 +8985,7 @@ activeMode = MODE_RADIO;
 uiState = STATE_RADIO;
 audioPaused = false;
 isScreenDimmed = false;
-tft.setBrightness(ACTIVE_BRIGHT);
+tft.setBrightness(activeBrightness);
 if (!ampIsOn && !ampManualMute) scheduleAmpOn(AMP_ON_DELAY_MS);
 audio.stopSong();
 audio.setVolume(volume);
@@ -8784,7 +8997,8 @@ needFullRedraw = true;
 server.send(200, "text/plain", "OK");
 });
 server.on("/api/seekto", HTTP_POST, []() {
-if (activeMode != MODE_BOOK && activeMode != MODE_LBOOK && activeMode != MODE_PODCAST) {
+if (activeMode != MODE_BOOK && activeMode != MODE_LBOOK && activeMode != MODE_PODCAST &&
+    !(activeMode == MODE_STAROE && staroeSource.playingArchive)) {
   server.send(400, "text/plain", "Not seekable");
   return;
 }
@@ -9167,19 +9381,106 @@ needFullRedraw = true;
 }
 server.send(200, "text/plain", "OK");
 });
+// --- API источника «Старое Радио» (staroeradio.ru / staroeradio.com) ---
+server.on("/api/staroe/list", HTTP_GET, []() {
+  String j = "{\"playingArchive\":" + String(staroeSource.playingArchive ? "true" : "false") +
+             ",\"liveIndex\":" + String(staroeSource.liveIndex) +
+             ",\"activeArchId\":" + String(staroeSource.activeArchId) +
+             ",\"shelf\":[";
+  for (size_t i = 0; i < staroeSource.shelf.size(); ++i) {
+    if (i > 0) j += ",";
+    const auto& it = staroeSource.shelf[i];
+    j += "{\"id\":" + String(it.id) +
+         ",\"title\":\"" + jsonEscape(it.title) + "\"" +
+         ",\"bytePos\":" + String(it.bytePos) +
+         ",\"durSec\":" + String(it.durSec) + "}";
+  }
+  j += "]}";
+  server.send(200, "application/json", j);
+});
+server.on("/api/staroe/live", HTTP_POST, []() {
+  int ch = server.hasArg("ch") ? server.arg("ch").toInt() : 0;
+  staroePlayLive(ch);
+  server.send(200, "text/plain", "OK");
+});
+server.on("/api/staroe/play", HTTP_POST, []() {
+  uint32_t id = server.hasArg("id") ? (uint32_t)server.arg("id").toInt() : 0;
+  if (id == 0) { server.send(400, "text/plain", "Bad id"); return; }
+  staroePlayArchive(id, 0);
+  server.send(200, "text/plain", "OK");
+});
+server.on("/api/staroe/add", HTTP_POST, []() {
+  String raw = server.hasArg("url") ? server.arg("url") : (server.hasArg("id") ? server.arg("id") : "");
+  uint32_t id = StaroeRadioSource::extractAudioId(raw);
+  if (id == 0) { server.send(400, "text/plain", "Укажите ссылку staroeradio.ru/audio/ID, staroeradio.com/audio/ID или номер ID"); return; }
+  String customTitle = server.hasArg("title") ? server.arg("title") : "";
+  bool noPlay = server.hasArg("noplay") && (server.arg("noplay") == "1" || server.arg("noplay") == "true");
+  staroeSource.addOrUpdate(id, customTitle);
+  if (customTitle.length() == 0) staroePendingTitleId = id;
+  if (!noPlay) staroePlayArchive(id, 0);
+  server.send(200, "application/json", String("{\"id\":") + String(id) + "}");
+});
+server.on("/api/staroe/search", HTTP_GET, []() {
+  String q = server.hasArg("q") ? server.arg("q") : "";
+  q.trim();
+  if (q.length() < 2) {
+    server.send(400, "application/json", "{\"err\":\"Введите минимум 2 символа\"}");
+    return;
+  }
+  if (netMutex && xSemaphoreTake(netMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+    staroeSearchQuery   = q;
+    staroeSearchJson    = "[]";
+    staroeSearchErr     = "";
+    staroeSearchDone    = false;
+    staroeSearchPending = true;
+    xSemaphoreGive(netMutex);
+  } else {
+    server.send(503, "application/json", "{\"err\":\"Занято, повторите\"}");
+    return;
+  }
+  server.send(200, "application/json", "{\"status\":\"searching\"}");
+});
+server.on("/api/staroe/search/res", HTTP_GET, []() {
+  bool done = false;
+  String items = "[]";
+  String err = "";
+  if (netMutex && xSemaphoreTake(netMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+    done  = staroeSearchDone;
+    items = staroeSearchJson;
+    err   = staroeSearchErr;
+    xSemaphoreGive(netMutex);
+  }
+  String j = "{\"done\":" + String(done ? "true" : "false") +
+             ",\"err\":\"" + jsonEscape(err) + "\"" +
+             ",\"items\":" + items + "}";
+  server.send(200, "application/json", j);
+});
+server.on("/api/staroe/del", HTTP_POST, []() {
+  uint32_t id = server.hasArg("id") ? (uint32_t)server.arg("id").toInt() : 0;
+  staroeSource.removeById(id);
+  server.send(200, "text/plain", "OK");
+});
+server.on("/api/staroe/seek", HTTP_POST, []() {
+  int delta = server.hasArg("delta") ? server.arg("delta").toInt() : 0;
+  if (activeMode == MODE_STAROE && staroeSource.playingArchive && audio.isRunning() && delta != 0) {
+    audio.setTimeOffset(delta);
+    staroeLastSaveMs = millis();
+  }
+  server.send(200, "text/plain", "OK");
+});
 server.on("/api/settings", HTTP_POST, []() {
-const char* keys[7] = {"srcRadio", "srcYandex", "srcMailru", "srcSd", "srcUsb", "srcBook", "srcLbook"};
-for (int i = 0; i < 7; ++i) if (server.hasArg(keys[i])) sourceEnabled[i] = (server.arg(keys[i]) == "1");
-const char* skinKeys[7] = {"skinRadio", "skinYandex", "skinMailru", "skinSd", "skinUsb", "skinBook", "skinLbook"};
-const char* screensaverKeys[6] = {"ssRadio", "ssYandex", "ssMailru", "ssSd", "ssUsb", "ssBook"};
-for (int i = 0; i < 6; ++i) {
+const char* keys[8] = {"srcRadio", "srcYandex", "srcMailru", "srcSd", "srcUsb", "srcBook", "srcLbook", "srcStaroe"};
+for (int i = 0; i < 8; ++i) if (server.hasArg(keys[i])) sourceEnabled[i] = (server.arg(keys[i]) == "1");
+const char* skinKeys[8] = {"skinRadio", "skinYandex", "skinMailru", "skinSd", "skinUsb", "skinBook", "skinLbook", "skinStaroe"};
+const char* screensaverKeys[8] = {"ssRadio", "ssYandex", "ssMailru", "ssSd", "ssUsb", "ssBook", "ssLbook", "ssStaroe"};
+for (int i = 0; i < 8; ++i) {
   if (server.hasArg(screensaverKeys[i]) &&
       !isScreensaverModeSupported(server.arg(screensaverKeys[i]).toInt())) {
     server.send(400, "text/plain", "Invalid source screensaver");
     return;
   }
 }
-for (int i = 0; i < 7; ++i) {
+for (int i = 0; i < 8; ++i) {
   if (server.hasArg(skinKeys[i])) {
     const int skinId = server.arg(skinKeys[i]).toInt();
     if (!isSourceSkinAllowed(skinId, i)) {
@@ -9191,7 +9492,7 @@ for (int i = 0; i < 7; ++i) {
       cancelCoverArt();
     }
   }
-  if (i < 6 && server.hasArg(screensaverKeys[i])) {
+  if (server.hasArg(screensaverKeys[i])) {
     sourceScreensaverMode[i] = (uint8_t)server.arg(screensaverKeys[i]).toInt();
   }
 }
@@ -9203,7 +9504,7 @@ if (server.hasArg("tftRotate180")) {
   bool rot = (server.arg("tftRotate180") == "1");
   if (rot != tftRotate180) {
     tftRotate180 = rot;
-    tft.setRotation(tftRotate180 ? 3 : 1);
+    applyTftRotation();
     needFullRedraw = true;
   }
 }
@@ -9215,7 +9516,12 @@ if (server.hasArg("tftInvert")) {
     needFullRedraw = true;
   }
 }
-bool anySource = false; for (int i = 0; i < 7; ++i) anySource |= sourceEnabled[i];
+if (server.hasArg("brightPct")) {
+  int pct = constrain(server.arg("brightPct").toInt(), 10, 100);
+  activeBrightness = (uint8_t)constrain((int)lroundf(pct * 255.0f / 100.0f), 25, 255);
+  if (uiState != STATE_STANDBY && !isScreenDimmed) tft.setBrightness(activeBrightness);
+}
+bool anySource = false; for (int i = 0; i < 8; ++i) anySource |= sourceEnabled[i];
 if (!anySource) sourceEnabled[(int)activeMode] = true;
 saveSourceSettings();
 if (!sourceEnabled[(int)activeMode]) switchMode((AppMode)nextEnabledSource((int)activeMode, 1));
@@ -9223,10 +9529,10 @@ if (server.hasArg("dimScreensaver")) {
   const bool hasSourceScreensaver =
       server.hasArg("ssRadio") || server.hasArg("ssYandex") ||
       server.hasArg("ssMailru") || server.hasArg("ssSd") || server.hasArg("ssUsb") ||
-      server.hasArg("ssBook");
+      server.hasArg("ssBook") || server.hasArg("ssLbook") || server.hasArg("ssStaroe");
   const int mode = server.arg("dimScreensaver").toInt();
   if (!hasSourceScreensaver && isScreensaverModeSupported(mode)) {
-    for (int i = 0; i < 6; ++i) sourceScreensaverMode[i] = (uint8_t)mode;
+    for (int i = 0; i < 8; ++i) sourceScreensaverMode[i] = (uint8_t)mode;
     saveSourceSettings();
   }
 }
@@ -9320,7 +9626,7 @@ server.on("/api/pins", HTTP_POST, []() {
     String v = server.arg(k);
     return (v == "1" || v == "true");
   };
-  nc.tftType    = (uint8_t)constrain(argInt("tftType", nc.tftType), 0, 3);
+  nc.tftType    = (uint8_t)constrain(argInt("tftType", nc.tftType), 0, 5);
   nc.tftFreqMhz = (uint8_t)constrain(argInt("tftFreqMhz", nc.tftFreqMhz), 10, 80);
   nc.tftCs      = (int8_t)argInt("tftCs", nc.tftCs);
   nc.tftDc      = (int8_t)argInt("tftDc", nc.tftDc);
@@ -9485,7 +9791,7 @@ server.on("/api/ota", HTTP_POST,
       audio.stopSong();
       cancelCoverArt();
       isScreenDimmed = false;
-      tft.setBrightness(ACTIVE_BRIGHT);
+      tft.setBrightness(activeBrightness);
       Serial.printf("[OTA] Start: %s\n", upload.filename.c_str());
       canvas.fillScreen(0x0842);
       setSkinFont(canvas, 16);
@@ -9872,7 +10178,7 @@ void drawMusicScreensaver() {
 void serviceMusicScreensaver() {
 if (!musicSaverActive) return;
 const unsigned long now = millis();
-const unsigned long frameIntervalMs = (activeMode == MODE_MP3 && activeLocalUsb) ? 90UL : 45UL;
+const unsigned long frameIntervalMs = (activeMode == MODE_MP3 && activeLocalUsb) ? 90UL : (tft.isLarge480 ? 75UL : 45UL);
 if (now - lastScreensaverFrameMs < frameIntervalMs) return;
 lastScreensaverFrameMs = millis();
 const bool vuFresh = (vuLastEventMs > 0 && (millis() - vuLastEventMs < 350UL));
@@ -9946,6 +10252,14 @@ strftime(hmBuf,    sizeof(hmBuf),    "%H:%M",    &timeinfo);
 }
 bool wifiOk = (WiFi.status() == WL_CONNECTED);
 // 1. ЖДУЩИЙ РЕЖИМ
+if (uiState == STATE_STAROE) {
+  drawConfiguredPlayerSkin(hmBuf);
+  return;
+}
+if (uiState == STATE_STAROE_SHELF) {
+  drawStaroeShelfScreen();
+  return;
+}
 if (uiState == STATE_STANDBY) {
 drawThemeBg(THEME_RADIO);
 drawMiniWiFi(288, 10, true);
@@ -10494,7 +10808,7 @@ canvas.pushSprite(0, 0);
 void updateLiveElements() {
 if (musicSaverActive) return;
 if (uiState != STATE_RADIO && uiState != STATE_YANDEX &&
-uiState != STATE_MAILRU && uiState != STATE_MP3 && uiState != STATE_SOURCE_MENU &&
+uiState != STATE_MAILRU && uiState != STATE_MP3 && uiState != STATE_STAROE && uiState != STATE_SOURCE_MENU &&
 uiState != STATE_SETTINGS && uiState != STATE_EQUALIZER && uiState != STATE_AUTO_OFF && uiState != STATE_SOURCE_TOGGLE && uiState != STATE_IR_LEARN) return;
 if (toastUntilMs > 0 && millis() < toastUntilMs) return; // Не затираем всплывающее уведомление
 bool activeAudio = false;
@@ -10542,9 +10856,9 @@ vuPeakL   = max(0.0f, vuPeakL - 0.04f);
 vuPeakR   = max(0.0f, vuPeakR - 0.04f);
 bufPercent = 0;
 }
-if (activeSourceSkin() != SOURCE_SKIN_CURRENT &&
+if ((activeSourceSkin() != SOURCE_SKIN_CURRENT &&
     (uiState == STATE_RADIO || uiState == STATE_YANDEX ||
-     uiState == STATE_MAILRU || uiState == STATE_MP3)) {
+     uiState == STATE_MAILRU || uiState == STATE_MP3)) || uiState == STATE_STAROE) {
 struct tm timeinfo;
 char hmBuf[10] = "--:--";
 if (getLocalTime(&timeinfo, 5)) strftime(hmBuf, sizeof(hmBuf), "%H:%M", &timeinfo);
@@ -10589,11 +10903,11 @@ tft.clearClipRect();
 }
 }
 // --- Настройки источников и обучение ИК-пульта ---
-static const char* sourceNames[7] = {"Радио", "Яндекс Музыка", "Облако Mail.ru", "Музыка (SD/USB)", "Подкасты", "Книга в ухе", "Аудиокниги"};
+static const char* sourceNames[8] = {"Радио", "Яндекс Музыка", "Облако Mail.ru", "Музыка (SD/USB)", "Подкасты", "Книга в ухе", "Аудиокниги", "Старое Радио"};
 int nextEnabledSource(int from, int direction) {
-for (int step = 1; step <= 7; ++step) {
-int idx = (from + direction * step) % 7;
-if (idx < 0) idx += 7;
+for (int step = 1; step <= 8; ++step) {
+int idx = (from + direction * step) % 8;
+if (idx < 0) idx += 8;
 if (sourceEnabled[idx]) return idx;
 }
 return from;
@@ -10677,7 +10991,12 @@ void saveStartupSettings() {
 void loadLastPlaybackState() {
   prefs.begin("lastplay", true);
   lastPlaybackValid = prefs.getBool("valid", false);
-  lastPlayedMode = (AppMode)constrain((int)prefs.getUChar("mode", (uint8_t)MODE_RADIO), 0, (int)MODE_LBOOK);
+  lastPlayedMode = (AppMode)constrain((int)prefs.getUChar("mode", (uint8_t)MODE_RADIO), 0, (int)MODE_STAROE);
+  uint32_t lastStaroeId = prefs.getUInt("srId", 0);
+  if (lastStaroeId > 0) {
+    staroeSource.playingArchive = true;
+    staroeSource.activeArchId   = lastStaroeId;
+  }
   lastRadioUrl = prefs.getString("rUrl", "");
   lastLocalTrackPath = prefs.getString("locTrk", "");
   lastLocalQueuePath = prefs.getString("locPath", "/");
@@ -10705,6 +11024,7 @@ static void saveLastPlaybackCommon(AppMode mode) {
   prefs.begin("lastplay", false);
   prefs.putBool("valid", true);
   prefs.putUChar("mode", (uint8_t)mode);
+  if (mode == MODE_STAROE) prefs.putUInt("srId", staroeSource.playingArchive ? staroeSource.activeArchId : 0);
   prefs.end();
 }
 void saveLastRadioPlayback() {
@@ -10905,7 +11225,7 @@ bool isScreensaverModeSupported(int mode) {
 return (mode >= SCREEN_DIM_REEL && mode <= SCREEN_DIM_RANDOM) || mode == SCREEN_DIM_FLOAT_CLOCK;
 }
 uint8_t activeScreensaverMode() {
-const int source = constrain((int)activeMode, (int)MODE_RADIO, (int)MODE_LBOOK);
+const int source = constrain((int)activeMode, (int)MODE_RADIO, (int)MODE_STAROE);
 return sourceScreensaverMode[source];
 }
 int screenDimDropdownOptionCount() {
@@ -11018,7 +11338,7 @@ if (isScreenDimmed || screenDimFadeActive) {
 isScreenDimmed = false;
 screenDimFadeActive = false;
 screenDimFadeStartMs = 0;
-tft.setBrightness(ACTIVE_BRIGHT);
+tft.setBrightness(activeBrightness);
 }
 }
 void serviceScreenDim() {
@@ -11046,7 +11366,7 @@ screenDimFadeStartMs = millis();
 }
 const unsigned long fadeDurationMs = 1800UL;
 const float progress = constrain((float)(millis() - screenDimFadeStartMs) / (float)fadeDurationMs, 0.0f, 1.0f);
-const int brightness = (int)lroundf((float)ACTIVE_BRIGHT - ((float)ACTIVE_BRIGHT - (float)DIM_BRIGHT) * progress);
+const int brightness = (int)lroundf((float)activeBrightness - ((float)activeBrightness - (float)min((int)activeBrightness, (int)DIM_BRIGHT)) * progress);
 static int lastAppliedBrightness = -1;
 if (brightness != lastAppliedBrightness) {
 tft.setBrightness((uint8_t)brightness);
@@ -11080,6 +11400,7 @@ sourceEnabled[3] = prefs.getBool("sd", SOURCE_SD_DEFAULT);
 sourceEnabled[4] = prefs.getBool("usb", SOURCE_USB_DEFAULT);
 sourceEnabled[5] = prefs.getBool("book", SOURCE_BOOK_DEFAULT);
 sourceEnabled[6] = prefs.getBool("lbook", SOURCE_LBOOK_DEFAULT);
+sourceEnabled[7] = prefs.getBool("staroe", true);
 sourceSkinId[0] = prefs.getUChar("skinRadio", 0);
 sourceSkinId[1] = prefs.getUChar("skinYandex", 0);
 sourceSkinId[2] = prefs.getUChar("skinMailru", 0);
@@ -11087,6 +11408,7 @@ sourceSkinId[3] = prefs.getUChar("skinSd", 0);
 sourceSkinId[4] = prefs.getUChar("skinUsb", 0);
 sourceSkinId[5] = prefs.getUChar("skinBook", 0);
 sourceSkinId[6] = prefs.getUChar("skinLbook", 0);
+sourceSkinId[7] = prefs.getUChar("skinStaroe", 23);
 sourceScreensaverMode[0] = prefs.getUChar("ssRadio", legacyScreensaverMode);
 sourceScreensaverMode[1] = prefs.getUChar("ssYandex", legacyScreensaverMode);
 sourceScreensaverMode[2] = prefs.getUChar("ssMailru", legacyScreensaverMode);
@@ -11094,22 +11416,26 @@ sourceScreensaverMode[3] = prefs.getUChar("ssSd", legacyScreensaverMode);
 sourceScreensaverMode[4] = prefs.getUChar("ssUsb", legacyScreensaverMode);
 sourceScreensaverMode[5] = prefs.getUChar("ssBook", legacyScreensaverMode);
 sourceScreensaverMode[6] = prefs.getUChar("ssLbook", legacyScreensaverMode);
+sourceScreensaverMode[7] = prefs.getUChar("ssStaroe", legacyScreensaverMode);
 sdAutoAdvanceFolder = prefs.getBool("advFolder", false);
 sourceMenuStyle = prefs.getUChar("menuStyle", 0);
 if (sourceMenuStyle > 3) sourceMenuStyle = 0;
 tftRotate180 = prefs.getBool("tftRot180", false);
 tftInvert    = prefs.getBool("tftInvert", pinCfg.tftInvert);
-tft.setRotation(tftRotate180 ? 3 : 1);
+activeBrightness = prefs.getUChar("bright", ACTIVE_BRIGHT);
+if (activeBrightness < 25) activeBrightness = 25;
+applyTftRotation();
 tft.invertDisplay(tftInvert);
-for (int i = 0; i < 7; ++i) {
-  if (!isSourceSkinAllowed(sourceSkinId[i], i)) sourceSkinId[i] = 0;
+tft.setBrightness(activeBrightness);
+for (int i = 0; i < 8; ++i) {
+  if (!isSourceSkinAllowed(sourceSkinId[i], i)) sourceSkinId[i] = (i == 7) ? 23 : 0;
   if (!isScreensaverModeSupported(sourceScreensaverMode[i])) {
     sourceScreensaverMode[i] = legacyScreensaverMode;
   }
 }
 prefs.end();
 bool any = false;
-for (int i = 0; i < 7; ++i) any |= sourceEnabled[i];
+for (int i = 0; i < 8; ++i) any |= sourceEnabled[i];
 if (!any) sourceEnabled[0] = true;
 }
 void saveSourceSettings() {
@@ -11121,6 +11447,7 @@ prefs.putBool("sd", sourceEnabled[3]);
 prefs.putBool("usb", sourceEnabled[4]);
 prefs.putBool("book", sourceEnabled[5]);
 prefs.putBool("lbook", sourceEnabled[6]);
+prefs.putBool("staroe", sourceEnabled[7]);
 prefs.putUChar("skinRadio", sourceSkinId[0]);
 prefs.putUChar("skinYandex", sourceSkinId[1]);
 prefs.putUChar("skinMailru", sourceSkinId[2]);
@@ -11128,6 +11455,7 @@ prefs.putUChar("skinSd", sourceSkinId[3]);
 prefs.putUChar("skinUsb", sourceSkinId[4]);
 prefs.putUChar("skinBook", sourceSkinId[5]);
 prefs.putUChar("skinLbook", sourceSkinId[6]);
+prefs.putUChar("skinStaroe", sourceSkinId[7]);
 prefs.putUChar("ssRadio", sourceScreensaverMode[0]);
 prefs.putUChar("ssYandex", sourceScreensaverMode[1]);
 prefs.putUChar("ssMailru", sourceScreensaverMode[2]);
@@ -11135,19 +11463,23 @@ prefs.putUChar("ssSd", sourceScreensaverMode[3]);
 prefs.putUChar("ssUsb", sourceScreensaverMode[4]);
 prefs.putUChar("ssBook", sourceScreensaverMode[5]);
 prefs.putUChar("ssLbook", sourceScreensaverMode[6]);
+prefs.putUChar("ssStaroe", sourceScreensaverMode[7]);
 prefs.putBool("advFolder", sdAutoAdvanceFolder);
 prefs.putUChar("menuStyle", sourceMenuStyle);
 prefs.putBool("tftRot180", tftRotate180);
 prefs.putBool("tftInvert", tftInvert);
+prefs.putUChar("bright", activeBrightness);
 prefs.end();
 }
 bool isSourceSkinSupported(int skinId) {
 return skinId == 0 || skinId == 1 || skinId == 11 ||
        skinId == 12 || skinId == 20 || skinId == 21 ||
-       skinId == 22 || skinId == 30 || skinId == 31 ||
+       skinId == 22 || skinId == 23 || skinId == 24 ||
+       skinId == 25 || skinId == 30 || skinId == 31 ||
        skinId == 32 || skinId == SOURCE_SKIN_CURRENT;
 }
-// Скины 21/22 (ретро-радио) — только для Радио; 30/31/32 (Подкаст/Студия) — для Подкастов и Аудиокниг.
+// Скины 21/22 (ретро-радио) — только для Радио; 23/24/25 (Балтика/ВЭФ/Звезда) — для всех;
+// 30/31/32 (Подкаст/Студия) — для Подкастов и Аудиокниг.
 bool isSourceSkinAllowed(int skinId, int mode) {
 if (!isSourceSkinSupported(skinId)) return false;
 if ((skinId == 21 || skinId == 22) && mode != (int)MODE_RADIO) return false;
@@ -11156,14 +11488,15 @@ if ((skinId == 30 || skinId == 31 || skinId == 32) &&
 return true;
 }
 uint8_t activeSourceSkin() {
-const int mode = constrain((int)activeMode, (int)MODE_RADIO, (int)MODE_LBOOK);
+const int mode = constrain((int)activeMode, (int)MODE_RADIO, (int)MODE_STAROE);
 return sourceSkinId[mode];
 }
 int activeSpokenSkinStyle(AppMode mode) {
-uint8_t sid = sourceSkinId[constrain((int)mode, 0, 6)];
+uint8_t sid = sourceSkinId[constrain((int)mode, 0, 7)];
 if (sid == 30) return 0;
 if (sid == 31) return 1;
 if (sid == 32) return 2;
+if (sid == 23 || sid == 24 || sid == 25) return -1;
 // Для Подкастов по умолчанию (включая старый 0 из NVS) — On-Air Studio (0)
 if (mode == MODE_PODCAST && sid != SOURCE_SKIN_CURRENT) return 0;
 return -1;
@@ -11371,7 +11704,19 @@ static void drawSourceTileIcon(int idx, int cx, int cy, bool sel, uint16_t bgOve
       canvas.fillRoundRect(cx + 13, cy - 4, 3, 7, 1, sel ? 0x7FE0 : 0x4F7F);
       break;
     }
-    case 7: { // Настройки
+    case 7: { // Старое Радио (ламповый радиоприёмник)
+      uint16_t body = sel ? 0xF691 : 0xC4EA;
+      uint16_t dial = sel ? 0xFFE0 : 0xFCA0;
+      canvas.fillRoundRect(cx - 14, cy - 10, 28, 20, 3, body);
+      canvas.fillRect(cx - 11, cy - 7, 22, 6, 0x1861);
+      canvas.drawFastHLine(cx - 9, cy - 4, 18, dial);
+      canvas.fillRect(cx - 1, cy - 7, 2, 6, 0xE104);
+      canvas.fillCircle(cx - 7, cy + 4, 4, 0x1684);
+      canvas.fillRect(cx, cy + 2, 10, 2, 0x3943);
+      canvas.fillRect(cx, cy + 6, 10, 2, 0x3943);
+      break;
+    }
+    case 8: { // Настройки
       uint16_t c = sel ? TFT_WHITE : 0x9CF3;
       for (int a = 0; a < 8; ++a) {
         float rad = a * 0.785398f;
@@ -11380,12 +11725,6 @@ static void drawSourceTileIcon(int idx, int cx, int cy, bool sel, uint16_t bgOve
       }
       canvas.fillCircle(cx, cy, 8, c);
       canvas.fillCircle(cx, cy, 4, tileBg);
-      break;
-    }
-    case 8: { // Назад
-      uint16_t c = sel ? TFT_WHITE : 0xF4B2;
-      canvas.fillRoundRect(cx - 6, cy - 3, 16, 6, 2, c);
-      canvas.fillTriangle(cx - 6, cy - 9, cx - 6, cy + 9, cx - 15, cy, c);
       break;
     }
   }
@@ -11401,9 +11740,8 @@ void drawSourceMenuScreen() {
   canvas.drawString("Выбор источника", 18, 14);
 
   int visible[9], n = 0;
-  for (int i = 0; i < 7; ++i) if (sourceEnabled[i]) visible[n++] = i;
-  visible[n++] = 7; // пункт «Настройки»
-  visible[n++] = 8; // пункт «Назад»
+  for (int i = 0; i < 8; ++i) if (sourceEnabled[i]) visible[n++] = i;
+  visible[n++] = 8; // пункт «Настройки» (9-я плитка 3x3; выход — долгим нажатием OK)
   if (sourceMenuCursor >= n) sourceMenuCursor = max(0, n - 1);
 
   drawMiniWiFi(254, 7, false);
@@ -11421,8 +11759,8 @@ void drawSourceMenuScreen() {
     0xB39F, // 4 Подкасты
     0xDE27, // 5 Книга в ухе
     0xE546, // 6 Аудиокниги SD/USB
-    0x7BEF, // 7 Настройки
-    0xC228  // 8 Назад
+    0xFCA0, // 7 Старое Радио
+    0x7BEF  // 8 Настройки
   };
   static const uint16_t tileDark[9] = {
     0x09AD, // 0 Радио
@@ -11432,11 +11770,11 @@ void drawSourceMenuScreen() {
     0x20CD, // 4 Подкасты
     0x3142, // 5 Книга в ухе
     0x3102, // 6 Аудиокниги SD/USB
-    0x18E4, // 7 Настройки
-    0x30A3  // 8 Назад
+    0x3922, // 7 Старое Радио
+    0x18E4  // 8 Настройки
   };
   static const char* shortLabels[9] = {
-    "Радио", "Яндекс", "Облако", "SD / USB", "Подкасты", "Кн. в ухе", "Аудиокниги", "Настройки", "Назад"
+    "Радио", "Яндекс", "Облако", "SD / USB", "Подкасты", "Кн. в ухе", "Аудиокниги", "Старое рад.", "Настройки"
   };
 
   auto getSub = [&](int mode) -> String {
@@ -11448,8 +11786,8 @@ void drawSourceMenuScreen() {
       case 4: return String((int)podcastSource.getSubs().size()) + " подписок RSS";
       case 5: return bookSource.getBookTitle().length() ? bookSource.getBookTitle() : (String((int)bookSource.getBookshelf().size()) + " книг на полке");
       case 6: return lbookSource.hasBook() ? lbookSource.getBookTitle() : (String((int)lbookSource.getBookshelf().size()) + " книг на полке");
-      case 7: return "Wi-Fi, звук, ИК, экран";
-      default: return "Вернуться к плееру";
+      case 7: return String((int)staroeSource.shelf.size()) + " в архиве · 3 эфира";
+      default: return "Wi-Fi, звук, ИК, пины";
     }
   };
 
@@ -11471,8 +11809,7 @@ void drawSourceMenuScreen() {
   };
 
   int selectedMode = visible[sourceMenuCursor];
-  const char* selectedName = (selectedMode == 7) ? "Настройки устройства"
-                           : ((selectedMode == 8) ? "Вернуться к плееру" : sourceNames[selectedMode]);
+  const char* selectedName = (selectedMode == 8) ? "Настройки устройства" : sourceNames[selectedMode];
   uint16_t selAcc = tileAccent[selectedMode];
   uint16_t selDark = tileDark[selectedMode];
 
@@ -11747,23 +12084,23 @@ canvas.setTextColor(COL_CREAM);
 canvas.drawString("Настройки", 160, 17);
 canvas.setTextDatum(TL_DATUM);
 canvas.drawFastHLine(8, 34, 304, COL_DIVIDER);
-settingsCursor = constrain(settingsCursor, 0, 7);
-const char* labels[8] = {
+settingsCursor = constrain(settingsCursor, 0, 8);
+const char* labels[9] = {
 "Эквалайзер", "Источники", "Экран и скринсейвер", "Режим запуска",
-"Автоотключение", "Обучение ИК-пульта", "Точка доступа Wi-Fi", "Назад"
+"Автоотключение", "Обучение ИК-пульта", "Точка доступа Wi-Fi", "Яркость экрана", "Назад"
 };
 const int visibleRows = 6;
 const int rowHeight = 28;
 if (settingsCursor < settingsScrollOffset) settingsScrollOffset = settingsCursor;
 if (settingsCursor >= settingsScrollOffset + visibleRows) settingsScrollOffset = settingsCursor - visibleRows + 1;
-settingsScrollOffset = constrain(settingsScrollOffset, 0, 8 - visibleRows);
+settingsScrollOffset = constrain(settingsScrollOffset, 0, 9 - visibleRows);
 for (int row = 0; row < visibleRows; ++row) {
 int i = settingsScrollOffset + row;
 int y = 38 + row * rowHeight;
 bool sel = i == settingsCursor;
 if (sel) {
-canvas.fillRoundRect(8, y, 304, 26, 5, 0x2C77);
-canvas.drawRoundRect(8, y, 304, 26, 5, 0x67F0);
+canvas.fillRoundRect(8, y, 304, 26, 5, (i == 7 && brightnessEditing) ? 0x2343 : 0x2C77);
+canvas.drawRoundRect(8, y, 304, 26, 5, (i == 7 && brightnessEditing) ? 0xFE60 : 0x67F0);
 }
 canvas.setTextDatum(ML_DATUM);
 setRussianFont(16);
@@ -11772,12 +12109,18 @@ canvas.drawString(labels[i], 18, y + 13);
 if (i == 2 || i == 4 || i == 6) {
 bool enabled = (i == 2) ? (screenDimEnabled || screensaverEnabled) : (i == 4 ? autoOffEnabled : apPortalActive);
 drawToggleSwitch(263, y + 3, enabled, sel);
+} else if (i == 7) {
+int pct = constrain((int)lroundf(activeBrightness * 100.0f / 255.0f), 10, 100);
+canvas.setTextDatum(MR_DATUM);
+canvas.setTextColor((sel && brightnessEditing) ? 0xFE60 : (sel ? TFT_WHITE : 0x9DFB));
+canvas.drawString(String(pct) + "%", 302, y + 13);
+canvas.setTextDatum(ML_DATUM);
 }
 }
 canvas.setTextDatum(TL_DATUM);
 setRussianFont(12);
 canvas.setTextColor(0x7BEF);
-canvas.drawString("Вращение: выбор   Нажатие: открыть", 10, 216);
+canvas.drawString(brightnessEditing ? "Вращение: яркость   Нажатие: сохранить" : "Вращение: выбор   Нажатие: открыть", 10, 216);
 }
 void drawEqualizerScreen() {
   drawThemeBg(THEME_RADIO);
@@ -12503,8 +12846,8 @@ applyButtonPins();
 initEncoder();
 tft.initPanel(pinCfg);
 tft.init();
-tft.setRotation(1);
-tft.setBrightness(ACTIVE_BRIGHT);
+applyTftRotation();
+tft.setBrightness(activeBrightness);
 canvas.setPsram(true);
 canvas.setColorDepth(16);
 if (canvas.createSprite(320, 240) == nullptr) {
@@ -12563,6 +12906,7 @@ mr.init();
 bookSource.begin();
 lbookSource.begin();
 podcastSource.begin();
+staroeSource.begin();
 mountAndScanSD();
 loadAllFavorites();
 #if ENABLE_USB_HOST
@@ -12675,6 +13019,8 @@ if (standbyOnBoot) {
     enterPodcastMode();
   } else if (activeMode == MODE_BOOK) {
     enterBookMode();
+  } else if (activeMode == MODE_STAROE) {
+    enterStaroeMode();
   } else {
     playStation(currentStation);
   }
@@ -12966,6 +13312,26 @@ if (podResumePos > 0 && activeMode == MODE_PODCAST) {
     podResumePos = 0;
   }
 }
+if (staroeResumePos > 0 && activeMode == MODE_STAROE && staroeSource.playingArchive) {
+  uint32_t fsize = audio.getFileSize();
+  if (fsize > 4096) {
+    if (staroeResumePos >= fsize) {
+      staroeResumePos = 0;
+    } else if (audio.setAudioFilePosition(staroeResumePos)) {
+      staroeResumePos = 0;
+    } else if (millis() - staroeResumeWaitStartMs > 6000UL) {
+      staroeResumePos = 0;
+    }
+  } else if (millis() - staroeResumeWaitStartMs > 6000UL) {
+    staroeResumePos = 0;
+  }
+}
+if (activeMode == MODE_STAROE && staroeSource.playingArchive && uiState != STATE_STANDBY && !audioPaused && audio.isRunning() && staroeResumePos == 0) {
+  if (millis() - staroeLastSaveMs >= 15000UL) {
+    staroeLastSaveMs = millis();
+    saveCurrentStaroeProgressSafe();
+  }
+}
 if (activeMode == MODE_PODCAST && uiState != STATE_STANDBY && !audioPaused && audio.isRunning() && podResumePos == 0) {
   static unsigned long lastPodSaveMs = 0;
   const unsigned long nowS = millis();
@@ -13128,11 +13494,18 @@ if (uiState != STATE_STANDBY && encDelta != 0) {
 static unsigned long lastEncMenuMs = 0;
 unsigned long nowEnc = millis();
 if (uiState == STATE_SOURCE_MENU) {
-int total=2; for(int i=0;i<7;i++) if(sourceEnabled[i]) total++;
+int total=1; for(int i=0;i<8;i++) if(sourceEnabled[i]) total++;
 sourceMenuCursor=((sourceMenuCursor+encDelta)%total+total)%total;
 needFullRedraw=true;
 } else if (uiState == STATE_SETTINGS) {
-settingsCursor=((settingsCursor+encDelta)%8+8)%8; needFullRedraw=true;
+if (brightnessEditing) {
+  int pct = constrain((int)lroundf(activeBrightness * 100.0f / 255.0f) + encDelta * 5, 10, 100);
+  activeBrightness = (uint8_t)constrain((int)lroundf(pct * 255.0f / 100.0f), 25, 255);
+  tft.setBrightness(activeBrightness);
+} else {
+  settingsCursor=((settingsCursor+encDelta)%9+9)%9;
+}
+needFullRedraw=true;
 } else if (uiState == STATE_EQUALIZER) {
 if (equalizerCursor == 0) equalizerBassDb = constrain(equalizerBassDb + encDelta, -12, 12);
 else if (equalizerCursor == 1) equalizerTrebleDb = constrain(equalizerTrebleDb + encDelta, -12, 12);
@@ -13167,7 +13540,7 @@ autoOffCursor=((autoOffCursor+encDelta)%3+3)%3;
 }
 needFullRedraw=true;
 } else if (uiState == STATE_SOURCE_TOGGLE) {
-sourceToggleCursor=((sourceToggleCursor+encDelta)%7+7)%7; needFullRedraw=true;
+sourceToggleCursor=((sourceToggleCursor+encDelta)%8+8)%8; needFullRedraw=true;
 } else if (uiState == STATE_IR_LEARN) {
 #if ENABLE_IR_REMOTE
 if(!irLearning) { int n = IR_ACTION_COUNT + 1; irLearnCursor=((irLearnCursor+encDelta)%n+n)%n; }
@@ -13197,8 +13570,15 @@ if (bCount > 0) {
     menuLastActivity = nowEnc;
     needFullRedraw = true;
   }
+} else if (uiState == STATE_STAROE_SHELF) {
+  int srCount = (int)staroeSource.shelf.size() + 1;
+  if (srCount > 0) {
+    staroeMenuCursor = ((staroeMenuCursor + encDelta) % srCount + srCount) % srCount;
+    menuLastActivity = nowEnc;
+    needFullRedraw = true;
+  }
 } else if (uiState == STATE_RADIO || uiState == STATE_MP3 ||
-uiState == STATE_YANDEX || uiState == STATE_MAILRU || uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST) {
+uiState == STATE_YANDEX || uiState == STATE_MAILRU || uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST || uiState == STATE_STAROE) {
 // На экранах воспроизведения вращение энкодера плавно регулирует громкость (1 щелчок = 1 шаг)
 int newVol = constrain(volume + encDelta, 0, 21);
 if (newVol != volume) {
@@ -13238,7 +13618,7 @@ lastEncMenuMs = nowEnc;
 }
 if (uiState != STATE_STANDBY) {
 bool isPlaybackScreen = (uiState == STATE_RADIO || uiState == STATE_MP3 ||
-uiState == STATE_YANDEX || uiState == STATE_MAILRU || uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST);
+uiState == STATE_YANDEX || uiState == STATE_MAILRU || uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST || uiState == STATE_STAROE);
 bool isTrackCtxPopup  = (uiState == STATE_YANDEX_ACTION || uiState == STATE_MAILRU_ACTION || uiState == STATE_MP3_ACTION);
 if (isPlaybackScreen) {
 if (uiState == STATE_PODCAST) {
@@ -13355,6 +13735,10 @@ BtnEvent upEv = btnUp.pollEvent(TRACK_LONG_PRESS_MS);
 if (upEv != BTN_NONE || irUpSteps > 0) noteUserActivity();
 if ((upEv == BTN_SHORT || upEv == BTN_LONG || irUpSteps > 0) && !screensaverWakeGuardActive()) {
 if (uiState == STATE_RADIO) playStation(currentStation + 1);
+else if (uiState == STATE_STAROE) {
+  if (staroeSource.playingArchive) spokenProgressiveSeek(+1);
+  else if (!staroeSource.shelf.empty()) staroePlayArchive(staroeSource.shelf[0].id, 0);
+}
 else if ((uiState == STATE_MP3) && !mp3Tracks.empty()) playNextMp3Track();
 else if (uiState == STATE_YANDEX && ym.hasToken() && !ymBusy) { audio.stopSong(); cancelCoverArt(); queueYandexCmd(YM_CMD_NEXT,0,true); }
 else if (uiState == STATE_MAILRU && mr.hasPlayTracks() && !mrBusy) { audio.stopSong(); cancelCoverArt(); queueMailruCmd(MR_CMD_NEXT); }
@@ -13364,6 +13748,10 @@ BtnEvent dnEv = btnDown.pollEvent(TRACK_LONG_PRESS_MS);
 if (dnEv != BTN_NONE || irDownSteps > 0) noteUserActivity();
 if ((dnEv == BTN_SHORT || dnEv == BTN_LONG || irDownSteps > 0) && !screensaverWakeGuardActive()) {
 if (uiState == STATE_RADIO) playStation(currentStation - 1);
+else if (uiState == STATE_STAROE) {
+  if (staroeSource.playingArchive) spokenProgressiveSeek(-1);
+  else if (!staroeSource.shelf.empty()) staroePlayArchive(staroeSource.shelf.back().id, 0);
+}
 else if ((uiState == STATE_MP3) && !mp3Tracks.empty()) playPrevMp3Track();
 else if (uiState == STATE_YANDEX && ym.hasToken() && !ymBusy) { audio.stopSong(); cancelCoverArt(); queueYandexCmd(YM_CMD_PREV); }
 else if (uiState == STATE_MAILRU && mr.hasPlayTracks() && !mrBusy) { audio.stopSong(); cancelCoverArt(); queueMailruCmd(MR_CMD_PREV); }
@@ -13424,6 +13812,11 @@ int n = sdMenuTotalItems();
 menuCursor = (menuCursor - (upStep % n) + n) % n;
 menuLastActivity = millis();
 needFullRedraw = true;
+} else if (uiState == STATE_STAROE_SHELF) {
+int n = (int)staroeSource.shelf.size() + 1;
+staroeMenuCursor = (staroeMenuCursor - (upStep % n) + n) % n;
+menuLastActivity = millis();
+needFullRedraw = true;
 }
 }
 int dnStep = btnDown.pollStepFast() + irDownSteps;
@@ -13459,6 +13852,11 @@ int n = sdMenuTotalItems();
 menuCursor = (menuCursor + dnStep) % n;
 menuLastActivity = millis();
 needFullRedraw = true;
+} else if (uiState == STATE_STAROE_SHELF) {
+int n = (int)staroeSource.shelf.size() + 1;
+staroeMenuCursor = (staroeMenuCursor + dnStep) % n;
+menuLastActivity = millis();
+needFullRedraw = true;
 }
 }
 }
@@ -13491,12 +13889,15 @@ else if(activeMode==MODE_YANDEX) uiState=STATE_YANDEX;
 else if(activeMode==MODE_MAILRU) uiState=STATE_MAILRU;
 else if(activeMode==MODE_BOOK) uiState=STATE_BOOK;
 else if(activeMode==MODE_LBOOK) uiState=STATE_LBOOK;
+else if(activeMode==MODE_PODCAST) uiState=STATE_PODCAST;
+else if(activeMode==MODE_STAROE) uiState=STATE_STAROE;
 else uiState=STATE_MP3;
 needFullRedraw=true;
 } else if (uiState == STATE_EQUALIZER) {
 exitEqualizerToPlayer();
 needFullRedraw = true;
 } else if (uiState == STATE_SETTINGS) {
+if (brightnessEditing) { brightnessEditing = false; saveScreenDimSettings(); }
 uiState = STATE_SOURCE_MENU;
 needFullRedraw=true;
 } else if (uiState == STATE_WIFI_AP) {
@@ -13622,6 +14023,9 @@ needFullRedraw = true;
   if (uiState == STATE_LBOOK_CHAPTERS) { uiState = STATE_LBOOK_SHELF; lbookMenuCursor = 0; }
   else { uiState = STATE_LBOOK; }
   needFullRedraw = true;
+} else if (uiState == STATE_STAROE_SHELF) {
+  uiState = STATE_STAROE;
+  needFullRedraw = true;
 } else if (uiState == STATE_PODCAST_SHELF || uiState == STATE_PODCAST_EPISODES) {
   if (uiState == STATE_PODCAST_EPISODES) { uiState = STATE_PODCAST_SHELF; podMenuCursor = 0; }
   else { uiState = STATE_PODCAST; }
@@ -13644,19 +14048,8 @@ cycleNextMode();
 }
 } else if (okEv == BTN_SHORT) {
 if (uiState == STATE_SOURCE_MENU) {
-int visible[9], n=0; for(int i=0;i<7;i++) if(sourceEnabled[i]) visible[n++]=i;
-if(sourceMenuCursor==n) { uiState=STATE_SETTINGS; settingsCursor=0; settingsScrollOffset=0; }
-else if(sourceMenuCursor==n+1) {
-  // Плитка «Назад»: как долгое нажатие — возврат к текущему источнику.
-  if (startupSourceMenuActive) { needFullRedraw = true; }
-  else if(activeMode==MODE_RADIO) uiState=STATE_RADIO;
-  else if(activeMode==MODE_YANDEX) uiState=STATE_YANDEX;
-  else if(activeMode==MODE_MAILRU) uiState=STATE_MAILRU;
-  else if(activeMode==MODE_BOOK) uiState=STATE_BOOK;
-  else if(activeMode==MODE_LBOOK) uiState=STATE_LBOOK;
-  else if(activeMode==MODE_PODCAST) uiState=STATE_PODCAST;
-  else uiState=STATE_MP3;
-}
+int visible[9], n=0; for(int i=0;i<8;i++) if(sourceEnabled[i]) visible[n++]=i;
+if(sourceMenuCursor==n) { uiState=STATE_SETTINGS; settingsCursor=0; settingsScrollOffset=0; brightnessEditing=false; }
 else if(n>0) {
   AppMode target = (AppMode)visible[sourceMenuCursor];
   if (startupSourceMenuActive) {
@@ -13669,7 +14062,7 @@ else if(n>0) {
     } else {
       activeMode = target;
       startupNetworkModePending = true;
-      uiState = (target == MODE_RADIO) ? STATE_RADIO : (target == MODE_YANDEX ? STATE_YANDEX : STATE_MAILRU);
+      uiState = (target == MODE_RADIO) ? STATE_RADIO : (target == MODE_YANDEX ? STATE_YANDEX : (target == MODE_STAROE ? STATE_STAROE : STATE_MAILRU));
       trackName = "Ожидание Wi-Fi...";
       needFullRedraw = true;
     }
@@ -13688,7 +14081,15 @@ uiState=STATE_IR_LEARN; irLearnCursor=0; irLearning=false;
 #endif
 }
 else if(settingsCursor==6) { uiState=STATE_WIFI_AP; wifiApCursor=0; }
-else if(settingsCursor==7) { uiState=STATE_SOURCE_MENU; }
+else if(settingsCursor==7) {
+  brightnessEditing = !brightnessEditing;
+  if (!brightnessEditing) {
+    saveScreenDimSettings();
+    int pct = constrain((int)lroundf(activeBrightness * 100.0f / 255.0f), 10, 100);
+    showToast("Яркость: " + String(pct) + "%", true);
+  }
+}
+else if(settingsCursor==8) { brightnessEditing=false; uiState=STATE_SOURCE_MENU; }
 needFullRedraw=true;
 } else if (uiState == STATE_EQUALIZER) {
 if (equalizerCursor == 3) {
@@ -13785,7 +14186,7 @@ needFullRedraw=true;
 } else if (uiState == STATE_SOURCE_TOGGLE) {
 bool was=sourceEnabled[sourceToggleCursor];
 sourceEnabled[sourceToggleCursor]=!was;
-bool any=false; for(int i=0;i<7;i++) any|=sourceEnabled[i];
+bool any=false; for(int i=0;i<8;i++) any|=sourceEnabled[i];
 if(!any) sourceEnabled[sourceToggleCursor]=true;
 saveSourceSettings();
 if(was && !sourceEnabled[sourceToggleCursor] && (int)activeMode==sourceToggleCursor) {
@@ -13923,6 +14324,25 @@ needFullRedraw = true;
       }
       uiState = STATE_LBOOK;
       lbookPlayCurrentChapter(resumePos);
+    }
+  }
+  menuLastActivity = millis();
+  needFullRedraw = true;
+} else if (uiState == STATE_STAROE) {
+  int curIdx = staroeSource.findIndexById(staroeSource.activeArchId);
+  staroeMenuCursor = (curIdx >= 0) ? (curIdx + 1) : (staroeSource.shelf.empty() ? 0 : 1);
+  uiState = STATE_STAROE_SHELF;
+  menuLastActivity = millis();
+  needFullRedraw = true;
+} else if (uiState == STATE_STAROE_SHELF) {
+  if (staroeMenuCursor == 0) {
+    uiState = STATE_STAROE;
+  } else {
+    int sIdx = staroeMenuCursor - 1;
+    if (sIdx >= 0 && sIdx < (int)staroeSource.shelf.size()) {
+      staroePlayArchive(staroeSource.shelf[sIdx].id, 0);
+    } else {
+      uiState = STATE_STAROE;
     }
   }
   menuLastActivity = millis();
@@ -14334,10 +14754,11 @@ updateBookLiveBar(deckDue);
 if (activeMode == MODE_LBOOK && lbookSource.isBookUsb() && uiState != STATE_STANDBY) audio.loop();
 }
 } else if ((uiState == STATE_RADIO || uiState == STATE_YANDEX ||
-uiState == STATE_MAILRU || uiState == STATE_MP3) &&
-(millis() - lastVuMs >= ((uiState == STATE_RADIO && (activeSourceSkin() == 21 || activeSourceSkin() == 22)) ? 5000UL : VU_REFRESH_MS))) {
+uiState == STATE_MAILRU || uiState == STATE_MP3 || uiState == STATE_STAROE) &&
+(millis() - lastVuMs >= ((uiState == STATE_RADIO && (activeSourceSkin() == 21 || activeSourceSkin() == 22)) ? 5000UL : ((tft.width() > 320) ? 80UL : (unsigned long)VU_REFRESH_MS)))) {
 lastVuMs = millis();
 updateLiveElements();
 if (activeMode == MODE_MP3 && activeLocalUsb && uiState != STATE_STANDBY) audio.loop();
 }
+vTaskDelay(1);
 }

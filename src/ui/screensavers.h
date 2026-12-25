@@ -769,12 +769,21 @@ static void drawScreensaverDualVU(float phase, float levelL, float levelR, const
     }
   }
 
-  for (int c = 0; c < 16; ++c) {
-    const float lvl = (c < 8) ? inL : inR;
-    const float w = 0.35f + 0.65f * fabsf(sinf(phase * 4.2f + c * 0.55f));
-    const int h = 5 + (int)(lvl * w * 64.0f);
-    const uint16_t col = (h > 44) ? 0xFFE0 : 0x07FF;
-    canvas.fillRect(120 + c * 5, specBaseY + 2 - h, 3, h, col);
+  if (hasCoverArt && coverSprite.width() > 0 && coverSprite.height() > 0) {
+    // Обложка текущего трека/альбома в среднем окне нижнего ряда (84x84 внутри 96x90)
+    constexpr int covSize = 84;
+    const float sx = (float)covSize / (float)coverSprite.width();
+    const float sy = (float)covSize / (float)coverSprite.height();
+    coverSprite.pushRotateZoom(&canvas, 160.0f, (float)specY + specH * 0.5f, 0.0f, sx, sy);
+    canvas.drawRoundRect(112, specY, 96, specH, 5, 0x04D9);
+  } else {
+    for (int c = 0; c < 16; ++c) {
+      const float lvl = (c < 8) ? inL : inR;
+      const float w = 0.35f + 0.65f * fabsf(sinf(phase * 4.2f + c * 0.55f));
+      const int h = 5 + (int)(lvl * w * 64.0f);
+      const uint16_t col = (h > 44) ? 0xFFE0 : 0x07FF;
+      canvas.fillRect(120 + c * 5, specBaseY + 2 - h, 3, h, col);
+    }
   }
 
   // 4. Название трека внизу экрана: обрезка по рамке (не выходит за рамку),
