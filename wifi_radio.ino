@@ -113,7 +113,7 @@ MODE_PODCAST = 4,   // Подкасты (RSS + поиск iTunes)
 MODE_BOOK    = 5,
 MODE_LBOOK   = 6
 };
-static constexpr const char* FW_VERSION = "v39.13";
+static constexpr const char* FW_VERSION = "v39.14";
 constexpr uint8_t SOURCE_SKIN_CURRENT = 255;
 enum UIState {
 STATE_RADIO,
