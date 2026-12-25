@@ -15,6 +15,34 @@
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <esp_heap_caps.h>
+#include <esp_freertos_hooks.h>
+// Мониторинг системы ESP32-S3 (температура чипа, загрузка Core 0 / Core 1)
+volatile uint32_t sysIdleCnt0 = 0;
+volatile uint32_t sysIdleCnt1 = 0;
+uint32_t sysIdleMax0 = 1;
+uint32_t sysIdleMax1 = 1;
+uint8_t  sysCpuLoad0 = 0;
+uint8_t  sysCpuLoad1 = 0;
+float    sysChipTempC = 0.0f;
+static bool IRAM_ATTR sysIdleHook0() { sysIdleCnt0++; return true; }
+static bool IRAM_ATTR sysIdleHook1() { sysIdleCnt1++; return true; }
+static void serviceSystemMonitor() {
+  static unsigned long lastMs = 0;
+  static uint8_t tempTick = 0;
+  const unsigned long now = millis();
+  if (now - lastMs < 1000UL) return;
+  lastMs = now;
+  uint32_t c0 = sysIdleCnt0; sysIdleCnt0 = 0;
+  uint32_t c1 = sysIdleCnt1; sysIdleCnt1 = 0;
+  if (c0 > sysIdleMax0) sysIdleMax0 = c0;
+  if (c1 > sysIdleMax1) sysIdleMax1 = c1;
+  sysCpuLoad0 = (uint8_t)constrain((int)(100 - (c0 * 100UL) / max(1UL, (unsigned long)sysIdleMax0)), 0, 100);
+  sysCpuLoad1 = (uint8_t)constrain((int)(100 - (c1 * 100UL) / max(1UL, (unsigned long)sysIdleMax1)), 0, 100);
+  if (++tempTick >= 2) {
+    tempTick = 0;
+    sysChipTempC = temperatureRead();
+  }
+}
 #include <mbedtls/platform.h>
 #include <vector>
 #include <algorithm>
@@ -85,7 +113,7 @@ MODE_PODCAST = 4,   // Подкасты (RSS + поиск iTunes)
 MODE_BOOK    = 5,
 MODE_LBOOK   = 6
 };
-static constexpr const char* FW_VERSION = "v39.12";
+static constexpr const char* FW_VERSION = "v39.13";
 constexpr uint8_t SOURCE_SKIN_CURRENT = 255;
 enum UIState {
 STATE_RADIO,
@@ -142,7 +170,8 @@ SCREEN_DIM_PIXEL_CAMPFIRE,
 SCREEN_DIM_COVER_ART,
 SCREEN_DIM_RANDOM,
 SCREEN_DIM_ONLY,
-SCREEN_DIM_OFF
+SCREEN_DIM_OFF,
+SCREEN_DIM_FLOAT_CLOCK
 };
 enum ScreenDimDropdownKind : uint8_t {
 SCREEN_DIM_DROPDOWN_DIM_TIMER = 0,
@@ -529,60 +558,335 @@ static constexpr int    WA_COVER_Y      = 140;
 static constexpr size_t COVER_MAX_BYTES = 160 * 1024;
 // --- Версия раскладки ИК-действий (при смене порядка привязки сбрасываются) ---
 #define IR_BINDINGS_VER 2
-// --- Конфигурация дисплея ST7789V / ILI9341 для LovyanGFX ---
-class LGFX : public lgfx::LGFX_Device {
-#if TFT_CONTROLLER_ILI9341
-lgfx::Panel_ILI9341 _panel_instance;
+// --- Runtime-конфигурация пинов (NVS "pins" + защита от boot-loop / сброс кнопкой BOOT) ---
+enum TftType : uint8_t {
+  TFT_TYPE_ST7789  = 0,  // 240x320
+  TFT_TYPE_ILI9341 = 1,  // 240x320
+  TFT_TYPE_ILI9488 = 2,  // 320x480 (авто-масштаб 320x240 -> 480x320)
+  TFT_TYPE_ST7796  = 3   // 320x480 (авто-масштаб 320x240 -> 480x320)
+};
+
+struct PinConfig {
+  uint8_t tftType;
+  uint8_t tftFreqMhz;
+  int8_t  tftCs, tftDc, tftRst, tftBlk, tftSclk, tftMosi;
+  bool    tftInvert, tftRgb;
+  int8_t  i2sBclk, i2sLrc, i2sDout;
+  bool    ampEn;
+  int8_t  ampPin;
+  bool    ampHigh;
+  bool    sdShared;
+  int8_t  sdCs, sdSck, sdMosi, sdMiso;
+  bool    enc1En;
+  int8_t  enc1Clk, enc1Dt, enc1Sw;
+  uint8_t enc1Steps;
+  bool    enc1Rev;
+  bool    enc2En;
+  int8_t  enc2Clk, enc2Dt, enc2Sw;
+  bool    enc2Rev;
+  int8_t  btnUp, btnDown, btnOk, btnPwr;
+  bool    irEn;
+  int8_t  irPin;
+  int8_t  ledPin;
+};
+
+PinConfig pinCfg;
+bool pinCustomLoaded = false;
+bool pinSafeModeActive = false;
+RTC_NOINIT_ATTR uint32_t rtcPinMagic;
+RTC_NOINIT_ATTR uint8_t  rtcPinBootStrikes;
+static bool pinBootStrikesCleared = false;
+
+static bool isValidEsp32S3Gpio(int pin, bool allowDisabled = true) {
+  if (pin < 0) return allowDisabled;
+  if (pin > 48) return false;
+  if (pin >= 22 && pin <= 37) return false; // 22..25 нет, 26..37 Flash/OPI PSRAM на N16R8
+  return true;
+}
+
+static void setDefaultPinConfig(PinConfig &c) {
+#if TFT_CONTROLLER_ILI9488
+  c.tftType = TFT_TYPE_ILI9488;
+#elif TFT_CONTROLLER_ST7796
+  c.tftType = TFT_TYPE_ST7796;
+#elif TFT_CONTROLLER_ILI9341
+  c.tftType = TFT_TYPE_ILI9341;
 #else
-lgfx::Panel_ST7789 _panel_instance;
+  c.tftType = TFT_TYPE_ST7789;
 #endif
-lgfx::Bus_SPI      _bus_instance;
-lgfx::Light_PWM    _light_instance;
+  c.tftFreqMhz = (c.tftType == TFT_TYPE_ST7789 && !SD_SHARED_SPI) ? 80 : 40;
+  c.tftCs     = TFT_CS;
+  c.tftDc     = TFT_DC;
+  c.tftRst    = TFT_RST;
+  c.tftBlk    = TFT_BLK;
+  c.tftSclk   = TFT_SCLK;
+  c.tftMosi   = TFT_MOSI;
+  c.tftInvert = TFT_INVERT;
+  c.tftRgb    = TFT_RGB_ORDER;
+  c.i2sBclk   = I2S_BCLK;
+  c.i2sLrc    = I2S_LRC;
+  c.i2sDout   = I2S_DOUT;
+  c.ampEn     = (ENABLE_AMP_CTRL != 0);
+  c.ampPin    = AMP_PWR_PIN;
+  c.ampHigh   = (AMP_ACTIVE_HIGH != 0);
+  c.sdShared  = (SD_SHARED_SPI != 0);
+  c.sdCs      = SD_CS;
+  c.sdSck     = SD_SCK;
+  c.sdMosi    = SD_MOSI;
+  c.sdMiso    = SD_MISO;
+  c.enc1En    = (ENABLE_ENCODER != 0);
+  c.enc1Clk   = ENC_CLK;
+  c.enc1Dt    = ENC_DT;
+  c.enc1Sw    = ENC_SW;
+  c.enc1Steps = ENC_STEPS_PER_DETENT;
+  c.enc1Rev   = (ENC_REVERSE != 0);
+  c.enc2En    = (ENABLE_ENCODER2 != 0);
+  c.enc2Clk   = ENC2_CLK;
+  c.enc2Dt    = ENC2_DT;
+  c.enc2Sw    = ENC2_SW;
+  c.enc2Rev   = (ENC2_REVERSE != 0);
+  c.btnUp     = BTN_UP;
+  c.btnDown   = BTN_DOWN;
+  c.btnOk     = BTN_OK;
+  c.btnPwr    = BTN_PWR;
+  c.irEn      = (ENABLE_IR_REMOTE != 0);
+  c.irPin     = IR_RECEIVE_PIN;
+  c.ledPin    = STANDBY_LED_PIN;
+}
+
+static void savePinConfig(const PinConfig &c) {
+  Preferences p;
+  p.begin("pins", false);
+  p.putBool("custom", true);
+  p.putUChar("tftType", c.tftType);
+  p.putUChar("tftFreq", c.tftFreqMhz);
+  p.putChar("tftCs", c.tftCs);
+  p.putChar("tftDc", c.tftDc);
+  p.putChar("tftRst", c.tftRst);
+  p.putChar("tftBlk", c.tftBlk);
+  p.putChar("tftSclk", c.tftSclk);
+  p.putChar("tftMosi", c.tftMosi);
+  p.putBool("tftInv", c.tftInvert);
+  p.putBool("tftRgb", c.tftRgb);
+  p.putChar("i2sBclk", c.i2sBclk);
+  p.putChar("i2sLrc", c.i2sLrc);
+  p.putChar("i2sDout", c.i2sDout);
+  p.putBool("ampEn", c.ampEn);
+  p.putChar("ampPin", c.ampPin);
+  p.putBool("ampHigh", c.ampHigh);
+  p.putBool("sdShr", c.sdShared);
+  p.putChar("sdCs", c.sdCs);
+  p.putChar("sdSck", c.sdSck);
+  p.putChar("sdMosi", c.sdMosi);
+  p.putChar("sdMiso", c.sdMiso);
+  p.putBool("e1En", c.enc1En);
+  p.putChar("e1Clk", c.enc1Clk);
+  p.putChar("e1Dt", c.enc1Dt);
+  p.putChar("e1Sw", c.enc1Sw);
+  p.putUChar("e1Stp", c.enc1Steps);
+  p.putBool("e1Rev", c.enc1Rev);
+  p.putBool("e2En", c.enc2En);
+  p.putChar("e2Clk", c.enc2Clk);
+  p.putChar("e2Dt", c.enc2Dt);
+  p.putChar("e2Sw", c.enc2Sw);
+  p.putBool("e2Rev", c.enc2Rev);
+  p.putChar("btnUp", c.btnUp);
+  p.putChar("btnDn", c.btnDown);
+  p.putChar("btnOk", c.btnOk);
+  p.putChar("btnPwr", c.btnPwr);
+  p.putBool("irEn", c.irEn);
+  p.putChar("irPin", c.irPin);
+  p.putChar("ledPin", c.ledPin);
+  p.end();
+}
+
+static void resetPinConfigNvs() {
+  Preferences p;
+  p.begin("pins", false);
+  p.clear();
+  p.end();
+}
+
+static void loadPinConfig() {
+  setDefaultPinConfig(pinCfg);
+  pinCustomLoaded = false;
+  pinSafeModeActive = false;
+
+  // Аварийный сброс пинов удержанием кнопки BOOT (GPIO 0) при подаче питания (>2.5 сек)
+  pinMode(0, INPUT_PULLUP);
+  if (digitalRead(0) == LOW) {
+    unsigned long t0 = millis();
+    while (digitalRead(0) == LOW && (millis() - t0) < 2500UL) delay(20);
+    if (digitalRead(0) == LOW) {
+      resetPinConfigNvs();
+      rtcPinMagic = 0x50494E53UL;
+      rtcPinBootStrikes = 0;
+      Serial.println("[PINS] Аварийный сброс пинов по кнопке BOOT!");
+      return;
+    }
+  }
+
+  // Защита от циклической перезагрузки из-за неверных пинов
+  esp_reset_reason_t rr = esp_reset_reason();
+  bool abnormal = (rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT ||
+                   rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT);
+  if (rtcPinMagic != 0x50494E53UL) {
+    rtcPinMagic = 0x50494E53UL;
+    rtcPinBootStrikes = 0;
+  }
+  if (abnormal) {
+    if (rtcPinBootStrikes < 10) rtcPinBootStrikes++;
+  } else {
+    rtcPinBootStrikes = 0;
+  }
+  if (rtcPinBootStrikes >= 3) {
+    pinSafeModeActive = true;
+    Serial.println("[PINS] SAFE MODE: 3 сбоя подряд -> загружаем пины по умолчанию");
+    return;
+  }
+
+  Preferences p;
+  p.begin("pins", true);
+  if (!p.getBool("custom", false)) {
+    p.end();
+    return;
+  }
+  auto rdPin = [&](const char* k, int8_t defVal, bool allowOff) -> int8_t {
+    int8_t v = p.getChar(k, defVal);
+    return isValidEsp32S3Gpio(v, allowOff) ? v : defVal;
+  };
+  uint8_t tt = p.getUChar("tftType", pinCfg.tftType);
+  pinCfg.tftType    = (tt <= TFT_TYPE_ST7796) ? tt : pinCfg.tftType;
+  uint8_t tf = p.getUChar("tftFreq", pinCfg.tftFreqMhz);
+  pinCfg.tftFreqMhz = (tf >= 10 && tf <= 80) ? tf : pinCfg.tftFreqMhz;
+  pinCfg.tftCs      = rdPin("tftCs", pinCfg.tftCs, true);
+  pinCfg.tftDc      = rdPin("tftDc", pinCfg.tftDc, false);
+  pinCfg.tftRst     = rdPin("tftRst", pinCfg.tftRst, true);
+  pinCfg.tftBlk     = rdPin("tftBlk", pinCfg.tftBlk, true);
+  pinCfg.tftSclk    = rdPin("tftSclk", pinCfg.tftSclk, false);
+  pinCfg.tftMosi    = rdPin("tftMosi", pinCfg.tftMosi, false);
+  pinCfg.tftInvert  = p.getBool("tftInv", pinCfg.tftInvert);
+  pinCfg.tftRgb     = p.getBool("tftRgb", pinCfg.tftRgb);
+  pinCfg.i2sBclk    = rdPin("i2sBclk", pinCfg.i2sBclk, false);
+  pinCfg.i2sLrc     = rdPin("i2sLrc", pinCfg.i2sLrc, false);
+  pinCfg.i2sDout    = rdPin("i2sDout", pinCfg.i2sDout, false);
+  pinCfg.ampEn      = p.getBool("ampEn", pinCfg.ampEn);
+  pinCfg.ampPin     = rdPin("ampPin", pinCfg.ampPin, true);
+  pinCfg.ampHigh    = p.getBool("ampHigh", pinCfg.ampHigh);
+  pinCfg.sdShared   = p.getBool("sdShr", pinCfg.sdShared);
+  pinCfg.sdCs       = rdPin("sdCs", pinCfg.sdCs, true);
+  pinCfg.sdSck      = rdPin("sdSck", pinCfg.sdSck, true);
+  pinCfg.sdMosi     = rdPin("sdMosi", pinCfg.sdMosi, true);
+  pinCfg.sdMiso     = rdPin("sdMiso", pinCfg.sdMiso, true);
+  pinCfg.enc1En     = p.getBool("e1En", pinCfg.enc1En);
+  pinCfg.enc1Clk    = rdPin("e1Clk", pinCfg.enc1Clk, true);
+  pinCfg.enc1Dt     = rdPin("e1Dt", pinCfg.enc1Dt, true);
+  pinCfg.enc1Sw     = rdPin("e1Sw", pinCfg.enc1Sw, true);
+  uint8_t stp       = p.getUChar("e1Stp", pinCfg.enc1Steps);
+  pinCfg.enc1Steps  = (stp == 2 || stp == 4) ? stp : 4;
+  pinCfg.enc1Rev    = p.getBool("e1Rev", pinCfg.enc1Rev);
+  pinCfg.enc2En     = p.getBool("e2En", pinCfg.enc2En);
+  pinCfg.enc2Clk    = rdPin("e2Clk", pinCfg.enc2Clk, true);
+  pinCfg.enc2Dt     = rdPin("e2Dt", pinCfg.enc2Dt, true);
+  pinCfg.enc2Sw     = rdPin("e2Sw", pinCfg.enc2Sw, true);
+  pinCfg.enc2Rev    = p.getBool("e2Rev", pinCfg.enc2Rev);
+  pinCfg.btnUp      = rdPin("btnUp", pinCfg.btnUp, true);
+  pinCfg.btnDown    = rdPin("btnDn", pinCfg.btnDown, true);
+  pinCfg.btnOk      = rdPin("btnOk", pinCfg.btnOk, true);
+  pinCfg.btnPwr     = rdPin("btnPwr", pinCfg.btnPwr, true);
+  pinCfg.irEn       = p.getBool("irEn", pinCfg.irEn);
+  pinCfg.irPin      = rdPin("irPin", pinCfg.irPin, true);
+  pinCfg.ledPin     = rdPin("ledPin", pinCfg.ledPin, true);
+  p.end();
+  pinCustomLoaded = true;
+}
+
+// --- Конфигурация дисплея ST7789V / ILI9341 / ILI9488 / ST7796S (runtime) ---
+class LGFX : public lgfx::LGFX_Device {
+lgfx::Panel_Device* _panel_ptr = nullptr;
+lgfx::Bus_SPI       _bus_instance;
+lgfx::Light_PWM     _light_instance;
 public:
-LGFX(void) {
-{
-auto cfg = _bus_instance.config();
-cfg.spi_host    = SPI2_HOST;
-cfg.spi_mode    = 0;
-cfg.freq_write  = SD_SHARED_SPI ? 40000000 : 80000000;
-cfg.freq_read   = 16000000;
-cfg.spi_3wire   = SD_SHARED_SPI ? false : !TFT_CONTROLLER_ILI9341;
-cfg.use_lock    = true;
-cfg.dma_channel = SPI_DMA_CH_AUTO;
-cfg.pin_sclk    = TFT_SCLK;
-cfg.pin_mosi    = TFT_MOSI;
-cfg.pin_miso    = SD_SHARED_SPI ? SD_MISO : -1;
-cfg.pin_dc      = TFT_DC;
-_bus_instance.config(cfg);
-_panel_instance.setBus(&_bus_instance);
+bool isLarge480 = false;
+LGFX(void) {}
+void initPanel(const PinConfig &pc) {
+  if (_panel_ptr) return;
+  switch (pc.tftType) {
+    case TFT_TYPE_ILI9341: _panel_ptr = new lgfx::Panel_ILI9341(); break;
+    case TFT_TYPE_ILI9488: _panel_ptr = new lgfx::Panel_ILI9488(); break;
+    case TFT_TYPE_ST7796:  _panel_ptr = new lgfx::Panel_ST7796();  break;
+    default:               _panel_ptr = new lgfx::Panel_ST7789();  break;
+  }
+  isLarge480 = (pc.tftType == TFT_TYPE_ILI9488 || pc.tftType == TFT_TYPE_ST7796);
+  {
+    auto cfg = _bus_instance.config();
+    cfg.spi_host    = SPI2_HOST;
+    cfg.spi_mode    = 0;
+    cfg.freq_write  = (uint32_t)constrain((int)pc.tftFreqMhz, 10, 80) * 1000000UL;
+    cfg.freq_read   = 16000000;
+    cfg.spi_3wire   = (!pc.sdShared && pc.tftType == TFT_TYPE_ST7789);
+    cfg.use_lock    = true;
+    cfg.dma_channel = SPI_DMA_CH_AUTO;
+    cfg.pin_sclk    = pc.tftSclk;
+    cfg.pin_mosi    = pc.tftMosi;
+    cfg.pin_miso    = pc.sdShared ? pc.sdMiso : -1;
+    cfg.pin_dc      = pc.tftDc;
+    _bus_instance.config(cfg);
+    _panel_ptr->setBus(&_bus_instance);
+  }
+  {
+    auto cfg = _panel_ptr->config();
+    cfg.pin_cs       = pc.tftCs;
+    cfg.pin_rst      = pc.tftRst;
+    cfg.pin_busy     = -1;
+    cfg.panel_width  = isLarge480 ? 320 : 240;
+    cfg.panel_height = isLarge480 ? 480 : 320;
+    cfg.offset_x     = 0;
+    cfg.offset_y     = 0;
+    cfg.invert       = pc.tftInvert;
+    cfg.rgb_order    = pc.tftRgb;
+    _panel_ptr->config(cfg);
+  }
+  if (pc.tftBlk >= 0) {
+    auto cfg = _light_instance.config();
+    cfg.pin_bl      = pc.tftBlk;
+    cfg.invert      = false;
+    cfg.freq        = 44100;
+    cfg.pwm_channel = 7;
+    _light_instance.config(cfg);
+    _panel_ptr->setLight(&_light_instance);
+  }
+  setPanel(_panel_ptr);
 }
-{
-auto cfg = _panel_instance.config();
-cfg.pin_cs       = TFT_CS;
-cfg.pin_rst      = TFT_RST;
-cfg.pin_busy     = -1;
-cfg.panel_width  = 240;
-cfg.panel_height = 320;
-cfg.offset_x     = 0;
-cfg.offset_y     = 0;
-cfg.invert       = TFT_INVERT;
-cfg.rgb_order    = TFT_RGB_ORDER;
-_panel_instance.config(cfg);
-}
-{
-auto cfg = _light_instance.config();
-cfg.pin_bl      = TFT_BLK;
-cfg.invert      = false;
-cfg.freq        = 44100;
-cfg.pwm_channel = 7;
-_light_instance.config(cfg);
-_panel_instance.setLight(&_light_instance);
-}
-setPanel(&_panel_instance);
+// Перевод частичных областей перерисовки (320x240 -> 480x320) при большом экране
+inline void setClipRect(int32_t x, int32_t y, int32_t w, int32_t h) {
+  if (isLarge480) {
+    int32_t sx = (x * 3) / 2;
+    int32_t sy = (y * 4) / 3;
+    int32_t sw = ((x + w) * 3 + 1) / 2 - sx;
+    int32_t sh = ((y + h) * 4 + 2) / 3 - sy;
+    lgfx::LGFX_Device::setClipRect(sx, sy, sw, sh);
+  } else {
+    lgfx::LGFX_Device::setClipRect(x, y, w, h);
+  }
 }
 };
 LGFX tft;
-LGFX_Sprite canvas(&tft);
+class ScaledCanvas : public LGFX_Sprite {
+  LGFX* _targetTft = nullptr;
+public:
+  explicit ScaledCanvas(LGFX* parent) : LGFX_Sprite(parent), _targetTft(parent) {}
+  inline void pushSprite(int32_t x, int32_t y) {
+    if (_targetTft && _targetTft->isLarge480 && x == 0 && y == 0) {
+      LGFX_Sprite::setPivot(160.0f, 120.0f);
+      LGFX_Sprite::pushRotateZoom(_targetTft, 240.0f, 160.0f, 0.0f, 1.5f, 4.0f / 3.0f);
+    } else {
+      LGFX_Sprite::pushSprite(x, y);
+    }
+  }
+  using LGFX_Sprite::pushSprite;
+};
+ScaledCanvas canvas(&tft);
 LGFX_Sprite coverSprite(&tft);
 
 // Шрифт для основного спрайта canvas. Делегирует в общий VLW-кэш setSkinFont,
@@ -672,6 +976,10 @@ bool longFired = false;
 bool waitingSecondTap = false;
 unsigned long firstReleaseMs = 0;
 explicit Button(int8_t p, int8_t alt = -1) : pin(p), altPin(alt) {}
+void setPins(int8_t p, int8_t alt = -1) {
+pin = p;
+altPin = alt;
+}
 void resetDoubleTap() {
 waitingSecondTap = false;
 }
@@ -807,14 +1115,26 @@ return BTN_NONE;
 };
 Button btnUp(BTN_UP);
 Button btnDown(BTN_DOWN);
-#if ENABLE_ENCODER && (ENC_SW >= 0) && ENABLE_ENCODER2 && (ENC2_SW >= 0) && (BTN_OK < 0)
-Button btnOk(ENC_SW, ENC2_SW);
-#elif ENABLE_ENCODER && (ENC_SW >= 0)
-Button btnOk(BTN_OK, ENC_SW);
-#else
 Button btnOk(BTN_OK);
-#endif
 Button btnPwr(BTN_PWR);
+void applyButtonPins() {
+  btnUp.setPins(pinCfg.btnUp);
+  btnDown.setPins(pinCfg.btnDown);
+  int8_t ok1 = pinCfg.btnOk;
+  int8_t ok2 = (pinCfg.enc1En && pinCfg.enc1Sw >= 0) ? pinCfg.enc1Sw : -1;
+  if (ok1 < 0 && ok2 >= 0 && pinCfg.enc2En && pinCfg.enc2Sw >= 0) {
+    ok1 = ok2;
+    ok2 = pinCfg.enc2Sw;
+  } else if (ok1 < 0 && ok2 < 0 && pinCfg.enc2En && pinCfg.enc2Sw >= 0) {
+    ok1 = pinCfg.enc2Sw;
+  }
+  btnOk.setPins(ok1, ok2);
+  btnPwr.setPins(pinCfg.btnPwr);
+  btnUp.begin();
+  btnDown.begin();
+  btnOk.begin();
+  btnPwr.begin();
+}
 // =========================================================================
 // Управление питанием внешнего усилителя (анти-щелчок + сон)
 // =========================================================================
@@ -823,46 +1143,40 @@ bool          ampManualMute   = false;
 bool          ampPendingOn    = false;
 unsigned long ampTurnOnAtMs   = 0;
 void setAmpPower(bool on) {
-#if ENABLE_AMP_CTRL
-if (AMP_PWR_PIN >= 0) {
-bool level = AMP_ACTIVE_HIGH ? on : !on;
-digitalWrite(AMP_PWR_PIN, level ? HIGH : LOW);
+if (pinCfg.ampEn && pinCfg.ampPin >= 0) {
+bool level = pinCfg.ampHigh ? on : !on;
+digitalWrite(pinCfg.ampPin, level ? HIGH : LOW);
 if (ampIsOn != on) {
 ampIsOn = on;
 Serial.printf("[AMP] Усилитель %s (GPIO %d = %s)\n",
-on ? "ВКЛ" : "ВЫКЛ", AMP_PWR_PIN, level ? "HIGH" : "LOW");
+on ? "ВКЛ" : "ВЫКЛ", (int)pinCfg.ampPin, level ? "HIGH" : "LOW");
 }
-}
-#else
+} else {
 ampIsOn = on;
-#endif
+}
 }
 void initAmpPower() {
-#if ENABLE_AMP_CTRL
-if (AMP_PWR_PIN >= 0) {
-pinMode(AMP_PWR_PIN, OUTPUT);
+if (pinCfg.ampEn && pinCfg.ampPin >= 0) {
+pinMode(pinCfg.ampPin, OUTPUT);
 // Сразу выключаем усилитель до инициализации I2S, чтобы избежать щелчка при подаче питания
-digitalWrite(AMP_PWR_PIN, AMP_ACTIVE_HIGH ? LOW : HIGH);
+digitalWrite(pinCfg.ampPin, pinCfg.ampHigh ? LOW : HIGH);
 ampIsOn = false;
 Serial.printf("[AMP] Инициализация: GPIO %d (Active%s)\n",
-AMP_PWR_PIN, AMP_ACTIVE_HIGH ? "HIGH" : "LOW");
+(int)pinCfg.ampPin, pinCfg.ampHigh ? "HIGH" : "LOW");
 }
-#endif
 }
 void scheduleAmpOn(unsigned long delayMs = AMP_ON_DELAY_MS) {
-#if ENABLE_AMP_CTRL
+if (!pinCfg.ampEn || pinCfg.ampPin < 0) return;
 if (ampManualMute || ampIsOn) return;
 ampPendingOn  = true;
 ampTurnOnAtMs = millis() + delayMs;
-#endif
 }
 void enableAmpBeforeBootSound() {
-#if ENABLE_AMP_CTRL
+if (!pinCfg.ampEn || pinCfg.ampPin < 0) return;
 if (!ampManualMute) {
 setAmpPower(true);
 delay(60);
 }
-#endif
 }
 // =========================================================================
 // Ротационный энкодер (EC11 / KY-040) на прерываниях + код Грея (IRAM_ATTR)
@@ -874,15 +1188,18 @@ static const DRAM_ATTR int8_t ENC_QUAD_TABLE[16] = {
 -1,  0,  0,  1,
 0,  1, -1,  0
 };
+DRAM_ATTR volatile int8_t  rtEnc1Clk = -1, rtEnc1Dt = -1;
+DRAM_ATTR volatile int8_t  rtEnc2Clk = -1, rtEnc2Dt = -1;
 volatile uint8_t encPrevState = 0;
 volatile int32_t encRawCount  = 0;
 portMUX_TYPE     encMux       = portMUX_INITIALIZER_UNLOCKED;
-#if ENABLE_ENCODER2
 volatile uint8_t enc2PrevState = 0;
 volatile int32_t enc2RawCount  = 0;
 portMUX_TYPE     enc2Mux       = portMUX_INITIALIZER_UNLOCKED;
 void IRAM_ATTR enc2ISR() {
-uint8_t cur   = ((uint8_t)gpio_get_level((gpio_num_t)ENC2_CLK) << 1) | (uint8_t)gpio_get_level((gpio_num_t)ENC2_DT);
+int8_t cPin = rtEnc2Clk, dPin = rtEnc2Dt;
+if (cPin < 0 || dPin < 0) return;
+uint8_t cur   = ((uint8_t)gpio_get_level((gpio_num_t)cPin) << 1) | (uint8_t)gpio_get_level((gpio_num_t)dPin);
 uint8_t idx   = (uint8_t)((enc2PrevState << 2) | cur);
 int8_t  delta = ENC_QUAD_TABLE[idx];
 if (delta != 0) {
@@ -892,10 +1209,10 @@ portEXIT_CRITICAL_ISR(&enc2Mux);
 }
 enc2PrevState = cur;
 }
-#endif
 void IRAM_ATTR encISR() {
-#if ENABLE_ENCODER
-uint8_t cur   = ((uint8_t)gpio_get_level((gpio_num_t)ENC_CLK) << 1) | (uint8_t)gpio_get_level((gpio_num_t)ENC_DT);
+int8_t cPin = rtEnc1Clk, dPin = rtEnc1Dt;
+if (cPin < 0 || dPin < 0) return;
+uint8_t cur   = ((uint8_t)gpio_get_level((gpio_num_t)cPin) << 1) | (uint8_t)gpio_get_level((gpio_num_t)dPin);
 uint8_t idx   = (uint8_t)((encPrevState << 2) | cur);
 int8_t  delta = ENC_QUAD_TABLE[idx];
 if (delta != 0) {
@@ -904,36 +1221,35 @@ encRawCount += delta;
 portEXIT_CRITICAL_ISR(&encMux);
 }
 encPrevState = cur;
-#endif
 }
 void initEncoder() {
-#if ENABLE_ENCODER
-pinMode(ENC_CLK, INPUT_PULLUP);
-pinMode(ENC_DT,  INPUT_PULLUP);
-encPrevState = ((uint8_t)digitalRead(ENC_CLK) << 1) | (uint8_t)digitalRead(ENC_DT);
+rtEnc1Clk = (pinCfg.enc1En && pinCfg.enc1Clk >= 0 && pinCfg.enc1Dt >= 0) ? pinCfg.enc1Clk : -1;
+rtEnc1Dt  = (rtEnc1Clk >= 0) ? pinCfg.enc1Dt : -1;
+if (rtEnc1Clk >= 0 && rtEnc1Dt >= 0) {
+pinMode(rtEnc1Clk, INPUT_PULLUP);
+pinMode(rtEnc1Dt,  INPUT_PULLUP);
+encPrevState = ((uint8_t)digitalRead(rtEnc1Clk) << 1) | (uint8_t)digitalRead(rtEnc1Dt);
 encRawCount  = 0;
-attachInterrupt(digitalPinToInterrupt(ENC_CLK), encISR, CHANGE);
-attachInterrupt(digitalPinToInterrupt(ENC_DT),  encISR, CHANGE);
+attachInterrupt(digitalPinToInterrupt(rtEnc1Clk), encISR, CHANGE);
+attachInterrupt(digitalPinToInterrupt(rtEnc1Dt),  encISR, CHANGE);
 Serial.printf("[ENC] Готов: CLK=GPIO%d, DT=GPIO%d, SW=GPIO%d (шагов/щелчок=%d, rev=%d)\n",
-ENC_CLK, ENC_DT, ENC_SW, ENC_STEPS_PER_DETENT, ENC_REVERSE);
-#endif
-#if ENABLE_ENCODER2
-if (ENC2_CLK >= 0 && ENC2_DT >= 0) {
-pinMode(ENC2_CLK, INPUT_PULLUP);
-pinMode(ENC2_DT,  INPUT_PULLUP);
-enc2PrevState = ((uint8_t)digitalRead(ENC2_CLK) << 1) | (uint8_t)digitalRead(ENC2_DT);
-enc2RawCount  = 0;
-attachInterrupt(digitalPinToInterrupt(ENC2_CLK), enc2ISR, CHANGE);
-attachInterrupt(digitalPinToInterrupt(ENC2_DT),  enc2ISR, CHANGE);
-Serial.printf("[ENC2] Готов: CLK=GPIO%d, DT=GPIO%d, SW=GPIO%d (rev=%d)\n",
-ENC2_CLK, ENC2_DT, ENC2_SW, ENC2_REVERSE);
+(int)rtEnc1Clk, (int)rtEnc1Dt, (int)pinCfg.enc1Sw, (int)pinCfg.enc1Steps, (int)pinCfg.enc1Rev);
 }
-#endif
+rtEnc2Clk = (pinCfg.enc2En && pinCfg.enc2Clk >= 0 && pinCfg.enc2Dt >= 0) ? pinCfg.enc2Clk : -1;
+rtEnc2Dt  = (rtEnc2Clk >= 0) ? pinCfg.enc2Dt : -1;
+if (rtEnc2Clk >= 0 && rtEnc2Dt >= 0) {
+pinMode(rtEnc2Clk, INPUT_PULLUP);
+pinMode(rtEnc2Dt,  INPUT_PULLUP);
+enc2PrevState = ((uint8_t)digitalRead(rtEnc2Clk) << 1) | (uint8_t)digitalRead(rtEnc2Dt);
+enc2RawCount  = 0;
+attachInterrupt(digitalPinToInterrupt(rtEnc2Clk), enc2ISR, CHANGE);
+attachInterrupt(digitalPinToInterrupt(rtEnc2Dt),  enc2ISR, CHANGE);
+Serial.printf("[ENC2] Готов: CLK=GPIO%d, DT=GPIO%d, SW=GPIO%d (rev=%d)\n",
+(int)rtEnc2Clk, (int)rtEnc2Dt, (int)pinCfg.enc2Sw, (int)pinCfg.enc2Rev);
+}
 }
 int readEncoder2Detents() {
-#if !ENABLE_ENCODER2
-return 0;
-#else
+if (rtEnc2Clk < 0 || rtEnc2Dt < 0) return 0;
 static int32_t       lastRaw2Seen   = 0;
 static unsigned long lastRaw2MoveMs = 0;
 int32_t raw = 0;
@@ -950,32 +1266,29 @@ if (raw != lastRaw2Seen) {
   lastRaw2Seen = 0;
   return 0;
 }
-int steps = raw / ENC_STEPS_PER_DETENT;
+int spd = (pinCfg.enc1Steps == 2) ? 2 : 4;
+int steps = raw / spd;
 if (steps != 0) {
   portENTER_CRITICAL(&enc2Mux);
-  enc2RawCount -= (int32_t)steps * ENC_STEPS_PER_DETENT;
+  enc2RawCount -= (int32_t)steps * spd;
   portEXIT_CRITICAL(&enc2Mux);
-  lastRaw2Seen = raw - (int32_t)steps * ENC_STEPS_PER_DETENT;
+  lastRaw2Seen = raw - (int32_t)steps * spd;
 }
-#if ENC2_REVERSE
-steps = -steps;
-#endif
+if (pinCfg.enc2Rev) steps = -steps;
 return steps;
-#endif
 }
 int readEncoderDetents() {
-#if !ENABLE_ENCODER
-return 0;
-#else
+if (rtEnc1Clk < 0 || rtEnc1Dt < 0) return 0;
 static int32_t       lastRawSeen    = 0;
 static unsigned long lastRawMoveMs  = 0;
 int32_t raw = 0;
 int detents = 0;
+int spd = (pinCfg.enc1Steps == 2) ? 2 : 4;
 portENTER_CRITICAL(&encMux);
 raw = encRawCount;
-detents = (int)(raw / ENC_STEPS_PER_DETENT);
+detents = (int)(raw / spd);
 if (detents != 0) {
-encRawCount = raw - (int32_t)detents * ENC_STEPS_PER_DETENT;
+encRawCount = raw - (int32_t)detents * spd;
 raw = encRawCount;
 }
 portEXIT_CRITICAL(&encMux);
@@ -984,21 +1297,18 @@ if (raw != lastRawSeen) {
 lastRawSeen   = raw;
 lastRawMoveMs = millis();
 } else if (raw != 0 && (millis() - lastRawMoveMs > 300UL)) {
-if (digitalRead(ENC_CLK) == digitalRead(ENC_DT)) {
+if (digitalRead(rtEnc1Clk) == digitalRead(rtEnc1Dt)) {
 portENTER_CRITICAL(&encMux);
 encRawCount = 0;
 portEXIT_CRITICAL(&encMux);
 lastRawSeen = 0;
 }
 }
-#if ENC_REVERSE
-detents = -detents;
-#endif
+if (pinCfg.enc1Rev) detents = -detents;
 if (detents != 0) {
 Serial.printf("[ENC] %+d\n", detents);
 }
 return detents;
-#endif
 }
 // --- Глобальные данные режимов ---
 std::vector<Station>      stations;
@@ -1312,6 +1622,7 @@ String        mrReadyTrackFolder = "";
 int           marqueeOffset     = 0;
 int           marqueeDir        = 1;
 unsigned long marqueePauseUntil = 0;
+bool          classicPanelNeedsScroll = false;
 // Бегущая строка для скинов плеера (0/1/11/12)
 int           playerMarqueeOffset     = 0;
 int           playerMarqueeDir        = 1;
@@ -4018,16 +4329,20 @@ sdBrowseIsFavs   = false;
 sdShuffle        = false;
 currentMp3       = 0;
 SD.end();
-#if SD_SHARED_SPI
-pinMode(TFT_CS, OUTPUT); digitalWrite(TFT_CS, HIGH);
-pinMode(SD_CS, OUTPUT);  digitalWrite(SD_CS, HIGH);
-SPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
-if (!SD.begin(SD_CS, SPI, SD_SPI_FREQ)) {
-#else
-sdSPI.end();
-sdSPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
-if (!SD.begin(SD_CS, sdSPI, SD_SPI_FREQ)) {
-#endif
+bool sdOk = false;
+if (pinCfg.sdCs >= 0 && pinCfg.sdSck >= 0 && pinCfg.sdMosi >= 0 && pinCfg.sdMiso >= 0) {
+  if (pinCfg.sdShared) {
+    if (pinCfg.tftCs >= 0) { pinMode(pinCfg.tftCs, OUTPUT); digitalWrite(pinCfg.tftCs, HIGH); }
+    pinMode(pinCfg.sdCs, OUTPUT); digitalWrite(pinCfg.sdCs, HIGH);
+    SPI.begin(pinCfg.sdSck, pinCfg.sdMiso, pinCfg.sdMosi, pinCfg.sdCs);
+    sdOk = SD.begin(pinCfg.sdCs, SPI, SD_SPI_FREQ);
+  } else {
+    sdSPI.end();
+    sdSPI.begin(pinCfg.sdSck, pinCfg.sdMiso, pinCfg.sdMosi, pinCfg.sdCs);
+    sdOk = SD.begin(pinCfg.sdCs, sdSPI, SD_SPI_FREQ);
+  }
+}
+if (!sdOk) {
 sdMounted = false;
 sdBrowseVer++;
 Serial.println("[SD] Карта не обнаружена");
@@ -5248,21 +5563,36 @@ canvas.fillTriangle(x,     y + 4,  x + 10, y + 4, x + 5, y + 8,  col);
 canvas.fillTriangle(x + 5, y + 6,  x + 2, y + 10, x + 4, y + 5,  col);
 canvas.fillTriangle(x + 5, y + 6,  x + 8, y + 10, x + 6, y + 5,  col);
 }
+static void drawClassicMarqueeLine(const String& txt, int fontSize, int x, int y, int maxW, int clipY, int clipH) {
+setRussianFont(fontSize);
+canvas.setClipRect(x, clipY, maxW, clipH);
+int w = canvas.textWidth(txt);
+if (w > maxW) {
+classicPanelNeedsScroll = true;
+int cycle = w + 36;
+int x1 = x - (marqueeOffset % cycle);
+canvas.drawString(txt, x1, y);
+if (x1 + cycle < x + maxW) canvas.drawString(txt, x1 + cycle, y);
+} else {
+canvas.drawString(txt, x, y);
+}
+}
 void drawTrackPanelRight(bool wifiOk) {
 const int tx = 114, tw = 198;
+classicPanelNeedsScroll = false;
 canvas.setClipRect(tx - 2, 28, 320 - (tx - 2), 108);
 drawThemeBg(THEME_RADIO, 28, 136);
 canvas.setTextDatum(TL_DATUM);
-setRussianFont(16);
 canvas.setTextColor(COL_CREAM);
 if (!stations.empty() && stations[currentStation].favorite) {
 drawMiniStarIcon(tx, 34, 0xFE60);
-canvas.drawString(sanitizeForTft(stations[currentStation].name), tx + 15, 32);
+drawClassicMarqueeLine(sanitizeForTft(stations[currentStation].name), 16, tx + 15, 32, tw - 15, 29, 22);
 } else {
 String stTitle = stations.empty() ? "Нет станций" : sanitizeForTft(stations[currentStation].name);
-canvas.drawString(stTitle, tx, 32);
+drawClassicMarqueeLine(stTitle, 16, tx, 32, tw, 29, 22);
 }
 if (!wifiOk) {
+canvas.setClipRect(tx - 2, 28, 320 - (tx - 2), 108);
 setRussianFont(16);
 canvas.setTextColor(TFT_RED);
 canvas.drawString("Нет связи Wi-Fi", tx, 64);
@@ -5272,23 +5602,13 @@ canvas.clearClipRect();
 return;
 }
 String mainLine = (trackName.length() > 0) ? sanitizeForTft(trackName) : "В эфире...";
-setRussianFont(20);
 canvas.setTextColor(TFT_WHITE);
-int textW = canvas.textWidth(mainLine);
-canvas.setClipRect(tx, 54, tw, 26);
-if (textW > tw) {
-  int cycle = textW + 36;
-  int x1 = tx - (marqueeOffset % cycle);
-  canvas.drawString(mainLine, x1, 57);
-  if (x1 + cycle < tx + tw) canvas.drawString(mainLine, x1 + cycle, 57);
-} else canvas.drawString(mainLine, tx, 57);
-canvas.setClipRect(tx, 82, tw, 22);
-setRussianFont(16);
+drawClassicMarqueeLine(mainLine, 20, tx, 57, tw, 54, 26);
 canvas.setTextColor(0xE73F);
 String subLine = (trackArtist.length() > 0)
-? trackArtist
-: (streamIcyDesc.length() > 0 ? streamIcyDesc : streamStationName);
-canvas.drawString(subLine, tx, 85);
+? sanitizeForTft(trackArtist)
+: sanitizeForTft(streamIcyDesc.length() > 0 ? streamIcyDesc : streamStationName);
+drawClassicMarqueeLine(subLine, 16, tx, 85, tw, 82, 22);
 canvas.setClipRect(tx, 108, tw, 24);
 setRussianFont(16);
 canvas.setTextColor(COL_ICE);
@@ -5324,6 +5644,7 @@ if (fw > 0) canvas.fillRoundRect(bx, by, min(bw, max(fw, 4)), bh, 3, fillCol);
 }
 void drawYandexPanelRight(bool wifiOk) {
 const int tx = 114, tw = 198;
+classicPanelNeedsScroll = false;
 canvas.setClipRect(tx - 2, 28, 320 - (tx - 2), 102);
 drawThemeBg(THEME_YANDEX, 28, 130);
 String srcTitle = "Яндекс Музыка";
@@ -5337,16 +5658,17 @@ statusCopy = ymStatusText;
 busyCopy   = ymBusy;
 if (netMutex) xSemaphoreGive(netMutex);
 canvas.setTextDatum(TL_DATUM);
-setRussianFont(16);
 canvas.setTextColor(YM_YELLOW);
 if (audioPaused) srcTitle = "ПАУЗА | " + srcTitle;
 bool ymCurFav = isCurrentItemFav();
 if (ymCurFav) {
 drawMiniStarIcon(tx, 33, 0xFE60);
-canvas.drawString(sanitizeForTft(srcTitle), tx + 15, 31);
+drawClassicMarqueeLine(sanitizeForTft(srcTitle), 16, tx + 15, 31, tw - 15, 29, 22);
 } else {
-canvas.drawString(sanitizeForTft(srcTitle), tx, 31);
+drawClassicMarqueeLine(sanitizeForTft(srcTitle), 16, tx, 31, tw, 29, 22);
 }
+canvas.setClipRect(tx - 2, 28, 320 - (tx - 2), 102);
+setRussianFont(16);
 if (!wifiOk) {
 canvas.setTextColor(TFT_RED);
 canvas.drawString("Нет связи Wi-Fi", tx, 62);
@@ -5382,20 +5704,10 @@ canvas.clearClipRect();
 return;
 }
 String mainLine = (trackName.length() > 0) ? sanitizeForTft(trackName) : "Нажмите Ввод";
-setRussianFont(20);
 canvas.setTextColor(TFT_WHITE);
-int textW = canvas.textWidth(mainLine);
-canvas.setClipRect(tx, 53, tw, 26);
-if (textW > tw) {
-  int cycle = textW + 36;
-  int x1 = tx - (marqueeOffset % cycle);
-  canvas.drawString(mainLine, x1, 56);
-  if (x1 + cycle < tx + tw) canvas.drawString(mainLine, x1 + cycle, 56);
-} else canvas.drawString(mainLine, tx, 56);
-canvas.setClipRect(tx, 81, tw, 22);
-setRussianFont(16);
+drawClassicMarqueeLine(mainLine, 20, tx, 56, tw, 53, 26);
 canvas.setTextColor(0xDEDB);
-canvas.drawString(sanitizeForTft(trackArtist), tx, 84);
+drawClassicMarqueeLine(sanitizeForTft(trackArtist), 16, tx, 84, tw, 81, 22);
 canvas.setClipRect(tx, 105, tw, 22);
 setRussianFont(16);
 canvas.setTextColor(0x94B2);
@@ -5520,10 +5832,10 @@ canvas.drawString(labels[i], px + 20, ry + 4);
 }
 void drawMailruPanelRight(bool wifiOk) {
 const int tx = 114, tw = 198;
+classicPanelNeedsScroll = false;
 canvas.setClipRect(tx - 2, 28, 320 - (tx - 2), 102);
 drawThemeBg(THEME_MAILRU, 28, 130);
 canvas.setTextDatum(TL_DATUM);
-setRussianFont(16);
 canvas.setTextColor(MR_CYAN);
 String header;
 if (mr.playIsMix && mrCurTrackFolder.length() > 0) {
@@ -5543,10 +5855,12 @@ else if (mrShuffle || mr.playIsMix) header = "[RND] " + header;
 bool mrCurFav = isCurrentItemFav();
 if (mrCurFav) {
 drawMiniStarIcon(tx, 33, 0xFE60);
-canvas.drawString(sanitizeForTft(header), tx + 15, 31);
+drawClassicMarqueeLine(sanitizeForTft(header), 16, tx + 15, 31, tw - 15, 29, 22);
 } else {
-canvas.drawString(sanitizeForTft(header), tx, 31);
+drawClassicMarqueeLine(sanitizeForTft(header), 16, tx, 31, tw, 29, 22);
 }
+canvas.setClipRect(tx - 2, 28, 320 - (tx - 2), 102);
+setRussianFont(16);
 if (!wifiOk) {
 canvas.setTextColor(TFT_RED);
 canvas.drawString("Нет связи Wi-Fi", tx, 62);
@@ -5580,21 +5894,11 @@ canvas.clearClipRect();
 return;
 }
 String mainLine = (trackName.length() > 0) ? sanitizeForTft(trackName) : "Облако Mail.ru";
-setRussianFont(20);
 canvas.setTextColor(TFT_WHITE);
-int textW = canvas.textWidth(mainLine);
-canvas.setClipRect(tx, 53, tw, 26);
-if (textW > tw) {
-  int cycle = textW + 36;
-  int x1 = tx - (marqueeOffset % cycle);
-  canvas.drawString(mainLine, x1, 56);
-  if (x1 + cycle < tx + tw) canvas.drawString(mainLine, x1 + cycle, 56);
-} else canvas.drawString(mainLine, tx, 56);
-canvas.setClipRect(tx, 81, tw, 22);
-setRussianFont(16);
+drawClassicMarqueeLine(mainLine, 20, tx, 56, tw, 53, 26);
 canvas.setTextColor(0xDEDB);
 String sub = (trackArtist.length() > 0) ? sanitizeForTft(trackArtist) : (trackAlbum.length() > 0 ? sanitizeForTft(trackAlbum) : "cloud.mail.ru");
-canvas.drawString(sub, tx, 84);
+drawClassicMarqueeLine(sub, 16, tx, 84, tw, 81, 22);
 canvas.setClipRect(tx, 105, tw, 22);
 setRussianFont(16);
 canvas.setTextColor(COL_ICE);
@@ -6168,7 +6472,7 @@ openApNow = true;
 break;
 }
 // Кнопка ВНИЗ: пропустить Wi-Fi и перейти в оффлайн MP3
-if (digitalRead(BTN_DOWN) == LOW && (now - startMs > 450)) {
+if (btnDown.isPressedRaw() && (now - startMs > 450)) {
 stopBootSound();
 activeMode = MODE_MP3;
 uiState    = STATE_MP3;
@@ -7177,9 +7481,7 @@ saveStandbySettings(true);
 // Сначала выключаем внешний усилитель, затем останавливаем I2S — без щелчка в колонках
 ampPendingOn = false;
 setAmpPower(false);
-#if ENABLE_AMP_CTRL
-delay(AMP_OFF_SETTLE_MS);
-#endif
+if (pinCfg.ampEn && pinCfg.ampPin >= 0) delay(AMP_OFF_SETTLE_MS);
 audio.stopSong();
 audioPaused = false;
 vuTargetL = vuTargetR = vuPeakTargetL = vuPeakTargetR = 0.0f;
@@ -7572,6 +7874,15 @@ String json;
 json.reserve(isRadio ? 16384 : 4096);
 json += "{";
 json += "\"fwVersion\":\"" + String(FW_VERSION) + "\",";
+json += "\"chipTemp\":" + String(sysChipTempC, 1) + ",";
+json += "\"cpu0\":" + String(sysCpuLoad0) + ",";
+json += "\"cpu1\":" + String(sysCpuLoad1) + ",";
+json += "\"freeDram\":" + String((unsigned long)ESP.getFreeHeap()) + ",";
+json += "\"totalDram\":" + String((unsigned long)ESP.getHeapSize()) + ",";
+json += "\"freePsram\":" + String((unsigned long)ESP.getFreePsram()) + ",";
+json += "\"totalPsram\":" + String((unsigned long)ESP.getPsramSize()) + ",";
+json += "\"uptimeSec\":" + String((unsigned long)(millis() / 1000UL)) + ",";
+json += "\"rssi\":" + String(WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0) + ",";
 json += "\"mode\":\"" + modeStr + "\",";
 json += "\"localMedia\":\"" + String(activeLocalUsb ? "usb" : "sd") + "\",";
 json += "\"sdMounted\":" + String(sdMounted ? "true" : "false") + ",";
@@ -7592,7 +7903,7 @@ json += "\"podTotal\":" + String((int)podcastSource.getEpisodeCount()) + ",";
 json += "\"standby\":" + String(uiState == STATE_STANDBY ? "true" : "false") + ",";
 json += "\"paused\":" + String(audioPaused ? "true" : "false") + ",";
 json += "\"curFav\":" + String(isCurrentItemFav() ? "true" : "false") + ",";
-json += "\"ampEnabled\":" + String(ENABLE_AMP_CTRL ? "true" : "false") + ",";
+json += "\"ampEnabled\":" + String((pinCfg.ampEn && pinCfg.ampPin >= 0) ? "true" : "false") + ",";
 json += "\"ampOn\":" + String(ampIsOn ? "true" : "false") + ",";
 json += "\"current\":" + String(currentStation) + ",";
 json += "\"mp3Current\":" + String(currentMp3) + ",";
@@ -8927,20 +9238,181 @@ needFullRedraw = true;
 server.send(200, "text/plain", "OK");
 });
 server.on("/api/amp/toggle", HTTP_POST, []() {
-#if ENABLE_AMP_CTRL
-if (uiState != STATE_STANDBY) {
+if (pinCfg.ampEn && pinCfg.ampPin >= 0 && uiState != STATE_STANDBY) {
 ampManualMute = !ampManualMute;
 ampPendingOn  = false;
 setAmpPower(!ampManualMute);
 showToast(ampManualMute ? "Усилитель ВЫКЛ" : "Усилитель ВКЛ", !ampManualMute);
 }
-#endif
 server.send(200, "text/plain", "OK");
 });
 server.on("/api/standby", HTTP_POST, []() {
 if (uiState == STATE_STANDBY) exitStandby();
 else enterStandby();
 server.send(200, "text/plain", "OK");
+});
+server.on("/api/pins", HTTP_GET, []() {
+  String j = "{";
+  j += "\"custom\":" + String(pinCustomLoaded ? "true" : "false") + ",";
+  j += "\"safeMode\":" + String(pinSafeModeActive ? "true" : "false") + ",";
+  j += "\"tftType\":" + String(pinCfg.tftType) + ",";
+  j += "\"tftFreqMhz\":" + String(pinCfg.tftFreqMhz) + ",";
+  j += "\"tftCs\":" + String(pinCfg.tftCs) + ",";
+  j += "\"tftDc\":" + String(pinCfg.tftDc) + ",";
+  j += "\"tftRst\":" + String(pinCfg.tftRst) + ",";
+  j += "\"tftBlk\":" + String(pinCfg.tftBlk) + ",";
+  j += "\"tftSclk\":" + String(pinCfg.tftSclk) + ",";
+  j += "\"tftMosi\":" + String(pinCfg.tftMosi) + ",";
+  j += "\"tftInvert\":" + String(pinCfg.tftInvert ? "true" : "false") + ",";
+  j += "\"tftRgb\":" + String(pinCfg.tftRgb ? "true" : "false") + ",";
+  j += "\"i2sBclk\":" + String(pinCfg.i2sBclk) + ",";
+  j += "\"i2sLrc\":" + String(pinCfg.i2sLrc) + ",";
+  j += "\"i2sDout\":" + String(pinCfg.i2sDout) + ",";
+  j += "\"ampEn\":" + String(pinCfg.ampEn ? "true" : "false") + ",";
+  j += "\"ampPin\":" + String(pinCfg.ampPin) + ",";
+  j += "\"ampHigh\":" + String(pinCfg.ampHigh ? "true" : "false") + ",";
+  j += "\"sdShared\":" + String(pinCfg.sdShared ? "true" : "false") + ",";
+  j += "\"sdCs\":" + String(pinCfg.sdCs) + ",";
+  j += "\"sdSck\":" + String(pinCfg.sdSck) + ",";
+  j += "\"sdMosi\":" + String(pinCfg.sdMosi) + ",";
+  j += "\"sdMiso\":" + String(pinCfg.sdMiso) + ",";
+  j += "\"enc1En\":" + String(pinCfg.enc1En ? "true" : "false") + ",";
+  j += "\"enc1Clk\":" + String(pinCfg.enc1Clk) + ",";
+  j += "\"enc1Dt\":" + String(pinCfg.enc1Dt) + ",";
+  j += "\"enc1Sw\":" + String(pinCfg.enc1Sw) + ",";
+  j += "\"enc1Steps\":" + String(pinCfg.enc1Steps) + ",";
+  j += "\"enc1Rev\":" + String(pinCfg.enc1Rev ? "true" : "false") + ",";
+  j += "\"enc2En\":" + String(pinCfg.enc2En ? "true" : "false") + ",";
+  j += "\"enc2Clk\":" + String(pinCfg.enc2Clk) + ",";
+  j += "\"enc2Dt\":" + String(pinCfg.enc2Dt) + ",";
+  j += "\"enc2Sw\":" + String(pinCfg.enc2Sw) + ",";
+  j += "\"enc2Rev\":" + String(pinCfg.enc2Rev ? "true" : "false") + ",";
+  j += "\"btnUp\":" + String(pinCfg.btnUp) + ",";
+  j += "\"btnDown\":" + String(pinCfg.btnDown) + ",";
+  j += "\"btnOk\":" + String(pinCfg.btnOk) + ",";
+  j += "\"btnPwr\":" + String(pinCfg.btnPwr) + ",";
+  j += "\"irEn\":" + String(pinCfg.irEn ? "true" : "false") + ",";
+  j += "\"irPin\":" + String(pinCfg.irPin) + ",";
+  j += "\"ledPin\":" + String(pinCfg.ledPin);
+  j += "}";
+  server.send(200, "application/json", j);
+});
+server.on("/api/pins", HTTP_POST, []() {
+  PinConfig nc = pinCfg;
+  auto argInt = [&](const char* k, int defVal) -> int {
+    return server.hasArg(k) ? server.arg(k).toInt() : defVal;
+  };
+  auto argBool = [&](const char* k, bool defVal) -> bool {
+    if (!server.hasArg(k)) return defVal;
+    String v = server.arg(k);
+    return (v == "1" || v == "true");
+  };
+  nc.tftType    = (uint8_t)constrain(argInt("tftType", nc.tftType), 0, 3);
+  nc.tftFreqMhz = (uint8_t)constrain(argInt("tftFreqMhz", nc.tftFreqMhz), 10, 80);
+  nc.tftCs      = (int8_t)argInt("tftCs", nc.tftCs);
+  nc.tftDc      = (int8_t)argInt("tftDc", nc.tftDc);
+  nc.tftRst     = (int8_t)argInt("tftRst", nc.tftRst);
+  nc.tftBlk     = (int8_t)argInt("tftBlk", nc.tftBlk);
+  nc.tftSclk    = (int8_t)argInt("tftSclk", nc.tftSclk);
+  nc.tftMosi    = (int8_t)argInt("tftMosi", nc.tftMosi);
+  nc.tftInvert  = argBool("tftInvert", nc.tftInvert);
+  nc.tftRgb     = argBool("tftRgb", nc.tftRgb);
+  nc.i2sBclk    = (int8_t)argInt("i2sBclk", nc.i2sBclk);
+  nc.i2sLrc     = (int8_t)argInt("i2sLrc", nc.i2sLrc);
+  nc.i2sDout    = (int8_t)argInt("i2sDout", nc.i2sDout);
+  nc.ampEn      = argBool("ampEn", nc.ampEn);
+  nc.ampPin     = (int8_t)argInt("ampPin", nc.ampPin);
+  nc.ampHigh    = argBool("ampHigh", nc.ampHigh);
+  nc.sdShared   = argBool("sdShared", nc.sdShared);
+  nc.sdCs       = (int8_t)argInt("sdCs", nc.sdCs);
+  nc.sdSck      = (int8_t)argInt("sdSck", nc.sdSck);
+  nc.sdMosi     = (int8_t)argInt("sdMosi", nc.sdMosi);
+  nc.sdMiso     = (int8_t)argInt("sdMiso", nc.sdMiso);
+  nc.enc1En     = argBool("enc1En", nc.enc1En);
+  nc.enc1Clk    = (int8_t)argInt("enc1Clk", nc.enc1Clk);
+  nc.enc1Dt     = (int8_t)argInt("enc1Dt", nc.enc1Dt);
+  nc.enc1Sw     = (int8_t)argInt("enc1Sw", nc.enc1Sw);
+  nc.enc1Steps  = (argInt("enc1Steps", nc.enc1Steps) == 2) ? 2 : 4;
+  nc.enc1Rev    = argBool("enc1Rev", nc.enc1Rev);
+  nc.enc2En     = argBool("enc2En", nc.enc2En);
+  nc.enc2Clk    = (int8_t)argInt("enc2Clk", nc.enc2Clk);
+  nc.enc2Dt     = (int8_t)argInt("enc2Dt", nc.enc2Dt);
+  nc.enc2Sw     = (int8_t)argInt("enc2Sw", nc.enc2Sw);
+  nc.enc2Rev    = argBool("enc2Rev", nc.enc2Rev);
+  nc.btnUp      = (int8_t)argInt("btnUp", nc.btnUp);
+  nc.btnDown    = (int8_t)argInt("btnDown", nc.btnDown);
+  nc.btnOk      = (int8_t)argInt("btnOk", nc.btnOk);
+  nc.btnPwr     = (int8_t)argInt("btnPwr", nc.btnPwr);
+  nc.irEn       = argBool("irEn", nc.irEn);
+  nc.irPin      = (int8_t)argInt("irPin", nc.irPin);
+  nc.ledPin     = (int8_t)argInt("ledPin", nc.ledPin);
+
+  struct PinEntry { const char* name; int8_t pin; bool allowOff; bool sharedSpiLine; };
+  PinEntry list[] = {
+    {"TFT_CS", nc.tftCs, true, false}, {"TFT_DC", nc.tftDc, false, false},
+    {"TFT_RST", nc.tftRst, true, false}, {"TFT_BLK", nc.tftBlk, true, false},
+    {"TFT_SCLK", nc.tftSclk, false, false}, {"TFT_MOSI", nc.tftMosi, false, false},
+    {"I2S_BCLK", nc.i2sBclk, false, false}, {"I2S_LRC", nc.i2sLrc, false, false},
+    {"I2S_DOUT", nc.i2sDout, false, false},
+    {"AMP_PIN", nc.ampEn ? nc.ampPin : (int8_t)-1, true, false},
+    {"SD_CS", nc.sdCs, true, false},
+    {"SD_SCK", nc.sdSck, true, nc.sdShared},
+    {"SD_MOSI", nc.sdMosi, true, nc.sdShared},
+    {"SD_MISO", nc.sdMiso, true, false},
+    {"ENC1_CLK", nc.enc1En ? nc.enc1Clk : (int8_t)-1, true, false},
+    {"ENC1_DT", nc.enc1En ? nc.enc1Dt : (int8_t)-1, true, false},
+    {"ENC1_SW", nc.enc1En ? nc.enc1Sw : (int8_t)-1, true, false},
+    {"ENC2_CLK", nc.enc2En ? nc.enc2Clk : (int8_t)-1, true, false},
+    {"ENC2_DT", nc.enc2En ? nc.enc2Dt : (int8_t)-1, true, false},
+    {"ENC2_SW", nc.enc2En ? nc.enc2Sw : (int8_t)-1, true, false},
+    {"BTN_UP", nc.btnUp, true, false}, {"BTN_DOWN", nc.btnDown, true, false},
+    {"BTN_OK", nc.btnOk, true, false}, {"BTN_PWR", nc.btnPwr, true, false},
+    {"IR_PIN", nc.irEn ? nc.irPin : (int8_t)-1, true, false},
+    {"LED_PIN", nc.ledPin, true, false}
+  };
+  const int nList = (int)(sizeof(list) / sizeof(list[0]));
+  for (int i = 0; i < nList; ++i) {
+    if (!isValidEsp32S3Gpio(list[i].pin, list[i].allowOff)) {
+      server.send(400, "text/plain; charset=utf-8",
+        String("Недопустимый GPIO для ") + list[i].name + " (" + String(list[i].pin) + "). Запрещены 22..37 (Flash/PSRAM) и >48.");
+      return;
+    }
+  }
+  for (int i = 0; i < nList; ++i) {
+    if (list[i].pin < 0) continue;
+    for (int j = i + 1; j < nList; ++j) {
+      if (list[j].pin < 0 || list[i].pin != list[j].pin) continue;
+      if (list[j].sharedSpiLine &&
+          ((strcmp(list[j].name, "SD_SCK") == 0 && strcmp(list[i].name, "TFT_SCLK") == 0) ||
+           (strcmp(list[j].name, "SD_MOSI") == 0 && strcmp(list[i].name, "TFT_MOSI") == 0))) {
+        continue;
+      }
+      server.send(400, "text/plain; charset=utf-8",
+        String("Конфликт пинов: GPIO ") + String(list[i].pin) + " назначен сразу на " + list[i].name + " и " + list[j].name);
+      return;
+    }
+  }
+  savePinConfig(nc);
+  // Синхронизируем инверсию дисплея в настройках
+  tftInvert = nc.tftInvert;
+  saveSourceSettings();
+  rtcPinBootStrikes = 0;
+  server.send(200, "text/plain; charset=utf-8", "OK");
+  ampPendingOn = false;
+  setAmpPower(false);
+  audio.stopSong();
+  delay(450);
+  ESP.restart();
+});
+server.on("/api/pins/reset", HTTP_POST, []() {
+  resetPinConfigNvs();
+  rtcPinBootStrikes = 0;
+  server.send(200, "text/plain; charset=utf-8", "OK");
+  ampPendingOn = false;
+  setAmpPower(false);
+  audio.stopSong();
+  delay(450);
+  ESP.restart();
 });
 server.on("/api/reboot", HTTP_POST, []() {
 if (activeMode == MODE_LBOOK) {
@@ -9375,7 +9847,9 @@ void drawMusicScreensaver() {
   }
   if (stationName.length() == 0) stationName = "INTERNET RADIO";
 
-  if (showCoverArt) {
+  if (screensaverMode == SCREEN_DIM_FLOAT_CLOCK) {
+    drawScreensaverFloatClockCover(fullTitle.c_str());
+  } else if (showCoverArt) {
     drawScreensaverCoverArt(phase, levelL, levelR, fullTitle.c_str());
   } else if (skin < SKIN_COUNT) {
     drawMusicScreensaverSkin(skin, phase, levelL, levelR, fullTitle.c_str(), stationName.c_str());
@@ -10073,20 +10547,15 @@ drawBottomBar(th);
 tft.setClipRect(0, hasProg ? 131 : 140, 320, hasProg ? 109 : 100);
 canvas.pushSprite(0, 0);
 tft.clearClipRect();
-if (activeAudio && trackName.length() > 0) {
-setRussianFont(20);
-int textW = canvas.textWidth(sanitizeForTft(trackName));
-const int maxW = 198;
-if (textW > maxW && millis() >= marqueePauseUntil) {
-int cycle = textW + 36;
-marqueeOffset = (marqueeOffset + 2) % cycle;
+if (classicPanelNeedsScroll && millis() >= marqueePauseUntil) {
+marqueeOffset += 2;
+if (marqueeOffset >= 1000000) marqueeOffset = 0;
 if (uiState == STATE_YANDEX) drawYandexPanelRight(true);
 else if (uiState == STATE_MAILRU) drawMailruPanelRight(true);
 else drawTrackPanelRight(true);
-tft.setClipRect(112, 52, 202, 28);
+tft.setClipRect(112, 28, 202, 78);
 canvas.pushSprite(0, 0);
 tft.clearClipRect();
-}
 }
 } else if (uiState == STATE_MP3) {
 drawWinampLcdBox();
@@ -10179,9 +10648,7 @@ duty = (uint8_t)(127.5f - 127.5f * cosf(phase * 6.2831853f));
 #if !STANDBY_LED_ACTIVE_HIGH
 duty = 255 - duty;
 #endif
-#if STANDBY_LED_PIN >= 0
-ledcWrite(STANDBY_LED_PIN, duty);
-#endif
+if (pinCfg.ledPin >= 0) ledcWrite(pinCfg.ledPin, duty);
 }
 void loadStartupSettings() {
   prefs.begin("startup", true);
@@ -10384,9 +10851,10 @@ static const char* const names[] = {
   "Катушка", "Spectrum", "Винил", "Dual VU", "Outrun",
   "Outrun Drive", "Outrun: Smoke", "Outrun Natural",
   "Rainy Balcony", "Boombox Room", "Pixel Campfire",
-  "Обложка + VU", "Случайно (2 мин)", "Затемнение", "Выкл."
+  "Обложка + VU", "Случайно (2 мин)", "Затемнение", "Выкл.",
+  "Часы + обложка"
 };
-return names[constrain(mode, SCREEN_DIM_REEL, SCREEN_DIM_OFF)];
+return names[constrain(mode, SCREEN_DIM_REEL, SCREEN_DIM_FLOAT_CLOCK)];
 }
 int screenDimTimeoutIndex(int seconds) {
 seconds = normalizeScreenDimSeconds(seconds);
@@ -10421,7 +10889,7 @@ if (seconds == 60) return "1 минута";
 return "5 минут";
 }
 bool isScreensaverModeSupported(int mode) {
-return mode >= SCREEN_DIM_REEL && mode <= SCREEN_DIM_RANDOM;
+return (mode >= SCREEN_DIM_REEL && mode <= SCREEN_DIM_RANDOM) || mode == SCREEN_DIM_FLOAT_CLOCK;
 }
 uint8_t activeScreensaverMode() {
 const int source = constrain((int)activeMode, (int)MODE_RADIO, (int)MODE_LBOOK);
@@ -10432,7 +10900,7 @@ switch (screenDimDropdownKind) {
   case SCREEN_DIM_DROPDOWN_DIM_TIMER: return 11;
   case SCREEN_DIM_DROPDOWN_SAVER_TIMER: return 4;
   case SCREEN_DIM_DROPDOWN_SOURCE: return 5;
-  case SCREEN_DIM_DROPDOWN_STYLE: return SCREEN_DIM_RANDOM + 1;
+  case SCREEN_DIM_DROPDOWN_STYLE: return SCREEN_DIM_RANDOM + 2;
   default: return 1;
 }
 }
@@ -10447,7 +10915,7 @@ switch (screenDimDropdownKind) {
     return names[constrain(option, 0, 4)];
   }
   case SCREEN_DIM_DROPDOWN_STYLE:
-    return screenDimModeName(option);
+    return screenDimModeName(option == (SCREEN_DIM_RANDOM + 1) ? SCREEN_DIM_FLOAT_CLOCK : option);
   default:
     return "";
 }
@@ -10617,7 +11085,7 @@ sdAutoAdvanceFolder = prefs.getBool("advFolder", false);
 sourceMenuStyle = prefs.getUChar("menuStyle", 0);
 if (sourceMenuStyle > 3) sourceMenuStyle = 0;
 tftRotate180 = prefs.getBool("tftRot180", false);
-tftInvert    = prefs.getBool("tftInvert", TFT_INVERT);
+tftInvert    = prefs.getBool("tftInvert", pinCfg.tftInvert);
 tft.setRotation(tftRotate180 ? 3 : 1);
 tft.invertDisplay(tftInvert);
 for (int i = 0; i < 7; ++i) {
@@ -11951,6 +12419,7 @@ irLearning = false;
 showToast("Обучение отменено", false);
 needFullRedraw = true;
 }
+if (!pinCfg.irEn || pinCfg.irPin < 0) return;
 if (!IrReceiver.decode()) return;
 IRData d = IrReceiver.decodedIRData;
 bool isRepeat = (d.flags & IRDATA_FLAGS_IS_REPEAT) != 0;
@@ -11999,28 +12468,27 @@ handleIrAction(action);
 }
 #endif
 void setup() {
-initAmpPower(); // Сразу держим внешний усилитель выключенным до старта I2S (без щелчка)
 Serial.begin(115200);
-delay(500);
+loadPinConfig(); // Загружаем пины из NVS (или по умолчанию + защита от boot-loop / BOOT-сброс)
+initAmpPower();  // Сразу держим внешний усилитель выключенным до старта I2S (без щелчка)
+delay(300);
 if (psramFound()) {
 int tlsAllocatorResult = mbedtls_platform_set_calloc_free(tlsMbedtlsCalloc, tlsMbedtlsFree);
 if (tlsAllocatorResult != 0) {
 Serial.printf("[TLS] Failed to install mbedTLS allocator: %d\n", tlsAllocatorResult);
 }
 }
-#if STANDBY_LED_PIN >= 0
-standbyLedPwmReady = ledcAttach(STANDBY_LED_PIN, 5000, 8);
+if (pinCfg.ledPin >= 0) {
+standbyLedPwmReady = ledcAttach(pinCfg.ledPin, 5000, 8);
 if (standbyLedPwmReady) {
-ledcWrite(STANDBY_LED_PIN, STANDBY_LED_ACTIVE_HIGH ? 0 : 255);
+ledcWrite(pinCfg.ledPin, STANDBY_LED_ACTIVE_HIGH ? 0 : 255);
 } else {
 Serial.println("[LED] Не удалось включить PWM светодиода ожидания");
 }
-#endif
-btnUp.begin();
-btnDown.begin();
-btnOk.begin();
-btnPwr.begin();
+}
+applyButtonPins();
 initEncoder();
+tft.initPanel(pinCfg);
 tft.init();
 tft.setRotation(1);
 tft.setBrightness(ACTIVE_BRIGHT);
@@ -12065,7 +12533,9 @@ if (startupMode == 0 && lastPlaybackValid) {
 if (!sourceEnabled[(int)activeMode]) { for(int i=0;i<6;i++) if(sourceEnabled[i]) { activeMode=(AppMode)i; break; } }
 #if ENABLE_IR_REMOTE
 loadIrBindings();
-IrReceiver.begin(IR_RECEIVE_PIN, DISABLE_LED_FEEDBACK);
+if (pinCfg.irEn && pinCfg.irPin >= 0) {
+  IrReceiver.begin(pinCfg.irPin, DISABLE_LED_FEEDBACK);
+}
 #endif
 #if ENABLE_USB_HOST
 USBHost.setCore(0);
@@ -12118,7 +12588,7 @@ audio.setConnectionTimeout(2500, 6000);
 // с декодированием. Раньше оба были на ядре 1 — станции с битрейтом >120 кбит/с
 // заикались из-за нехватки CPU на одном ядре.
 audio.setAudioTaskCore(0);
-audio.setPinout(I2S_BCLK, I2S_LRC, I2S_DOUT);
+audio.setPinout(pinCfg.i2sBclk, pinCfg.i2sLrc, pinCfg.i2sDout);
 audio.setVolume(volume);
 applyEqualizerSettings();
 // Старый ЭЛТ-монитор -> BIOS POST -> Windows XP (~3 с, мелодия на последней секунде)
@@ -12136,6 +12606,9 @@ if (!coverJpgBuf) {
 if (netMutex) {
 xTaskCreatePinnedToCore(netBackgroundTask, "netBgTask", 16384, nullptr, 1, nullptr, 1);
 }
+esp_register_freertos_idle_hook_for_cpu(sysIdleHook0, 0);
+esp_register_freertos_idle_hook_for_cpu(sysIdleHook1, 1);
+sysChipTempC = temperatureRead();
 if (standbyOnBoot) {
   // Спящий режим имеет приоритет над любым выбранным режимом запуска,
   // но Wi-Fi обязательно поднимаем в фоне (для NTP-часов, веб-интерфейса и выхода из сна).
@@ -12222,6 +12695,7 @@ static int spokenProgressiveSeek(int dir) {
   return delta;
 }
 void loop() {
+serviceSystemMonitor();
 #if ENABLE_USB_HOST
 serviceUsbHost();
 #endif
@@ -12608,14 +13082,16 @@ int encDelta = readEncoderDetents();
 // --- Инъекция команд ИК-пульта и 2-го энкодера в общий тракт управления ---
 int irUpSteps   = irInjectUpSteps;
 int irDownSteps = irInjectDownSteps;
-#if ENABLE_ENCODER2
 int enc2Delta = readEncoder2Detents();
 if (enc2Delta != 0) {
   noteUserActivity();
   if (enc2Delta > 0) irUpSteps += enc2Delta;
   else irDownSteps += -enc2Delta;
 }
-#endif
+if (!pinBootStrikesCleared && millis() > 15000UL) {
+  pinBootStrikesCleared = true;
+  rtcPinBootStrikes = 0;
+}
 BtnEvent irOkEv = irInjectOkEv;
 irInjectUpSteps   = 0;
 irInjectDownSteps = 0;
@@ -13233,7 +13709,8 @@ if (screenDimModeDropdownOpen) {
   } else if (screenDimDropdownKind == SCREEN_DIM_DROPDOWN_SOURCE) {
     screenDimSettingsSource = screenDimDropdownCursor;
   } else if (screenDimDropdownKind == SCREEN_DIM_DROPDOWN_STYLE) {
-    sourceScreensaverMode[screenDimSettingsSource] = (uint8_t)screenDimDropdownCursor;
+    sourceScreensaverMode[screenDimSettingsSource] =
+      (uint8_t)(screenDimDropdownCursor == (SCREEN_DIM_RANDOM + 1) ? SCREEN_DIM_FLOAT_CLOCK : screenDimDropdownCursor);
     saveSourceSettings();
   }
   screenDimModeDropdownOpen = false;
@@ -13261,7 +13738,8 @@ if (screenDimModeDropdownOpen) {
   screenDimModeDropdownOpen = true;
 } else if (screenDimCursor == 5) {
   screenDimDropdownKind = SCREEN_DIM_DROPDOWN_STYLE;
-  screenDimDropdownCursor = sourceScreensaverMode[screenDimSettingsSource];
+  uint8_t curStyle = sourceScreensaverMode[screenDimSettingsSource];
+  screenDimDropdownCursor = (curStyle == SCREEN_DIM_FLOAT_CLOCK) ? (SCREEN_DIM_RANDOM + 1) : curStyle;
   screenDimModeDropdownOpen = true;
 } else {
   screenDimModeDropdownOpen = false;

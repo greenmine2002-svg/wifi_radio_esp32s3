@@ -87,20 +87,23 @@ void renderSkin0_Studio(LovyanGFX &gfx, const PlayerState &st) {
 
   gfx.drawFastVLine(114, 30, 146, GRID);
 
-  gfx.setTextDatum(lgfx::top_left);
   gfx.setTextColor(ACCENT, BG);
-  setSkinFont(gfx, 12);
-  gfx.drawString(st.artist.substring(0, 30), 122, 30);
+  gfx.setClipRect(122, 27, 188, 16);
+  drawSkinMarquee(gfx, st.artist, 12, 122, 35, 188, 1);
+  gfx.clearClipRect();
 
   gfx.setTextColor(TFT_WHITE, BG);
-  gfx.setClipRect(122, 43, 188, 24);
-  drawSkinMarquee(gfx, st.title, 20, 122, 53, 185);
+  gfx.setClipRect(122, 43, 188, 22);
+  drawSkinMarquee(gfx, st.title, 20, 122, 53, 188, 0);
+  gfx.clearClipRect();
+
+  gfx.setTextColor(MUTED, BG);
+  gfx.setClipRect(122, 63, 188, 14);
+  drawSkinMarquee(gfx, st.album, 12, 122, 70, 188, 2);
   gfx.clearClipRect();
 
   gfx.setTextDatum(lgfx::top_left);
   setSkinFont(gfx, 12);
-  gfx.setTextColor(MUTED, BG);
-  gfx.drawString(st.album.substring(0, 30), 122, 63);
 
   gfx.fillRect(122, 78, 188, 3, GRID);
   if (st.durationSec > 0) {
@@ -230,16 +233,14 @@ void renderSkin1_Player(LovyanGFX &gfx, const PlayerState &st) {
   gfx.setTextColor(ACCENT, CARD);
   gfx.drawString(rightInfo, 312, 8);
 
-  drawAlbumCover(gfx, st, 12, 34, 116, 0x0000U, CARD, ACCENT);
+  const int coverSize = 109;
+  const int coverX = 12;
+  const int coverY = 46; // низ обложки (155) на уровне середины спектра (134..175)
+  drawAlbumCover(gfx, st, coverX, coverY, coverSize, 0x0000U, CARD, ACCENT);
 
-  gfx.setTextColor(TFT_WHITE, BG);
-  gfx.setClipRect(140, 32, 174, 26);
-  drawSkinMarquee(gfx, st.title, 20, 140, 45, 172);
-  gfx.clearClipRect();
+  const int tx = coverX + coverSize + 12; // 133
+  const int tw = 312 - tx;                // 179
 
-  gfx.setTextDatum(lgfx::top_left);
-  setSkinFont(gfx, 12);
-  gfx.setTextColor(TFT_LIGHTGREY, BG);
   auto trimUtf8 = [&](String s, int maxW) -> String {
     if (gfx.textWidth(s) <= maxW) return s;
     while (s.length() > 0 && gfx.textWidth(s + "...") > maxW) {
@@ -249,24 +250,101 @@ void renderSkin1_Player(LovyanGFX &gfx, const PlayerState &st) {
     }
     return s + "...";
   };
-  gfx.drawString(trimUtf8(st.artist, 172), 140, 60);
+
+  auto wrapTwoLines = [&](const String &src, int maxW, String &l1, String &l2) {
+    l1 = "";
+    l2 = "";
+    if (src.length() == 0) return;
+    if (gfx.textWidth(src) <= maxW) {
+      l1 = src;
+      return;
+    }
+    int pos = 0;
+    int len = (int)src.length();
+    int lastBreak = -1;
+    while (pos < len) {
+      int nextSpace = src.indexOf(' ', pos);
+      int wordEnd = (nextSpace < 0) ? len : nextSpace;
+      String cand = src.substring(0, wordEnd);
+      if (gfx.textWidth(cand) <= maxW) {
+        lastBreak = wordEnd;
+        if (nextSpace < 0) break;
+        pos = nextSpace + 1;
+      } else {
+        break;
+      }
+    }
+    if (lastBreak > 0) {
+      l1 = src.substring(0, lastBreak);
+      int restStart = lastBreak;
+      while (restStart < len && src[restStart] == ' ') restStart++;
+      if (restStart < len) l2 = trimUtf8(src.substring(restStart), maxW);
+    } else {
+      // Одно длинное слово без пробелов — переносим по UTF-8 границе
+      size_t cut = src.length();
+      while (cut > 0) {
+        size_t prev = cut - 1;
+        while (prev > 0 && (((uint8_t)src[prev] & 0xC0) == 0x80)) prev--;
+        if (gfx.textWidth(src.substring(0, prev)) <= maxW) {
+          cut = prev;
+          break;
+        }
+        cut = prev;
+      }
+      if (cut == 0) cut = 1;
+      l1 = src.substring(0, cut);
+      if ((int)cut < len) l2 = trimUtf8(src.substring(cut), maxW);
+    }
+  };
+
+  // Название трека (16 px, до 2 строк)
+  gfx.setTextDatum(lgfx::top_left);
+  setSkinFont(gfx, 16);
+  gfx.setTextColor(TFT_WHITE, BG);
+  String t1, t2;
+  wrapTwoLines(st.title, tw, t1, t2);
+  const int titleY = (t2.length() > 0) ? 35 : 41;
+  gfx.drawString(t1, tx, titleY);
+  if (t2.length() > 0) {
+    gfx.drawString(t2, tx, titleY + 18);
+  }
+
+  // Исполнитель (12 px, до 2 строк)
+  setSkinFont(gfx, 12);
+  gfx.setTextColor(TFT_LIGHTGREY, BG);
+  const int artistY = (t2.length() > 0) ? 73 : 69;
+  String a1, a2;
+  wrapTwoLines(st.artist, tw, a1, a2);
+  gfx.drawString(a1, tx, artistY);
+  if (a2.length() > 0) {
+    gfx.drawString(a2, tx, artistY + 14);
+  }
+
+  // Альбом (1 строка)
   if (st.album.length() > 0) {
-    gfx.drawString(trimUtf8("Альбом: " + st.album, 172), 140, 74);
+    const int albumY = (a2.length() > 0) ? (artistY + 29) : max(98, artistY + 16);
+    gfx.setTextColor(0x94B2U, BG);
+    gfx.drawString(trimUtf8("Альбом: " + st.album, tw), tx, albumY);
   }
 
+  // Спектр справа от обложки (низ Y=175, высота до 41 px)
   for (int i = 0; i < 16; i++) {
-    int h = map(st.spectrum[i], 0, 100, 2, 48);
-    gfx.fillRect(140 + i * 10, 148 - h, 7, h, (i % 2 == 0) ? CYAN : ACCENT);
+    int h = map(st.spectrum[i], 0, 100, 2, 41);
+    gfx.fillRect(tx + i * 11, 175 - h, 8, h, (i % 2 == 0) ? CYAN : ACCENT);
   }
 
-  gfx.drawFastHLine(12, 166, 296, 0x39E7U);
+  // Полоса прогресса (Y=201)
+  gfx.drawFastHLine(12, 201, 296, 0x39E7U);
   if (st.durationSec > 0) {
     int pw = map(st.elapsedSec, 0, st.durationSec, 0, 296);
-    gfx.fillRect(12, 165, pw, 3, ACCENT);
+    gfx.fillRect(12, 200, pw, 3, ACCENT);
   }
+
+  // Время и иконки транспорта (Y=223)
+  gfx.setTextDatum(lgfx::middle_left);
   gfx.setTextColor(TFT_LIGHTGREY, BG);
-  gfx.drawString(fmtTime(st.elapsedSec) + " / " + fmtTime(st.durationSec), 12, 182);
-  drawTransportIcons(gfx, 190, 186, st.isPlaying, TFT_WHITE);
+  gfx.drawString(fmtTime(st.elapsedSec) + " / " + fmtTime(st.durationSec), 12, 223);
+  drawTransportIcons(gfx, 190, 223, st.isPlaying, TFT_WHITE);
 }
 
 void renderSkin1_Playlist(LovyanGFX &gfx, const PlayerState &st) {

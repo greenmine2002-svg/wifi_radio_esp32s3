@@ -4,13 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       display:
-        description: "Контроллер дисплея 2.4\" 320x240"
+        description: "Контроллер дисплея (240x320 или 320x480 с авто-масштабом)"
         required: true
         type: choice
         default: ST7789V
         options:
           - ST7789V
           - ILI9341
+          - ILI9488_480x320
+          - ST7796_480x320
       tft_pins:
         description: "TFT пины (CS DC RST BLK SCLK MOSI INVERT RGB)"
         required: true
@@ -148,7 +150,13 @@ jobs:
           add("IR_RECEIVE_PIN", bt.get("IR_PIN"))
           add("STANDBY_LED_PIN", bt.get("LED"))
 
-          pio_env = "esp32s3_ili9341" if os.environ["IN_DISPLAY"] == "ILI9341" else "esp32s3"
+          env_map = {
+              "ST7789V": "esp32s3",
+              "ILI9341": "esp32s3_ili9341",
+              "ILI9488_480x320": "esp32s3_ili9488",
+              "ST7796_480x320": "esp32s3_st7796",
+          }
+          pio_env = env_map.get(os.environ["IN_DISPLAY"], "esp32s3")
           flags_str = " ".join(flags)
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:

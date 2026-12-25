@@ -407,12 +407,12 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     /* Hi-Fi дека управления воспроизведением */
     .ctrl-bar {
       display: none;
-      gap: 6px;
+      gap: 7px;
       margin-bottom: 11px;
-      padding: 6px;
+      padding: 7px;
       background: linear-gradient(180deg, #0b1628 0%, #0f1e36 100%);
       border: 1px solid #1e3354;
-      border-radius: 13px;
+      border-radius: 14px;
       box-shadow: inset 0 1px 0 rgba(255,255,255,0.04), 0 4px 10px rgba(0,0,0,0.28);
     }
     .ctrl-bar.show { display: flex; }
@@ -420,19 +420,19 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       position: relative;
       flex: 1;
       min-width: 0;
-      min-height: 46px;
+      min-height: 58px;
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 3px;
-      padding: 6px 3px;
-      border-radius: 9px;
+      gap: 4px;
+      padding: 8px 4px;
+      border-radius: 11px;
       background: linear-gradient(180deg, #253d63 0%, #182944 100%);
       border: 1px solid #335282;
       box-shadow: inset 0 1px 0 rgba(255,255,255,0.12), 0 2px 5px rgba(0,0,0,0.32);
       color: #e2e8f0;
-      font-size: 0.74rem;
+      font-size: 0.8rem;
       font-weight: 600;
       letter-spacing: 0.01em;
       cursor: pointer;
@@ -440,8 +440,8 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       transition: transform .08s, filter .15s, border-color .15s;
     }
     .ctrl-bar button svg {
-      width: 17px;
-      height: 17px;
+      width: 21px;
+      height: 21px;
       fill: currentColor;
       flex-shrink: 0;
     }
@@ -528,15 +528,15 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     .vol-actions button {
       flex: 1 1 0;
       min-width: 0;
-      height: 40px;
-      min-height: 40px;
+      height: 48px;
+      min-height: 48px;
       padding: 0 8px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 5px;
-      border-radius: 9px;
-      font-size: 0.83rem;
+      gap: 6px;
+      border-radius: 10px;
+      font-size: 0.88rem;
       font-weight: 600;
       line-height: 1;
       white-space: nowrap;
@@ -544,8 +544,8 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       box-shadow: inset 0 1px 0 rgba(255,255,255,0.14), 0 2px 4px rgba(0,0,0,0.3);
     }
     .vol-actions button svg {
-      width: 15px;
-      height: 15px;
+      width: 18px;
+      height: 18px;
       fill: currentColor;
       flex-shrink: 0;
     }
@@ -865,7 +865,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     .book-transport {
       display: grid;
       grid-template-columns: 1fr 1fr 1.35fr 1fr 1fr;
-      gap: 6px;
+      gap: 7px;
       margin-bottom: 10px;
     }
     .book-tr-btn {
@@ -873,15 +873,15 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       align-items: center;
       justify-content: center;
       gap: 4px;
-      min-height: 42px;
-      border-radius: 10px;
+      min-height: 54px;
+      border-radius: 11px;
       border: 1px solid #4d3b25;
       background: #231c15;
       color: #f0dfc4;
-      font-size: 0.85rem;
+      font-size: 0.92rem;
       font-weight: 600;
       cursor: pointer;
-      padding: 6px 4px;
+      padding: 8px 4px;
     }
     .book-tr-btn:active { background: #33281d; transform: scale(0.97); }
     .book-tr-btn.main {
@@ -889,7 +889,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       border-color: #e6c07b;
       color: #1a130b;
     }
-    .book-tr-btn.main svg { width: 20px; height: 20px; fill: currentColor; }
+    .book-tr-btn.main svg { width: 24px; height: 24px; fill: currentColor; }
     .book-add-row { display: flex; gap: 6px; margin-bottom: 6px; }
     .book-add-row input { flex: 1; min-width: 0; }
     .book-status-line {
@@ -1075,6 +1075,16 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       touch-action: manipulation;
     }
     details summary::-webkit-details-marker { display: none; }
+    .pin-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-top: 8px; }
+    .pin-field { display: flex; flex-direction: column; gap: 3px; font-size: 0.8rem; color: var(--muted); }
+    .pin-field input[type="number"], .pin-field select {
+      width: 100%; background: #0f1d33; border: 1px solid #29426b; color: var(--text);
+      padding: 8px 10px; border-radius: 8px; font-size: 0.92rem; min-height: 38px;
+    }
+    .pin-chk { display: flex; align-items: center; gap: 7px; font-size: 0.84rem; color: #e2e8f0; cursor: pointer; min-height: 34px; }
+    .pin-chk input { width: auto; min-height: auto; accent-color: var(--accent); }
+    .pin-sec { padding-top: 10px; margin-top: 10px; border-top: 1px solid #22385c; }
+    .pin-sec-title { font-size: 0.86rem; font-weight: 700; color: #7dd3fc; margin-bottom: 6px; }
   </style>
 </head>
 <body>
@@ -1089,6 +1099,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <button id="tabBook" onclick="openTab('book')"><span class="tab-dot"></span>Книга в ухе</button>
       <button id="tabLbook" onclick="openTab('lbook')"><span class="tab-dot"></span>Аудиокниги</button>
       <button id="tabSettings" onclick="setSettingsView()">Настройки</button>
+      <button id="tabPins" onclick="setPinsView()">Пины</button>
     </div>
   </div>
 
@@ -1223,6 +1234,115 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     </div>
   </div>
 
+  <!-- РАЗДЕЛ НАСТРОЙКИ ПИНОВ (GPIO) -->
+  <div id="pinsPanel" style="display:none;">
+    <div class="card">
+      <h2>
+        <span>Распиновка (GPIO)</span>
+        <span class="mr-badge" id="pinsModeBadge">По умолчанию</span>
+      </h2>
+      <p class="card-desc">Настройка контроллера и частоты дисплея, пинов экрана, энкодеров, кнопок, ЦАП, microSD и ИК-приёмника без перекомпиляции. Укажите <b>-1</b> чтобы отключить пин. Запрещены <b>GPIO 22–37</b> (Flash/OPI PSRAM).</p>
+      <div id="pinsSafeWarn" class="err-box" style="display:none; margin-top:8px;">Аварийный режим: после 3 сбоев загружены заводские пины. Исправьте распиновку и сохраните.</div>
+
+      <div class="pin-sec">
+        <div class="pin-sec-title">Дисплей (TFT SPI)</div>
+        <div class="pin-grid">
+          <label class="pin-field">Контроллер
+            <select id="p_tftType">
+              <option value="0">ST7789V (240×320)</option>
+              <option value="1">ILI9341 (240×320)</option>
+              <option value="2">ILI9488 (480×320, зум)</option>
+              <option value="3">ST7796S (480×320, зум)</option>
+            </select>
+          </label>
+          <label class="pin-field">Частота SPI
+            <select id="p_tftFreqMhz">
+              <option value="20">20 МГц (максимум стабильности)</option>
+              <option value="27">27 МГц</option>
+              <option value="40">40 МГц (рекомендуется)</option>
+              <option value="60">60 МГц</option>
+              <option value="80">80 МГц (только ST7789V)</option>
+            </select>
+          </label>
+          <label class="pin-field">CS<input type="number" id="p_tftCs" min="-1" max="48"></label>
+          <label class="pin-field">DC<input type="number" id="p_tftDc" min="0" max="48"></label>
+          <label class="pin-field">RST (-1=нет)<input type="number" id="p_tftRst" min="-1" max="48"></label>
+          <label class="pin-field">BLK (-1=нет)<input type="number" id="p_tftBlk" min="-1" max="48"></label>
+          <label class="pin-field">SCLK<input type="number" id="p_tftSclk" min="0" max="48"></label>
+          <label class="pin-field">MOSI<input type="number" id="p_tftMosi" min="0" max="48"></label>
+        </div>
+        <div class="pin-grid" style="margin-top:6px;">
+          <label class="pin-chk"><input type="checkbox" id="p_tftInvert"> Инверсия цветов</label>
+          <label class="pin-chk"><input type="checkbox" id="p_tftRgb"> RGB порядок (BGR↔RGB)</label>
+        </div>
+      </div>
+
+      <div class="pin-sec">
+        <div class="pin-sec-title">Энкодер 1 (громкость / меню) и Энкодер 2 (станции / треки)</div>
+        <div class="pin-grid">
+          <label class="pin-chk"><input type="checkbox" id="p_enc1En"> Включить Энкодер 1</label>
+          <label class="pin-chk"><input type="checkbox" id="p_enc1Rev"> Реверс Энкодер 1</label>
+          <label class="pin-field">ENC1 CLK<input type="number" id="p_enc1Clk" min="-1" max="48"></label>
+          <label class="pin-field">ENC1 DT<input type="number" id="p_enc1Dt" min="-1" max="48"></label>
+          <label class="pin-field">ENC1 SW (-1=нет)<input type="number" id="p_enc1Sw" min="-1" max="48"></label>
+          <label class="pin-field">Шагов/щелчок
+            <select id="p_enc1Steps"><option value="4">4 (EC11 / KY-040)</option><option value="2">2 (полушаговый)</option></select>
+          </label>
+        </div>
+        <div class="pin-grid" style="margin-top:8px;">
+          <label class="pin-chk"><input type="checkbox" id="p_enc2En"> Включить Энкодер 2</label>
+          <label class="pin-chk"><input type="checkbox" id="p_enc2Rev"> Реверс Энкодер 2</label>
+          <label class="pin-field">ENC2 CLK<input type="number" id="p_enc2Clk" min="-1" max="48"></label>
+          <label class="pin-field">ENC2 DT<input type="number" id="p_enc2Dt" min="-1" max="48"></label>
+          <label class="pin-field">ENC2 SW (-1=нет)<input type="number" id="p_enc2Sw" min="-1" max="48"></label>
+        </div>
+      </div>
+
+      <div class="pin-sec">
+        <div class="pin-sec-title">Кнопки, ИК-приёмник и LED Standby (-1 = отключить)</div>
+        <div class="pin-grid">
+          <label class="pin-field">BTN UP<input type="number" id="p_btnUp" min="-1" max="48"></label>
+          <label class="pin-field">BTN DOWN<input type="number" id="p_btnDown" min="-1" max="48"></label>
+          <label class="pin-field">BTN OK<input type="number" id="p_btnOk" min="-1" max="48"></label>
+          <label class="pin-field">BTN PWR (Сон)<input type="number" id="p_btnPwr" min="-1" max="48"></label>
+          <label class="pin-chk"><input type="checkbox" id="p_irEn"> Включить ИК-пульт</label>
+          <label class="pin-field">IR PIN<input type="number" id="p_irPin" min="-1" max="48"></label>
+          <label class="pin-field">LED Standby (-1=нет)<input type="number" id="p_ledPin" min="-1" max="48"></label>
+        </div>
+      </div>
+
+      <div class="pin-sec">
+        <div class="pin-sec-title">I²S ЦАП (PCM5100A / PCM5102A / MAX98357A) и Усилитель</div>
+        <div class="pin-grid">
+          <label class="pin-field">I2S BCLK<input type="number" id="p_i2sBclk" min="0" max="48"></label>
+          <label class="pin-field">I2S LRC / WS<input type="number" id="p_i2sLrc" min="0" max="48"></label>
+          <label class="pin-field">I2S DOUT<input type="number" id="p_i2sDout" min="0" max="48"></label>
+          <label class="pin-field">AMP_PIN (-1=нет)<input type="number" id="p_ampPin" min="-1" max="48"></label>
+          <label class="pin-chk"><input type="checkbox" id="p_ampEn"> Управление усилителем</label>
+          <label class="pin-chk"><input type="checkbox" id="p_ampHigh"> Усилитель Active HIGH</label>
+        </div>
+      </div>
+
+      <div class="pin-sec">
+        <div class="pin-sec-title">microSD (SPI)</div>
+        <label class="pin-chk" style="margin-bottom:6px;"><input type="checkbox" id="p_sdShared"> Общая шина SPI2 с дисплеем (SD_SCK=TFT_SCLK, SD_MOSI=TFT_MOSI)</label>
+        <div class="pin-grid">
+          <label class="pin-field">SD CS (-1=нет)<input type="number" id="p_sdCs" min="-1" max="48"></label>
+          <label class="pin-field">SD SCK<input type="number" id="p_sdSck" min="-1" max="48"></label>
+          <label class="pin-field">SD MOSI<input type="number" id="p_sdMosi" min="-1" max="48"></label>
+          <label class="pin-field">SD MISO<input type="number" id="p_sdMiso" min="-1" max="48"></label>
+        </div>
+      </div>
+
+      <p class="card-desc" style="margin-top:10px;">USB Host (<b>D-=19, D+=20</b>) аппаратно фиксирован в ESP32-S3. Аварийный сброс пинов: удерживайте кнопку <b>BOOT (GPIO 0)</b> &gt;2.5 сек при включении.</p>
+      <div id="pinsStatusMsg" style="margin-top:8px; font-size:0.86rem;"></div>
+      <div class="row" style="margin-top:10px; gap:8px;">
+        <button class="play" style="flex:1; min-height:46px;" onclick="savePinsForm()">💾 Сохранить и перезагрузить</button>
+        <button class="sec-btn" style="min-height:46px;" onclick="resetPinsForm()">↩ По умолчанию</button>
+      </div>
+    </div>
+  </div>
+
   <!-- РАЗДЕЛ НАСТРОЕК -->
   <div id="settingsPanel" style="display:none;">
     <div class="card">
@@ -1277,7 +1397,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <h2>Скринсейвер и затемнение</h2>
       <div class="setting-group" id="saverSettingsGroup">
         <div class="setting-row"><span>Скринсейвер</span><label class="switch"><input id="saverEnabled" type="checkbox" onchange="updateDimControls(); saveDeviceSettings()"><span class="switch-track"></span></label></div>
-        <div class="setting-row"><span>Заставка (для всех)</span><select id="ssGlobal" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="11">Обложка + VU</option><option value="1">Неоновый спектр</option><option value="4">Outrun — машина и пальмы</option><option value="3">Двойные VFD-индикаторы</option></select></div>
+        <div class="setting-row"><span>Заставка (для всех)</span><select id="ssGlobal" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="11">Обложка + VU</option><option value="15">Часы + обложка (плавающие)</option><option value="1">Неоновый спектр</option><option value="4">Outrun — машина и пальмы</option><option value="3">Двойные VFD-индикаторы</option></select></div>
         <div class="setting-row"><span>Таймер заставки</span><select id="saverSeconds" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="10">10 секунд</option><option value="30">30 секунд</option><option value="60">1 минута</option><option value="300">5 минут</option></select></div>
       </div>
 
@@ -1360,8 +1480,20 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
 
     <!-- ОБНОВЛЕНИЕ ПРОШИВКИ ПО WI-FI (OTA) -->
     <div class="card">
+      <h2>Мониторинг системы (ESP32-S3)</h2>
+      <div class="setting-list">
+        <div class="setting-row"><span>Температура чипа</span><b id="sysChipTemp">-- °C</b></div>
+        <div class="setting-row"><span>Загрузка CPU (Аудио / UI)</span><b id="sysCpuLoad">--% / --%</b></div>
+        <div class="setting-row"><span>Свободно DRAM</span><b id="sysDram">-- КБ</b></div>
+        <div class="setting-row"><span>Свободно PSRAM</span><b id="sysPsram">-- КБ</b></div>
+        <div class="setting-row"><span>Время работы (Uptime)</span><b id="sysUptime">--</b></div>
+        <div class="setting-row"><span>Сигнал Wi-Fi (RSSI)</span><b id="sysRssi">-- dBm</b></div>
+      </div>
+    </div>
+
+    <div class="card">
       <details>
-        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.12</span></summary>
+        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.13</span></summary>
         <div class="form-group" style="margin-top:11px;">
           <div class="card-desc" style="margin-bottom:6px;">Выберите файл прошивки <code>firmware.bin</code> (или <code>*_app.bin</code>). Настройки Wi-Fi, станции и полки сохранятся.</div>
           <input type="file" id="otaFileIn" accept=".bin">
@@ -1543,8 +1675,11 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
   </div>
 
   <div class="card" id="radioAddCardBottom">
-    <details id="rbDetails" style="margin-bottom:12px;">
-      <summary style="cursor:pointer; font-weight:600; color:#68d391; padding:4px 0; list-style:none;">🔍 Поиск станций в каталоге Radio Browser (40 000+)</summary>
+    <details id="rbDetails" style="margin-bottom:14px;">
+      <summary style="cursor:pointer; display:flex; align-items:center; justify-content:space-between; gap:8px; width:100%; min-height:46px; padding:10px 14px; border-radius:10px; background:linear-gradient(180deg, #1b4d3e 0%, #13382d 100%); border:1px solid #2f855a; color:#a7f3d0; font-weight:700; font-size:0.9rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; list-style:none; box-shadow:inset 0 1px 0 rgba(255,255,255,0.1), 0 2px 6px rgba(0,0,0,0.28);">
+        <span style="overflow:hidden; text-overflow:ellipsis;">🔍 Каталог Radio Browser (40 000+)</span>
+        <span style="flex-shrink:0; opacity:0.85;">▾</span>
+      </summary>
       <div style="margin-top:10px; display:flex; flex-direction:column; gap:8px;">
         <div class="row" style="gap:6px;">
           <input type="text" id="rbQuery" placeholder="Название или жанр (например: Retro, Jazz, Rock)..." onkeydown="if(event.key==='Enter')searchRadioBrowser()">
@@ -1585,7 +1720,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     </div>
     <div style="margin-top:12px; padding-top:10px; border-top:1px solid rgba(255,255,255,0.08); display:flex; flex-direction:column; gap:8px;">
       <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
-        <input type="file" id="radioPlaylistFile" accept=".m3u,.m3u8,.pls,.txt" style="display:none;" onchange="importRadioPlaylist(this)">
+        <input type="file" id="radioPlaylistFile" accept=".m3u,.m3u8,.pls,.txt,.csv" style="display:none;" onchange="importRadioPlaylist(this)">
         <button class="sec-btn" onclick="document.getElementById('radioPlaylistFile').click()">📂 Загрузить плейлист (.m3u / .pls / .txt)</button>
         <button class="sec-btn" onclick="exportRadioPlaylist()">⬇ Экспорт .m3u</button>
         <button class="sec-btn" style="color:#feb2b2; border-color:rgba(245,101,101,0.45);" onclick="clearAllStations()">🗑 Очистить все</button>
@@ -1722,6 +1857,8 @@ const SVG_PLAY  = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
 let cityEdited = false;
 let mrEdited = false;
 let settingsView = false;
+let pinsView = false;
+let pinsLoaded = false;
 let viewMode = 'radio';
 let activeMode = 'radio';
 let modeInitialized = false;
@@ -1766,6 +1903,7 @@ function escapeHtml(s) {
 /* Переключение вкладок БЕЗ прерывания играющего источника */
 function openTab(m) {
   settingsView = false;
+  pinsView = false;
   viewMode = m;
   if (m === 'radio') lastRadioSig = '';
   if (m === 'yandex') lastYmSig = '';
@@ -1776,11 +1914,91 @@ function openTab(m) {
 
 function setSettingsView() {
   settingsView = true;
+  pinsView = false;
   fetchState();
+}
+
+function setPinsView() {
+  settingsView = false;
+  pinsView = true;
+  if (!pinsLoaded) loadPinsForm();
+  fetchState();
+}
+
+async function loadPinsForm() {
+  try {
+    const r = await fetch('/api/pins', { cache: 'no-store' });
+    if (!r.ok) return;
+    const p = await r.json();
+    pinsLoaded = true;
+    const setVal = (id, v) => { const el = $(id); if (el) el.value = String(v); };
+    const setChk = (id, v) => { const el = $(id); if (el) el.checked = !!v; };
+    setVal('p_tftType', p.tftType);
+    setVal('p_tftFreqMhz', p.tftFreqMhz);
+    setVal('p_tftCs', p.tftCs); setVal('p_tftDc', p.tftDc);
+    setVal('p_tftRst', p.tftRst); setVal('p_tftBlk', p.tftBlk);
+    setVal('p_tftSclk', p.tftSclk); setVal('p_tftMosi', p.tftMosi);
+    setChk('p_tftInvert', p.tftInvert); setChk('p_tftRgb', p.tftRgb);
+    setVal('p_i2sBclk', p.i2sBclk); setVal('p_i2sLrc', p.i2sLrc); setVal('p_i2sDout', p.i2sDout);
+    setChk('p_ampEn', p.ampEn); setVal('p_ampPin', p.ampPin); setChk('p_ampHigh', p.ampHigh);
+    setChk('p_sdShared', p.sdShared);
+    setVal('p_sdCs', p.sdCs); setVal('p_sdSck', p.sdSck);
+    setVal('p_sdMosi', p.sdMosi); setVal('p_sdMiso', p.sdMiso);
+    setChk('p_enc1En', p.enc1En); setVal('p_enc1Clk', p.enc1Clk);
+    setVal('p_enc1Dt', p.enc1Dt); setVal('p_enc1Sw', p.enc1Sw);
+    setVal('p_enc1Steps', p.enc1Steps); setChk('p_enc1Rev', p.enc1Rev);
+    setChk('p_enc2En', p.enc2En); setVal('p_enc2Clk', p.enc2Clk);
+    setVal('p_enc2Dt', p.enc2Dt); setVal('p_enc2Sw', p.enc2Sw);
+    setChk('p_enc2Rev', p.enc2Rev);
+    setVal('p_btnUp', p.btnUp); setVal('p_btnDown', p.btnDown);
+    setVal('p_btnOk', p.btnOk); setVal('p_btnPwr', p.btnPwr);
+    setChk('p_irEn', p.irEn); setVal('p_irPin', p.irPin);
+    setVal('p_ledPin', p.ledPin);
+    if ($('pinsModeBadge')) $('pinsModeBadge').textContent = p.safeMode ? 'SAFE MODE' : (p.custom ? 'Свои пины' : 'По умолчанию');
+    if ($('pinsSafeWarn')) $('pinsSafeWarn').style.display = p.safeMode ? 'block' : 'none';
+  } catch (e) {}
+}
+
+async function savePinsForm() {
+  const msg = $('pinsStatusMsg');
+  if (msg) { msg.style.color = '#7dd3fc'; msg.textContent = 'Проверка и сохранение пинов...'; }
+  const b = new URLSearchParams();
+  const numIds = ['tftType','tftFreqMhz','tftCs','tftDc','tftRst','tftBlk','tftSclk','tftMosi',
+    'i2sBclk','i2sLrc','i2sDout','ampPin','sdCs','sdSck','sdMosi','sdMiso',
+    'enc1Clk','enc1Dt','enc1Sw','enc1Steps','enc2Clk','enc2Dt','enc2Sw',
+    'btnUp','btnDown','btnOk','btnPwr','irPin','ledPin'];
+  const chkIds = ['tftInvert','tftRgb','ampEn','ampHigh','sdShared','enc1En','enc1Rev','enc2En','enc2Rev','irEn'];
+  numIds.forEach(k => b.set(k, $('p_' + k).value));
+  chkIds.forEach(k => b.set(k, $('p_' + k).checked ? '1' : '0'));
+  try {
+    const r = await fetch('/api/pins', { method: 'POST', body: b });
+    const txt = await r.text();
+    if (r.ok) {
+      if (msg) { msg.style.color = '#86efac'; msg.textContent = 'Пины сохранены! ESP32 перезагружается (5–8 сек)...'; }
+      pinsLoaded = false;
+      setTimeout(() => location.reload(), 6500);
+    } else {
+      if (msg) { msg.style.color = '#fca5a5'; msg.textContent = 'Ошибка: ' + txt; }
+    }
+  } catch (e) {
+    if (msg) { msg.style.color = '#fca5a5'; msg.textContent = 'Ошибка связи: ' + e.message; }
+  }
+}
+
+async function resetPinsForm() {
+  if (!confirm('Сбросить все пины на заводские (по умолчанию) и перезагрузить ESP32?')) return;
+  const msg = $('pinsStatusMsg');
+  if (msg) { msg.style.color = '#7dd3fc'; msg.textContent = 'Сброс пинов и перезагрузка...'; }
+  try {
+    await fetch('/api/pins/reset', { method: 'POST' });
+    pinsLoaded = false;
+    setTimeout(() => location.reload(), 6500);
+  } catch (e) {}
 }
 
 function jumpToActiveSource() {
   settingsView = false;
+  pinsView = false;
   viewMode = activeMode || 'radio';
   if (viewMode === 'radio') lastRadioSig = '';
   if (viewMode === 'yandex') lastYmSig = '';
@@ -1793,6 +2011,7 @@ async function activateSource(m) {
   viewMode = m;
   activeMode = m;
   settingsView = false;
+  pinsView = false;
   await fetch(`/api/mode?m=${m}`, { method: 'POST' });
   lastRadioSig = '';
   lastYmSig = '';
@@ -2133,16 +2352,19 @@ async function fetchState() {
       ['tabBook', 'book', 'active'],
       ['tabLbook', 'lbook', 'active']
     ];
+    const specialView = settingsView || pinsView;
     tabMap.forEach(([id, modeKey, activeCls]) => {
       const btn = $(id);
       if (!btn) return;
       const cls = [];
-      if (!settingsView && viewMode === modeKey) cls.push(activeCls);
+      if (!specialView && viewMode === modeKey) cls.push(activeCls);
       if (!data.standby && activeMode === modeKey) cls.push('is-playing');
       btn.className = cls.join(' ');
     });
     $('tabSettings').className = settingsView ? 'active' : '';
     $('settingsPanel').style.display = settingsView ? 'block' : 'none';
+    if ($('tabPins')) $('tabPins').className = pinsView ? 'active' : '';
+    if ($('pinsPanel')) $('pinsPanel').style.display = pinsView ? 'block' : 'none';
 
     const hdr = data.standby ? 'Ждущий режим'
       : (activeMode === 'yandex' ? 'Яндекс Музыка'
@@ -2154,7 +2376,7 @@ async function fetchState() {
     $('modeHeader').textContent = hdr;
     if (data.fwVersion && $('fwVerBadge')) $('fwVerBadge').textContent = data.fwVersion + ' ▼';
 
-    $('jumpActiveBtn').style.display = (!data.standby && (settingsView || viewMode !== activeMode)) ? 'inline-block' : 'none';
+    $('jumpActiveBtn').style.display = (!data.standby && (specialView || viewMode !== activeMode)) ? 'inline-block' : 'none';
 
     const wIcon = (() => {
       if (!data.weatherOk || data.weatherCode === undefined || data.weatherCode < 0) return '🌡️';
@@ -2212,6 +2434,22 @@ async function fetchState() {
     }
     if ($('tftRotate180') && data.tftRotate180 !== undefined) $('tftRotate180').checked = !!data.tftRotate180;
     if ($('tftInvert') && data.tftInvert !== undefined) $('tftInvert').checked = !!data.tftInvert;
+    if ($('sysChipTemp') && data.chipTemp !== undefined) $('sysChipTemp').textContent = `${Number(data.chipTemp).toFixed(1)} °C`;
+    if ($('sysCpuLoad') && data.cpu0 !== undefined) $('sysCpuLoad').textContent = `Core0: ${data.cpu0}% · Core1: ${data.cpu1}%`;
+    if ($('sysDram') && data.freeDram !== undefined) {
+      const f = Math.round(data.freeDram / 1024), t = Math.round((data.totalDram || 327680) / 1024);
+      $('sysDram').textContent = `${f} / ${t} КБ`;
+    }
+    if ($('sysPsram') && data.freePsram !== undefined) {
+      const f = Math.round(data.freePsram / 1024), t = Math.round((data.totalPsram || 8388608) / 1024);
+      $('sysPsram').textContent = `${f} / ${t} КБ`;
+    }
+    if ($('sysUptime') && data.uptimeSec !== undefined) {
+      const u = Number(data.uptimeSec) || 0;
+      const d = Math.floor(u / 86400), h = Math.floor((u % 86400) / 3600), m = Math.floor((u % 3600) / 60), s = u % 60;
+      $('sysUptime').textContent = (d > 0 ? `${d}д ` : '') + `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
+    }
+    if ($('sysRssi') && data.rssi !== undefined) $('sysRssi').textContent = `${data.rssi} dBm`;
 
     const ssEl = $('ssGlobal');
     if (document.activeElement !== ssEl) {
@@ -2246,9 +2484,9 @@ async function fetchState() {
     const aYandex = (activeMode === 'yandex');
     const aMailru = (activeMode === 'mailru');
     const aLocal  = (activeMode === 'mp3');
-    $('ymControls').className  = (!settingsView && !data.standby && aYandex) ? 'ctrl-bar show' : 'ctrl-bar';
-    $('mrControls').className  = (!settingsView && !data.standby && aMailru) ? 'ctrl-bar show' : 'ctrl-bar';
-    $('mp3Controls').className = (!settingsView && !data.standby && aLocal)  ? 'ctrl-bar show' : 'ctrl-bar';
+    $('ymControls').className  = (!specialView && !data.standby && aYandex) ? 'ctrl-bar show' : 'ctrl-bar';
+    $('mrControls').className  = (!specialView && !data.standby && aMailru) ? 'ctrl-bar show' : 'ctrl-bar';
+    $('mp3Controls').className = (!specialView && !data.standby && aLocal)  ? 'ctrl-bar show' : 'ctrl-bar';
 
     $('localRescanBtn').innerHTML =
       '<svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.45 11h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>' +
@@ -2260,15 +2498,15 @@ async function fetchState() {
     $('mrShufBtn').className  = 'ctrl-shuf' + (data.mrShuffle ? ' on' : '');
     $('mp3ShufBtn').className = 'ctrl-shuf' + (data.sdShuffle ? ' on-wa' : '');
 
-    $('radioListCard').style.display      = (!settingsView && vRadio)   ? 'block' : 'none';
-    $('radioAddCardBottom').style.display = (!settingsView && vRadio)   ? 'block' : 'none';
-    $('ymSourcesCard').style.display      = (!settingsView && vYandex)  ? 'block' : 'none';
-    $('ymQueueCard').style.display        = (!settingsView && vYandex)  ? 'block' : 'none';
-    $('mrListCard').style.display         = (!settingsView && vMailru)  ? 'block' : 'none';
-    $('mp3ListCard').style.display        = (!settingsView && vLocal)   ? 'block' : 'none';
-    $('podCard').style.display            = (!settingsView && vPodcast) ? 'block' : 'none';
-    $('bookCard').style.display           = (!settingsView && vBook)    ? 'block' : 'none';
-    $('lbookCard').style.display          = (!settingsView && vLbook)   ? 'block' : 'none';
+    $('radioListCard').style.display      = (!specialView && vRadio)   ? 'block' : 'none';
+    $('radioAddCardBottom').style.display = (!specialView && vRadio)   ? 'block' : 'none';
+    $('ymSourcesCard').style.display      = (!specialView && vYandex)  ? 'block' : 'none';
+    $('ymQueueCard').style.display        = (!specialView && vYandex)  ? 'block' : 'none';
+    $('mrListCard').style.display         = (!specialView && vMailru)  ? 'block' : 'none';
+    $('mp3ListCard').style.display        = (!specialView && vLocal)   ? 'block' : 'none';
+    $('podCard').style.display            = (!specialView && vPodcast) ? 'block' : 'none';
+    $('bookCard').style.display           = (!specialView && vBook)    ? 'block' : 'none';
+    $('lbookCard').style.display          = (!specialView && vLbook)   ? 'block' : 'none';
 
     $('btnActivateRadio').style.display = (data.standby || activeMode !== 'radio')   ? 'inline-block' : 'none';
     $('btnActivateYm').style.display    = (data.standby || activeMode !== 'yandex')  ? 'inline-block' : 'none';
@@ -2288,9 +2526,9 @@ async function fetchState() {
     updateBookNowUi(data);
     updateLbookNowUi(data);
     updatePodNowUi(data);
-    if (vPodcast && !settingsView) loadPodData(data);
-    if (vBook && !settingsView) loadBookChapters();
-    if (vLbook && !settingsView) {
+    if (vPodcast && !specialView) loadPodData(data);
+    if (vBook && !specialView) loadBookChapters();
+    if (vLbook && !specialView) {
       loadLbookShelf();
       if (!lbookBrowseLoaded) lbookBrowse(lbookBrowseCurPath);
     }
@@ -2867,7 +3105,14 @@ async function importRadioPlaylist(input) {
   const stEl = $('radioImportStatus');
   if (stEl) stEl.textContent = `Читаю ${file.name}...`;
   try {
-    const text = await file.text();
+    const buf = await file.arrayBuffer();
+    let text = '';
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+    } catch (_) {
+      text = new TextDecoder('windows-1251').decode(buf);
+    }
+    text = text.replace(/^\uFEFF/, '');
     const rawLines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
     const parsed = [];
     const lowName = (file.name || '').toLowerCase();
@@ -2894,24 +3139,36 @@ async function importRadioPlaylist(input) {
           continue;
         }
         if (line.startsWith('#')) continue;
-        if (line.includes('|')) {
-          const parts = line.split('|');
-          const n = (parts[0] || '').trim();
-          const u = (parts[1] || '').trim();
-          if (/^https?:\/\//i.test(u)) { parsed.push({ name: n || 'Radio', url: u }); pendingName = ''; continue; }
-        }
-        if (line.includes('\t')) {
-          const parts = line.split('\t');
-          const n = (parts[0] || '').trim();
-          const u = (parts[1] || '').trim();
-          if (/^https?:\/\//i.test(u)) { parsed.push({ name: n || 'Radio', url: u }); pendingName = ''; continue; }
-        }
-        if (/^https?:\/\//i.test(line)) {
-          let fallback = pendingName;
-          if (!fallback) {
-            try { fallback = new URL(line).hostname.replace(/^www\./, ''); } catch (_) { fallback = 'Radio'; }
+        if (!/https?:\/\//i.test(line)) continue;
+
+        let name = '', url = '';
+        for (const sep of ['\t', '|', ';', ',']) {
+          if (!line.includes(sep)) continue;
+          const parts = line.split(sep).map(p => p.trim().replace(/^["']|["']$/g, ''));
+          const uIdx = parts.findIndex(p => /^https?:\/\//i.test(p));
+          if (uIdx >= 0) {
+            url = parts[uIdx];
+            const textParts = parts.filter((p, i) => i !== uIdx && p.length > 0 && !/^-?\d+$/.test(p));
+            name = textParts[0] || parts.find((p, i) => i !== uIdx && p.length > 0) || '';
+            break;
           }
-          parsed.push({ name: fallback, url: line });
+        }
+        if (!url) {
+          const m = line.match(/(https?:\/\/[^\s"'<>]+)/i);
+          if (m) {
+            url = m[1].replace(/[;,]+$/, '');
+            const rest = (line.slice(0, m.index) + ' ' + line.slice(m.index + m[0].length))
+              .replace(/^[\s\-–—=:,;|"']+|[\s\-–—=:,;|"']+$/g, '')
+              .trim();
+            name = rest;
+          }
+        }
+        if (url && /^https?:\/\//i.test(url)) {
+          if (!name) name = pendingName;
+          if (!name) {
+            try { name = new URL(url).hostname.replace(/^www\./, ''); } catch (_) { name = 'Radio'; }
+          }
+          parsed.push({ name, url });
           pendingName = '';
         }
       }

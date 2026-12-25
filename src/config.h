@@ -129,9 +129,15 @@
 #define BOOK_MAX_CHAPTERS     300   // Максимум глав одной книги
 #define BOOK_HTML_BUF_PSRAM   350*1024  // Буфер HTML в PSRAM (байт)
 
-// --- Пины дисплея 2.4" TFT SPI 240x320 (ST7789V / ILI9341) ---
+// --- Пины дисплея TFT SPI: 2.4"-2.8" 240x320 (ST7789V / ILI9341) или 3.5"-4.0" 320x480 (ILI9488 / ST7796S) ---
 #ifndef TFT_CONTROLLER_ILI9341
-#define TFT_CONTROLLER_ILI9341 0               // 0 = ST7789V, 1 = ILI9341
+#define TFT_CONTROLLER_ILI9341 0               // 1 = ILI9341 (240x320)
+#endif
+#ifndef TFT_CONTROLLER_ILI9488
+#define TFT_CONTROLLER_ILI9488 0               // 1 = ILI9488 (320x480, авто-масштаб интерфейса 320x240 -> 480x320)
+#endif
+#ifndef TFT_CONTROLLER_ST7796
+#define TFT_CONTROLLER_ST7796  0               // 1 = ST7796S (320x480, авто-масштаб интерфейса 320x240 -> 480x320)
 #endif
 #ifndef TFT_SCLK
 #define TFT_SCLK              12

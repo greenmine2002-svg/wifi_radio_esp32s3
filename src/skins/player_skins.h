@@ -18,9 +18,12 @@ extern int playerMarqueeRange;
 // Рисует текст с круговой бегущей строкой (как в заставке с большой обложкой),
 // если он шире maxWidth: плавно плывёт справа налево по кругу с зазором.
 // startX — левый край области текста; короткий текст рисуется статично от startX.
+// slot (0..3) — независимый слот прокрутки, чтобы на одном экране могли бежать
+// одновременно название, исполнитель и альбом.
 inline void drawSkinMarquee(LovyanGFX& gfx, const String& text, int fontSize,
-                            int startX, int centerY, int maxWidth) {
+                            int startX, int centerY, int maxWidth, int slot = 0) {
   if (text.length() == 0) return;
+  if (slot < 0 || slot >= 4) slot = 0;
   setSkinFont(gfx, fontSize);
   const int textW = gfx.textWidth(text);
   gfx.setTextDatum(lgfx::middle_left);
@@ -29,29 +32,29 @@ inline void drawSkinMarquee(LovyanGFX& gfx, const String& text, int fontSize,
     return;
   }
 
-  static int loopOffset = 0;
-  static unsigned long loopLastMs = 0;
-  static String loopLastText;
+  static int loopOffset[4] = {0, 0, 0, 0};
+  static unsigned long loopLastMs[4] = {0, 0, 0, 0};
+  static String loopLastText[4];
 
   const unsigned long nowMs = millis();
-  if (loopLastText != text) {
-    loopLastText = text;
-    loopOffset = 0;
-    loopLastMs = nowMs;
+  if (loopLastText[slot] != text) {
+    loopLastText[slot] = text;
+    loopOffset[slot] = 0;
+    loopLastMs[slot] = nowMs;
   }
-  if (loopLastMs == 0) loopLastMs = nowMs;
-  unsigned long dtMs = nowMs - loopLastMs;
+  if (loopLastMs[slot] == 0) loopLastMs[slot] = nowMs;
+  unsigned long dtMs = nowMs - loopLastMs[slot];
   if (dtMs > 200UL) dtMs = 200UL;
-  loopLastMs = nowMs;
+  loopLastMs[slot] = nowMs;
 
   // Плавная скорость ~42 px/с, бесшовный круг с зазором 36 px
   constexpr float kSpeedPxPerMs = 0.042f;
   const int gapPx = 36;
   const int cycle = textW + gapPx;
-  loopOffset += (int)roundf(dtMs * kSpeedPxPerMs);
-  if (loopOffset >= cycle) loopOffset %= cycle;
+  loopOffset[slot] += (int)roundf(dtMs * kSpeedPxPerMs);
+  if (loopOffset[slot] >= cycle) loopOffset[slot] %= cycle;
 
-  const int x1 = startX - loopOffset;
+  const int x1 = startX - loopOffset[slot];
   gfx.drawString(text, x1, centerY);
   if (x1 + cycle < startX + maxWidth) {
     gfx.drawString(text, x1 + cycle, centerY);
