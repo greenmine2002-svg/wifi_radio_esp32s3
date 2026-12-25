@@ -16,28 +16,36 @@
 #include <WiFiClientSecure.h>
 #include <esp_heap_caps.h>
 #include <esp_freertos_hooks.h>
-// Мониторинг системы ESP32-S3 (температура чипа, загрузка Core 0 / Core 1)
-volatile uint32_t sysIdleCnt0 = 0;
-volatile uint32_t sysIdleCnt1 = 0;
-uint32_t sysIdleMax0 = 1;
-uint32_t sysIdleMax1 = 1;
+// Мониторинг системы ESP32-S3 (температура чипа, честная загрузка Core 0 / Core 1 через Tick Hook 1000 Гц)
+static TaskHandle_t sysIdleHandle0 = nullptr;
+static TaskHandle_t sysIdleHandle1 = nullptr;
+volatile uint32_t sysIdleTicks0 = 0, sysTotalTicks0 = 0;
+volatile uint32_t sysIdleTicks1 = 0, sysTotalTicks1 = 0;
 uint8_t  sysCpuLoad0 = 0;
 uint8_t  sysCpuLoad1 = 0;
 float    sysChipTempC = 0.0f;
-static bool IRAM_ATTR sysIdleHook0() { sysIdleCnt0++; return true; }
-static bool IRAM_ATTR sysIdleHook1() { sysIdleCnt1++; return true; }
+static bool IRAM_ATTR sysIdleHook0() { if (!sysIdleHandle0) sysIdleHandle0 = xTaskGetCurrentTaskHandle(); return true; }
+static bool IRAM_ATTR sysIdleHook1() { if (!sysIdleHandle1) sysIdleHandle1 = xTaskGetCurrentTaskHandle(); return true; }
+static void IRAM_ATTR sysTickHook0() {
+  sysTotalTicks0++;
+  if (sysIdleHandle0 && xTaskGetCurrentTaskHandle() == sysIdleHandle0) sysIdleTicks0++;
+}
+static void IRAM_ATTR sysTickHook1() {
+  sysTotalTicks1++;
+  if (sysIdleHandle1 && xTaskGetCurrentTaskHandle() == sysIdleHandle1) sysIdleTicks1++;
+}
 static void serviceSystemMonitor() {
   static unsigned long lastMs = 0;
   static uint8_t tempTick = 0;
   const unsigned long now = millis();
   if (now - lastMs < 1000UL) return;
   lastMs = now;
-  uint32_t c0 = sysIdleCnt0; sysIdleCnt0 = 0;
-  uint32_t c1 = sysIdleCnt1; sysIdleCnt1 = 0;
-  if (c0 > sysIdleMax0) sysIdleMax0 = c0;
-  if (c1 > sysIdleMax1) sysIdleMax1 = c1;
-  sysCpuLoad0 = (uint8_t)constrain((int)(100 - (c0 * 100UL) / max(1UL, (unsigned long)sysIdleMax0)), 0, 100);
-  sysCpuLoad1 = (uint8_t)constrain((int)(100 - (c1 * 100UL) / max(1UL, (unsigned long)sysIdleMax1)), 0, 100);
+  uint32_t tot0 = sysTotalTicks0, idl0 = sysIdleTicks0;
+  sysTotalTicks0 = 0; sysIdleTicks0 = 0;
+  uint32_t tot1 = sysTotalTicks1, idl1 = sysIdleTicks1;
+  sysTotalTicks1 = 0; sysIdleTicks1 = 0;
+  if (tot0 > 0) sysCpuLoad0 = (uint8_t)constrain((int)(100UL - (idl0 * 100UL) / tot0), 0, 100);
+  if (tot1 > 0) sysCpuLoad1 = (uint8_t)constrain((int)(100UL - (idl1 * 100UL) / tot1), 0, 100);
   if (++tempTick >= 2) {
     tempTick = 0;
     sysChipTempC = temperatureRead();
@@ -92,6 +100,7 @@ struct Station {
 String name;
 String url;
 bool   favorite = false;
+String genre    = "";
 };
 struct Mp3Track {
 String path;
@@ -115,7 +124,7 @@ MODE_BOOK    = 5,
 MODE_LBOOK   = 6,
 MODE_STAROE  = 7    // Старое Радио (staroeradio.ru / staroeradio.com: 3 эфира + архив 40 000+)
 };
-static constexpr const char* FW_VERSION = "v39.15";
+static constexpr const char* FW_VERSION = "v39.16";
 constexpr uint8_t SOURCE_SKIN_CURRENT = 255;
 enum UIState {
 STATE_RADIO,
@@ -1466,6 +1475,8 @@ int     currentMp3        = 0;
 int     menuCursor        = 0;
 int     radioActionTarget = 0;
 int     radioActionCursor = 0;
+uint32_t stationsVer      = 1;
+String   radioGenreFilter = ""; // "" = Все, "__FAV__" = Избранное, иначе название жанра
 int     ctxActionTarget   = 0;
 int     ctxActionCursor   = 0;
 bool    mrBrowseIsFavs    = false;
@@ -1518,6 +1529,7 @@ unsigned long     staroeResumeWaitStartMs = 0;
 unsigned long     staroeLastSaveMs = 0;
 volatile uint32_t staroePendingTitleId = 0;
 int               staroeMenuCursor     = 0;
+volatile bool     staroeEofPending     = false;
 volatile bool     staroeSearchPending  = false;
 volatile bool     staroeSearchDone     = false;
 String            staroeSearchQuery    = "";
@@ -2656,14 +2668,24 @@ xSemaphoreGive(netMutex);
 needFullRedraw = true;
 }
 // --- Сетевые запросы в фоновой FreeRTOS-задаче ---
+// Автовыбор: для http:// — лёгкий WiFiClient (0 байт TLS!), для https:// — WiFiClientSecure
 String httpGetShort(const String& url, size_t maxBytes = 6144, const char* stopToken = nullptr) {
-WiFiClientSecure client;
-client.setInsecure();
+const bool isHttps = url.startsWith("https://");
+if (isHttps && ESP.getFreeHeap() < 52000) return "";
+WiFiClient plainClient;
+WiFiClientSecure secClient;
 HTTPClient http;
 http.setConnectTimeout(4500);
 http.setTimeout(5000);
 http.setReuse(false);
-if (!http.begin(client, url)) return "";
+bool begun = false;
+if (isHttps) {
+  secClient.setInsecure();
+  begun = http.begin(secClient, url);
+} else {
+  begun = http.begin(plainClient, url);
+}
+if (!begun) return "";
 http.addHeader("Accept-Encoding", "identity");
 int code = http.GET();
 String body = "";
@@ -2744,8 +2766,20 @@ return true;
 }
 return false;
 }
-String searchItunesArtworkUrl(const String& query, const char* country = nullptr) {
+// Лёгкий поиск обложки по чистому HTTP (Deezer API — 0 байт TLS, работает даже на https:// радиостанциях!)
+String searchDeezerArtworkUrl(const String& query) {
 if (query.length() < 2) return "";
+String url = "http://api.deezer.com/search?q=" + urlEncodeUtf8(query) + "&limit=1";
+String body = httpGetShort(url, 3072, "\"cover_big\"");
+String cov = extractJsonString(body, "cover_medium");
+if (cov.length() < 10) cov = extractJsonString(body, "cover_big");
+if (cov.length() < 10) return "";
+cov.replace("\\/", "/");
+if (cov.startsWith("https://")) cov = "http://" + cov.substring(8);
+return cov;
+}
+String searchItunesArtworkUrl(const String& query, const char* country = nullptr) {
+if (query.length() < 2 || ESP.getFreeHeap() < 55000) return "";
 bool hasCyr = false;
 for (size_t i = 0; i < query.length(); i++) {
   if ((uint8_t)query[i] >= 0xD0) { hasCyr = true; break; }
@@ -2760,7 +2794,8 @@ url += "&country=RU";
 }
 String body = httpGetShort(url, 3072, "100x100bb.jpg\"");
 String artworkUrl = extractJsonString(body, "artworkUrl100");
-artworkUrl.replace("100x100bb", "600x600bb");
+artworkUrl.replace("100x100bb", "300x300bb");
+if (artworkUrl.startsWith("https://")) artworkUrl = "http://" + artworkUrl.substring(8);
 return artworkUrl;
 }
 String searchBookCoverArtworkUrl(const String& rawTitle) {
@@ -2837,14 +2872,23 @@ return "";
 }
 size_t downloadJpgToBuffer(const String& url, uint8_t* dst, size_t maxBytes) {
 if (url.length() < 10 || !dst) return 0;
-WiFiClientSecure client;
-client.setInsecure();
+const bool isHttps = url.startsWith("https://");
+if (isHttps && ESP.getFreeHeap() < 52000) return 0;
+WiFiClient plainClient;
+WiFiClientSecure secClient;
 HTTPClient http;
 http.setConnectTimeout(4500);
 http.setTimeout(5500);
 http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
 http.setReuse(false);
-if (!http.begin(client, url)) return 0;
+bool begun = false;
+if (isHttps) {
+  secClient.setInsecure();
+  begun = http.begin(secClient, url);
+} else {
+  begun = http.begin(plainClient, url);
+}
+if (!begun) return 0;
 http.addHeader("User-Agent", "Mozilla/5.0");
 int code = http.GET();
 size_t received = 0;
@@ -3720,7 +3764,7 @@ bool isBookCover = false;
 String directUrl, artist, track, saveDir;
 bool saveIsUsb = false;
 uint32_t gen = 0;
-if (localBuf && uiState != STATE_STANDBY && !ymStreamReady && !mrStreamReady && !bookBusy && ESP.getFreeHeap() >= 55000) {
+if (localBuf && uiState != STATE_STANDBY && !ymStreamReady && !mrStreamReady && !bookBusy && ESP.getFreeHeap() >= 28000) {
 xSemaphoreTake(netMutex, portMAX_DELAY);
 if (coverReqPending && millis() >= coverNotBeforeMs) {
 doCover         = true;
@@ -3748,9 +3792,17 @@ artUrl = searchBookCoverArtworkUrl(track);
 String query = (artist.length() > 0 && track.length() > 0)
 ? (artist + " " + track)
 : (track.length() > 0 ? track : artist);
-artUrl = searchItunesArtworkUrl(query);
+// 1) Сначала лёгкий HTTP Deezer (0 байт TLS — работает даже при 30 КБ DRAM на https:// станциях!)
+artUrl = searchDeezerArtworkUrl(query);
 if (artUrl.length() == 0 && artist.length() >= 3 && track.length() > 0 && gen == coverReqGen) {
-artUrl = searchItunesArtworkUrl(artist);
+  artUrl = searchDeezerArtworkUrl(artist);
+}
+// 2) Запасной вариант: iTunes (только если хватает DRAM на TLS)
+if (artUrl.length() == 0 && gen == coverReqGen && ESP.getFreeHeap() >= 55000) {
+  artUrl = searchItunesArtworkUrl(query);
+  if (artUrl.length() == 0 && artist.length() >= 3 && track.length() > 0 && gen == coverReqGen) {
+    artUrl = searchItunesArtworkUrl(artist);
+  }
 }
 }
 }
@@ -5209,6 +5261,8 @@ podEofPending = true;
 bookEofPending = true;
 } else if (activeMode == MODE_LBOOK) {
 lbookEofPending = true;
+} else if (activeMode == MODE_STAROE && staroeSource.playingArchive) {
+staroeEofPending = true;
 }
 break;
 }
@@ -6677,9 +6731,49 @@ void saveStations() {
 File file = LittleFS.open("/stations.txt", "w");
 if (!file) return;
 for (const auto& st : stations) {
-file.println(st.name + "|" + st.url + "|" + (st.favorite ? "1" : "0"));
+String g = st.genre;
+g.replace("|", " "); g.replace("\r", ""); g.replace("\n", ""); g.trim();
+file.println(st.name + "|" + st.url + "|" + (st.favorite ? "1" : "0") + (g.length() ? ("|" + g) : ""));
 }
 file.close();
+stationsVer++;
+}
+std::vector<int> getFilteredRadioIndices() {
+  std::vector<int> out;
+  out.reserve(stations.size());
+  for (size_t i = 0; i < stations.size(); ++i) {
+    if (radioGenreFilter.length() == 0) {
+      out.push_back((int)i);
+    } else if (radioGenreFilter == "__FAV__") {
+      if (stations[i].favorite) out.push_back((int)i);
+    } else {
+      if (stations[i].genre.equalsIgnoreCase(radioGenreFilter)) out.push_back((int)i);
+    }
+  }
+  return out;
+}
+String radioGenreFilterLabel() {
+  if (radioGenreFilter.length() == 0) return "Все";
+  if (radioGenreFilter == "__FAV__") return "★ Избр.";
+  return radioGenreFilter;
+}
+void cycleRadioGenreFilter() {
+  std::vector<String> opts;
+  opts.push_back("");
+  bool hasFav = false;
+  for (const auto& s : stations) { if (s.favorite) { hasFav = true; break; } }
+  if (hasFav) opts.push_back("__FAV__");
+  for (const auto& s : stations) {
+    if (s.genre.length() == 0) continue;
+    bool dup = false;
+    for (const auto& g : opts) { if (g.equalsIgnoreCase(s.genre)) { dup = true; break; } }
+    if (!dup) opts.push_back(s.genre);
+  }
+  int cur = 0;
+  for (size_t i = 0; i < opts.size(); ++i) {
+    if (opts[i].equalsIgnoreCase(radioGenreFilter)) { cur = (int)i; break; }
+  }
+  radioGenreFilter = opts[(cur + 1) % opts.size()];
 }
 bool hasStationUrl(const String& url) {
 for (const auto& st : stations) if (st.url == url) return true;
@@ -6699,13 +6793,26 @@ String name = line.substring(0, sep1);
 String rest = line.substring(sep1 + 1);
 int sep2 = rest.indexOf('|');
 String url = (sep2 > 0) ? rest.substring(0, sep2) : rest;
-bool fav   = (sep2 > 0 && rest.substring(sep2 + 1).toInt() == 1);
-stations.push_back({name, url, fav});
+bool fav   = false;
+String genre = "";
+if (sep2 > 0) {
+  String tail = rest.substring(sep2 + 1);
+  int sep3 = tail.indexOf('|');
+  if (sep3 >= 0) {
+    fav = (tail.substring(0, sep3).toInt() == 1);
+    genre = tail.substring(sep3 + 1);
+    genre.trim();
+  } else {
+    fav = (tail.toInt() == 1);
+  }
+}
+stations.push_back({name, url, fav, genre});
 }
 }
 file.close();
 }
 }
+stationsVer++;
 if (stations.empty() || !LittleFS.exists("/defaults_v3")) {
 bool changed = false;
 for (size_t i = 0; i < DEFAULT_STATIONS_COUNT; i++) {
@@ -8096,6 +8203,8 @@ json += "\"freePsram\":" + String((unsigned long)ESP.getFreePsram()) + ",";
 json += "\"totalPsram\":" + String((unsigned long)ESP.getPsramSize()) + ",";
 json += "\"uptimeSec\":" + String((unsigned long)(millis() / 1000UL)) + ",";
 json += "\"rssi\":" + String(WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0) + ",";
+json += "\"audioBufFill\":" + String((unsigned long)audio.inBufferFilled()) + ",";
+json += "\"audioBufFree\":" + String((unsigned long)audio.inBufferFree()) + ",";
 json += "\"mode\":\"" + modeStr + "\",";
 json += "\"localMedia\":\"" + String(activeLocalUsb ? "usb" : "sd") + "\",";
 json += "\"sdMounted\":" + String(sdMounted ? "true" : "false") + ",";
@@ -8155,6 +8264,11 @@ json += "\"staroeArchId\":" + String(staroeSource.activeArchId) + ",";
 {
   uint32_t srEl = (isStaroe && staroeSource.playingArchive) ? (uint32_t)audio.getAudioCurrentTime() : 0;
   uint32_t srDur = (isStaroe && staroeSource.playingArchive) ? audio.getAudioFileDuration() : 0;
+  if (isStaroe && staroeSource.playingArchive && srDur == 0 && audio.getFileSize() > 4096) {
+    uint32_t br = audio.getBitRate();
+    if (br < 8000) br = 128000;
+    srDur = (uint32_t)(((uint64_t)audio.getFileSize() * 8ULL) / br);
+  }
   json += "\"staroeElapsed\":" + String(srEl) + ",";
   json += "\"staroeDuration\":" + String(srDur) + ",";
 }
@@ -8250,12 +8364,7 @@ json += "\"mrStatus\":\"" + jsonEscape(mrStatusCopy) + "\",";
 json += "\"mrShuffle\":" + String(mrShuffle ? "true" : "false") + ",";
 json += "\"mrError\":\"" + jsonEscape(mrErrCopy) + "\"";
 if (isRadio) {
-json += ",\"stations\":[";
-for (size_t i = 0; i < stations.size(); i++) {
-if (i > 0) json += ",";
-json += "{\"name\":\"" + jsonEscape(stations[i].name) + "\",\"url\":\"" + jsonEscape(stations[i].url) + "\",\"fav\":" + String(stations[i].favorite ? "true" : "false") + "}";
-}
-json += "]";
+json += ",\"stationsVer\":" + String(stationsVer) + ",\"stationsCount\":" + String((int)stations.size());
 } else if (isYandex) {
 if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
 json += ",\"ymSources\":[";
@@ -8886,14 +8995,37 @@ server.on("/api/city", HTTP_POST, []() {
 if (server.hasArg("name")) setWeatherCity(server.arg("name"));
 server.send(200, "text/plain", "OK");
 });
+server.on("/api/stations", HTTP_GET, []() {
+server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+server.send(200, "application/json", "");
+String chunk = "{\"ver\":" + String(stationsVer) + ",\"stations\":[";
+for (size_t i = 0; i < stations.size(); i++) {
+  if (i > 0) chunk += ",";
+  chunk += "{\"name\":\"" + jsonEscape(stations[i].name) +
+           "\",\"url\":\"" + jsonEscape(stations[i].url) +
+           "\",\"fav\":" + String(stations[i].favorite ? "true" : "false") +
+           ",\"genre\":\"" + jsonEscape(stations[i].genre) + "\"}";
+  if (chunk.length() >= 2048) {
+    server.sendContent(chunk);
+    chunk = "";
+    if (audio.isRunning() && uiState != STATE_STANDBY) audio.loop();
+  }
+}
+chunk += "]}";
+server.sendContent(chunk);
+server.sendContent("");
+});
 server.on("/api/add", HTTP_POST, []() {
 if (server.hasArg("name") && server.hasArg("url")) {
 String name = server.arg("name");
 String url = server.arg("url");
-name.replace("|", " ");
+String genre = server.hasArg("genre") ? server.arg("genre") : "";
+name.replace("|", " "); name.trim();
 url.trim();
+genre.replace("|", " "); genre.trim();
+if (genre.length() > 24) genre = genre.substring(0, 24);
 if (name.length() > 0 && url.length() > 0) {
-stations.push_back({name, url, false});
+stations.push_back({name, url, false, genre});
 saveStations();
 if (stations.size() == 1 && activeMode == MODE_RADIO && uiState != STATE_STANDBY) playStation(0);
 }
@@ -8903,6 +9035,43 @@ server.send(200, "text/plain", "OK");
 server.on("/api/del", HTTP_POST, []() {
 if (server.hasArg("id")) {
 deleteStationAt((int)server.arg("id").toInt(), (uiState == STATE_RADIO_MENU));
+}
+server.send(200, "text/plain", "OK");
+});
+server.on("/api/station/move", HTTP_POST, []() {
+int idx = server.hasArg("id") ? server.arg("id").toInt() : -1;
+int dir = server.hasArg("dir") ? server.arg("dir").toInt() : 0;
+int dst = idx + (dir < 0 ? -1 : (dir > 0 ? 1 : 0));
+if (idx >= 0 && idx < (int)stations.size() && dst >= 0 && dst < (int)stations.size() && idx != dst) {
+  std::swap(stations[idx], stations[dst]);
+  if (currentStation == idx) currentStation = dst;
+  else if (currentStation == dst) currentStation = idx;
+  saveStations();
+  needFullRedraw = true;
+}
+server.send(200, "text/plain", "OK");
+});
+server.on("/api/station/genre", HTTP_POST, []() {
+int idx = server.hasArg("id") ? server.arg("id").toInt() : -1;
+if (idx >= 0 && idx < (int)stations.size()) {
+  String g = server.hasArg("genre") ? server.arg("genre") : "";
+  g.replace("|", " "); g.replace("\r", ""); g.replace("\n", ""); g.trim();
+  if (g.length() > 24) g = g.substring(0, 24);
+  stations[idx].genre = g;
+  saveStations();
+  needFullRedraw = true;
+}
+server.send(200, "text/plain", "OK");
+});
+server.on("/api/station/genre", HTTP_POST, []() {
+int idx = server.hasArg("id") ? server.arg("id").toInt() : -1;
+if (idx >= 0 && idx < (int)stations.size()) {
+  String g = server.hasArg("genre") ? server.arg("genre") : "";
+  g.replace("|", " "); g.replace("\r", ""); g.replace("\n", ""); g.trim();
+  if (g.length() > 24) g = g.substring(0, 24);
+  stations[idx].genre = g;
+  saveStations();
+  needFullRedraw = true;
 }
 server.send(200, "text/plain", "OK");
 });
@@ -8933,24 +9102,40 @@ if (replaceAll) {
 int added = 0;
 int pos = 0;
 const int blen = (int)body.length();
-while (pos < blen && stations.size() < 300) {
+while (pos < blen && stations.size() < 500) {
   int nl = body.indexOf('\n', pos);
   if (nl < 0) nl = blen;
   String line = body.substring(pos, nl);
   pos = nl + 1;
   line.trim();
   if (line.length() == 0) continue;
-  int sep = line.indexOf('|');
-  if (sep <= 0) continue;
-  String name = line.substring(0, sep);
-  String url  = line.substring(sep + 1);
+  int sep1 = line.indexOf('|');
+  if (sep1 <= 0) continue;
+  String name = line.substring(0, sep1);
+  String rest = line.substring(sep1 + 1);
+  int sep2 = rest.indexOf('|');
+  String url = (sep2 > 0) ? rest.substring(0, sep2) : rest;
+  bool fav = false;
+  String genre = "";
+  if (sep2 > 0) {
+    String tail = rest.substring(sep2 + 1);
+    int sep3 = tail.indexOf('|');
+    if (sep3 >= 0) {
+      fav = (tail.substring(0, sep3).toInt() == 1);
+      genre = tail.substring(sep3 + 1);
+    } else {
+      fav = (tail.toInt() == 1);
+    }
+  }
   name.replace("|", " "); name.trim();
   url.trim();
+  genre.replace("|", " "); genre.trim();
+  if (genre.length() > 24) genre = genre.substring(0, 24);
   if (name.length() == 0) name = "Radio";
   if (name.length() > 64) name = name.substring(0, 64);
   if (!url.startsWith("http://") && !url.startsWith("https://")) continue;
   if (hasStationUrl(url)) continue;
-  stations.push_back({name, url, false});
+  stations.push_back({name, url, fav, genre});
   added++;
 }
 saveStations();
@@ -9002,7 +9187,7 @@ if (activeMode != MODE_BOOK && activeMode != MODE_LBOOK && activeMode != MODE_PO
   server.send(400, "text/plain", "Not seekable");
   return;
 }
-if (!audio.isRunning() || audioPaused || audio.getBitRate() == 0 || audio.getAudioFileDuration() == 0) {
+if (!audio.isRunning() || audioPaused || audio.getFileSize() <= 4096) {
   server.send(409, "text/plain", "Stream not ready");
   return;
 }
@@ -9013,6 +9198,7 @@ if (fsize > 4096) {
   audio.setAudioFilePosition(targetPos);
   if (activeMode == MODE_LBOOK) lbookSaveSoonAtMs = millis() + 1500UL;
   else if (activeMode == MODE_PODCAST) podSaveSoonAtMs = millis() + 1500UL;
+  else if (activeMode == MODE_STAROE) staroeLastSaveMs = millis();
   else if (activeMode == MODE_BOOK) {
     bookWatchPos = targetPos;
     bookRestorePos = 0;
@@ -9460,12 +9646,90 @@ server.on("/api/staroe/del", HTTP_POST, []() {
   staroeSource.removeById(id);
   server.send(200, "text/plain", "OK");
 });
+server.on("/api/pause", HTTP_POST, []() {
+  if (uiState != STATE_STANDBY) {
+    if (activeMode == MODE_STAROE && staroeSource.playingArchive) {
+      saveCurrentStaroeProgressSafe();
+    }
+    audio.pauseResume();
+    audioPaused = !audioPaused;
+    needFullRedraw = true;
+  }
+  server.send(200, "text/plain", "OK");
+});
 server.on("/api/staroe/seek", HTTP_POST, []() {
   int delta = server.hasArg("delta") ? server.arg("delta").toInt() : 0;
   if (activeMode == MODE_STAROE && staroeSource.playingArchive && audio.isRunning() && delta != 0) {
     audio.setTimeOffset(delta);
     staroeLastSaveMs = millis();
   }
+  server.send(200, "text/plain", "OK");
+});
+// --- API выборочного резервного копирования (Экспорт / Импорт LittleFS-файлов) ---
+server.on("/api/backup/export", HTTP_GET, []() {
+  auto readLfs = [](const char* path) -> String {
+    if (!LittleFS.exists(path)) return "";
+    File f = LittleFS.open(path, "r");
+    if (!f) return "";
+    String s;
+    size_t sz = f.size();
+    if (sz > 65536) sz = 65536;
+    s.reserve(sz + 4);
+    while (f.available() && s.length() < sz) s += (char)f.read();
+    f.close();
+    return s;
+  };
+  bool incStations = !server.hasArg("stations") || server.arg("stations") == "1";
+  bool incShelves  = !server.hasArg("shelves")  || server.arg("shelves")  == "1";
+  bool incAccounts = server.hasArg("accounts")  && server.arg("accounts") == "1";
+  String j = "{";
+  bool first = true;
+  if (incStations) {
+    j += "\"stationsTxt\":\"" + jsonEscape(readLfs("/stations.txt")) + "\"";
+    first = false;
+  }
+  if (incShelves) {
+    if (!first) j += ",";
+    j += "\"staroeTxt\":\"" + jsonEscape(readLfs("/staroe_shelf.txt")) + "\"";
+    j += ",\"booksTxt\":\"" + jsonEscape(readLfs("/bookshelf.txt")) + "\"";
+    j += ",\"podcastsTxt\":\"" + jsonEscape(readLfs("/podcasts.txt")) + "\"";
+    first = false;
+  }
+  if (incAccounts) {
+    if (!first) j += ",";
+    String ymTok = ym.hasToken() ? ym.token : "";
+    String mrUrl = mr.fullPublicUrl();
+    j += "\"ymToken\":\"" + jsonEscape(ymTok) + "\",\"mrLink\":\"" + jsonEscape(mrUrl) + "\"";
+  }
+  j += "}";
+  server.send(200, "application/json", j);
+});
+server.on("/api/backup/import", HTTP_POST, []() {
+  auto writeLfs = [](const char* path, const String& data) {
+    File f = LittleFS.open(path, "w");
+    if (!f) return;
+    f.print(data);
+    f.close();
+  };
+  if (server.hasArg("stationsTxt")) {
+    writeLfs("/stations.txt", server.arg("stationsTxt"));
+    loadStations();
+    if (!stations.empty()) currentStation = constrain(currentStation, 0, (int)stations.size() - 1);
+    else currentStation = 0;
+  }
+  if (server.hasArg("staroeTxt")) {
+    writeLfs("/staroe_shelf.txt", server.arg("staroeTxt"));
+    staroeSource.loadShelf();
+  }
+  if (server.hasArg("booksTxt")) {
+    writeLfs("/bookshelf.txt", server.arg("booksTxt"));
+    bookSource.begin();
+  }
+  if (server.hasArg("podcastsTxt")) {
+    writeLfs("/podcasts.txt", server.arg("podcastsTxt"));
+    podcastSource.begin();
+  }
+  needFullRedraw = true;
   server.send(200, "text/plain", "OK");
 });
 server.on("/api/settings", HTTP_POST, []() {
@@ -10178,7 +10442,7 @@ void drawMusicScreensaver() {
 void serviceMusicScreensaver() {
 if (!musicSaverActive) return;
 const unsigned long now = millis();
-const unsigned long frameIntervalMs = (activeMode == MODE_MP3 && activeLocalUsb) ? 90UL : (tft.isLarge480 ? 75UL : 45UL);
+const unsigned long frameIntervalMs = (activeMode == MODE_MP3 && activeLocalUsb) ? 90UL : (tft.isLarge480 ? 85UL : 65UL);
 if (now - lastScreensaverFrameMs < frameIntervalMs) return;
 lastScreensaverFrameMs = millis();
 const bool vuFresh = (vuLastEventMs > 0 && (millis() - vuLastEventMs < 350UL));
@@ -10292,12 +10556,17 @@ return;
 if (uiState == STATE_RADIO_MENU || uiState == STATE_RADIO_ACTION) {
 drawThemeBg(THEME_RADIO);
 drawTopBar(dateFull, hmBuf, THEME_RADIO);
+std::vector<int> vis = getFilteredRadioIndices();
+if (vis.empty() && radioGenreFilter.length() > 0) {
+  radioGenreFilter = "";
+  vis = getFilteredRadioIndices();
+}
 canvas.setTextDatum(TL_DATUM);
 setRussianFont(16);
 canvas.setTextColor(COL_CREAM);
-String stHdr = stations.empty()
+String stHdr = vis.empty()
 ? "Список станций (пусто)"
-: ("Станции (" + String(menuCursor + 1) + "/" + String(stations.size()) + ")");
+: ("[" + radioGenreFilterLabel() + "] " + String(menuCursor + 1) + "/" + String(vis.size()));
 canvas.drawString(stHdr, 10, 34);
 canvas.setFont(&fonts::DejaVu12);
 canvas.setTextDatum(MR_DATUM);
@@ -10307,13 +10576,14 @@ canvas.setTextDatum(TL_DATUM);
 setRussianFont(16);
 canvas.drawFastHLine(8, 56, 304, COL_DIVIDER);
 int visibleRows = 5;
-if (!stations.empty()) {
-menuCursor = constrain(menuCursor, 0, (int)stations.size() - 1);
-int startIdx = max(0, min(menuCursor - visibleRows / 2, (int)stations.size() - visibleRows));
-for (int i = 0; i < visibleRows && (startIdx + i) < (int)stations.size(); i++) {
-int idx = startIdx + i;
+if (!vis.empty()) {
+menuCursor = constrain(menuCursor, 0, (int)vis.size() - 1);
+int startIdx = max(0, min(menuCursor - visibleRows / 2, (int)vis.size() - visibleRows));
+for (int i = 0; i < visibleRows && (startIdx + i) < (int)vis.size(); i++) {
+int vIdx = startIdx + i;
+int idx = vis[vIdx];
 int y = 64 + i * 33;
-bool sel = (idx == menuCursor);
+bool sel = (vIdx == menuCursor);
 bool fav = stations[idx].favorite;
 bool cur = (idx == currentStation);
 if (sel) {
@@ -10331,15 +10601,19 @@ drawMiniStarIcon(textX, y + 6, sel ? 0xFFE0 : 0xFE60);
 textX += 15;
 }
 canvas.setTextColor(sel ? TFT_WHITE : (fav ? 0xFE60 : COL_ICE));
-canvas.drawString(sanitizeForTft(stations[idx].name), textX, y + 4);
+String rowLbl = sanitizeForTft(stations[idx].name);
+if (stations[idx].genre.length() > 0 && radioGenreFilter.length() == 0) {
+  rowLbl += " [" + sanitizeForTft(stations[idx].genre) + "]";
+}
+canvas.drawString(rowLbl, textX, y + 4);
 canvas.clearClipRect();
 }
 // Полоса прокрутки справа (удобно при быстром скролле 91+ станций)
-if ((int)stations.size() > visibleRows) {
+if ((int)vis.size() > visibleRows) {
 int sbX = 313, sbY = 62, sbH = 166;
 canvas.fillRect(sbX, sbY, 3, sbH, COL_VU_OFF);
-int thumbH = max(14, (sbH * visibleRows) / (int)stations.size());
-int thumbY = sbY + ((sbH - thumbH) * menuCursor) / max(1, (int)stations.size() - 1);
+int thumbH = max(14, (sbH * visibleRows) / (int)vis.size());
+int thumbY = sbY + ((sbH - thumbH) * menuCursor) / max(1, (int)vis.size() - 1);
 canvas.fillRect(sbX, thumbY, 3, thumbH, 0x67F0);
 }
 }
@@ -10347,7 +10621,7 @@ canvas.fillRect(sbX, thumbY, 3, thumbH, 0x67F0);
 if (uiState == STATE_RADIO_ACTION && !stations.empty()) {
 radioActionTarget = constrain(radioActionTarget, 0, (int)stations.size() - 1);
 bool isFav = stations[radioActionTarget].favorite;
-const int px = 20, py = 36, pw = 280, ph = 188;
+const int px = 20, py = 26, pw = 280, ph = 204;
 canvas.fillRoundRect(px + 3, py + 3, pw, ph, 8, 0x0000);
 canvas.fillRoundRect(px, py, pw, ph, 8, 0x0948);
 canvas.drawRoundRect(px, py, pw, ph, 8, 0x67F0);
@@ -10363,20 +10637,22 @@ canvas.setTextColor(COL_CREAM);
 canvas.drawString(sanitizeForTft(stations[radioActionTarget].name), titleX, py + 8);
 canvas.clearClipRect();
 canvas.drawFastHLine(px + 8, py + 32, pw - 16, COL_DIVIDER);
-static const char* actionLabels[4] = {
+String genreItem = "Жанр: " + radioGenreFilterLabel();
+String actionLabels[5] = {
 "В избранное (вверх)",
 "Удалить из избранного",
 "Удалить из памяти",
+genreItem,
 "Отмена"
 };
-for (int i = 0; i < 4; i++) {
-int ry = py + 40 + i * 35;
+for (int i = 0; i < 5; i++) {
+int ry = py + 38 + i * 32;
 bool sel = (i == radioActionCursor);
 if (sel) {
 uint16_t fillC = (i == 2) ? 0x6000 : 0x2C77;
 uint16_t brdC  = (i == 2) ? 0xFA65 : 0x67F0;
-canvas.fillRoundRect(px + 10, ry - 2, pw - 20, 28, 6, fillC);
-canvas.drawRoundRect(px + 10, ry - 2, pw - 20, 28, 6, brdC);
+canvas.fillRoundRect(px + 10, ry - 2, pw - 20, 26, 6, fillC);
+canvas.drawRoundRect(px + 10, ry - 2, pw - 20, 26, 6, brdC);
 }
 uint16_t txtCol;
 if (sel) {
@@ -10387,11 +10663,13 @@ txtCol = 0xFE60;
 txtCol = isFav ? MR_CYAN : 0x528A;
 } else if (i == 2) {
 txtCol = 0xFA65;
+} else if (i == 3) {
+txtCol = 0x7E9F;
 } else {
 txtCol = COL_ICE;
 }
 canvas.setTextColor(txtCol);
-canvas.drawString(actionLabels[i], px + 20, ry + 4);
+canvas.drawString(actionLabels[i], px + 20, ry + 3);
 }
 }
 canvas.pushSprite(0, 0);
@@ -12957,7 +13235,7 @@ netMutex    = xSemaphoreCreateMutex();
 ym.setMutex(netMutex);
 coverJpgBuf = (uint8_t*)ps_malloc(COVER_MAX_BYTES);
 if (!coverJpgBuf) {
-  Serial.printf("[MEM] coverJpgBuf ps_malloc(%u) failed (freePSRAM=%u), обложки отключены\n",
+  Serial.printf("[COVER] ps_malloc(%u) failed, freePSRAM=%u\n",
                 (unsigned)COVER_MAX_BYTES, (unsigned)ESP.getFreePsram());
 }
 if (netMutex) {
@@ -12965,6 +13243,8 @@ xTaskCreatePinnedToCore(netBackgroundTask, "netBgTask", 16384, nullptr, 1, nullp
 }
 esp_register_freertos_idle_hook_for_cpu(sysIdleHook0, 0);
 esp_register_freertos_idle_hook_for_cpu(sysIdleHook1, 1);
+esp_register_freertos_tick_hook_for_cpu(sysTickHook0, 0);
+esp_register_freertos_tick_hook_for_cpu(sysTickHook1, 1);
 sysChipTempC = temperatureRead();
 if (standbyOnBoot) {
   // Спящий режим имеет приоритет над любым выбранным режимом запуска,
@@ -13148,9 +13428,9 @@ if ((activeMode == MODE_MP3 && activeLocalUsb) || (activeMode == MODE_LBOOK && l
   }
 } else if (activeMode == MODE_MP3 || activeMode == MODE_LBOOK || wifiNow) {
   audio.loop();
-  if ((activeMode == MODE_BOOK || activeMode == MODE_PODCAST || activeMode == MODE_RADIO || activeMode == MODE_YANDEX || activeMode == MODE_MAILRU) && audio.isRunning() && audio.inBufferFree() > 16384) {
+  if ((activeMode == MODE_BOOK || activeMode == MODE_PODCAST || activeMode == MODE_RADIO || activeMode == MODE_YANDEX || activeMode == MODE_MAILRU || activeMode == MODE_STAROE) && audio.isRunning() && audio.inBufferFree() > 16384) {
     const uint32_t t0 = millis();
-    for (int step = 0; step < 3 && audio.isRunning() && audio.inBufferFree() > 16384 && (millis() - t0) < 12; ++step) {
+    for (int step = 0; step < 8 && audio.isRunning() && audio.inBufferFree() > 16384 && (millis() - t0) < 16; ++step) {
       uint32_t before = audio.inBufferFilled();
       audio.loop();
       if (audio.inBufferFilled() == before) break;
@@ -13340,6 +13620,21 @@ if (activeMode == MODE_PODCAST && uiState != STATE_STANDBY && !audioPaused && au
     lastPodSaveMs = nowS;
     if (soonDue) podSaveSoonAtMs = 0;
     saveCurrentPodcastProgressSafe();
+  }
+}
+if (staroeEofPending) {
+  staroeEofPending = false;
+  if (activeMode == MODE_STAROE && staroeSource.playingArchive && uiState != STATE_STANDBY) {
+    int curIdx = staroeSource.findIndexById(staroeSource.activeArchId);
+    if (curIdx >= 0) staroeSource.saveProgress(staroeSource.activeArchId, 0, staroeSource.shelf[curIdx].durSec);
+    if (curIdx >= 0 && curIdx + 1 < (int)staroeSource.shelf.size()) {
+      staroePlayArchive(staroeSource.shelf[curIdx + 1].id, 0);
+    } else {
+      audio.stopSong();
+      audioPaused = true;
+      showToast("Запись завершена", true);
+      needFullRedraw = true;
+    }
   }
 }
 if (podEofPending) {
@@ -13588,7 +13883,7 @@ applyEqualizerSettings();
 needFullRedraw = true;
 }
 } else if (uiState == STATE_RADIO_ACTION) {
-radioActionCursor = ((radioActionCursor + encDelta) % 4 + 4) % 4;
+radioActionCursor = ((radioActionCursor + encDelta) % 5 + 5) % 5;
 menuLastActivity = nowEnc;
 needFullRedraw = true;
 } else if (uiState == STATE_YANDEX_ACTION || uiState == STATE_MAILRU_ACTION || uiState == STATE_MP3_ACTION) {
@@ -13598,7 +13893,7 @@ needFullRedraw = true;
 } else {
 // В списках и файловых менеджерах: точный шаг 1 на медленном вращении, x2 при быстром прокручивании длинных списков
 int n = 0;
-if (uiState == STATE_RADIO_MENU) n = (int)stations.size();
+if (uiState == STATE_RADIO_MENU) n = (int)getFilteredRadioIndices().size();
 else if (uiState == STATE_YANDEX_MENU) {
 if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
 n = (int)ym.sources.size() + (ym.queue.empty() ? 0 : 1);
@@ -13761,11 +14056,11 @@ needFullRedraw=true;
 } else if (uiState == STATE_RADIO_ACTION) {
 if (btnUp.pollStep()) {
 bool wakingSaver = musicSaverActive; noteUserActivity();
-if (!wakingSaver) { radioActionCursor = (radioActionCursor - 1 + 4) % 4; menuLastActivity = millis(); needFullRedraw = true; }
+if (!wakingSaver) { radioActionCursor = (radioActionCursor - 1 + 5) % 5; menuLastActivity = millis(); needFullRedraw = true; }
 }
 if (btnDown.pollStep()) {
 bool wakingSaver = musicSaverActive; noteUserActivity();
-if (!wakingSaver) { radioActionCursor = (radioActionCursor + 1) % 4; menuLastActivity = millis(); needFullRedraw = true; }
+if (!wakingSaver) { radioActionCursor = (radioActionCursor + 1) % 5; menuLastActivity = millis(); needFullRedraw = true; }
 }
 } else if (isTrackCtxPopup) {
 if (btnUp.pollStep()) {
@@ -13784,10 +14079,12 @@ if (upStep > 0) noteUserActivity();
 if (screensaverWakeGuardActive()) upStep = 0;
 if (upStep > 0) {
 if (uiState == STATE_RADIO_MENU && !stations.empty()) {
-int n = (int)stations.size();
+int n = (int)getFilteredRadioIndices().size();
+if (n > 0) {
 menuCursor = (menuCursor - (upStep % n) + n) % n;
 menuLastActivity = millis();
 needFullRedraw = true;
+}
 } else if (uiState == STATE_YANDEX_MENU) {
 if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
 int n = (int)ym.sources.size() + (ym.queue.empty() ? 0 : 1);
@@ -13824,10 +14121,12 @@ if (dnStep > 0) noteUserActivity();
 if (screensaverWakeGuardActive()) dnStep = 0;
 if (dnStep > 0) {
 if (uiState == STATE_RADIO_MENU && !stations.empty()) {
-int n = (int)stations.size();
+int n = (int)getFilteredRadioIndices().size();
+if (n > 0) {
 menuCursor = (menuCursor + dnStep) % n;
 menuLastActivity = millis();
 needFullRedraw = true;
+}
 } else if (uiState == STATE_YANDEX_MENU) {
 if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
 int n = (int)ym.sources.size() + (ym.queue.empty() ? 0 : 1);
@@ -13928,9 +14227,10 @@ else { uiState = STATE_SETTINGS; }
 #endif
 needFullRedraw=true;
 } else if (uiState == STATE_RADIO_MENU) {
-if (!stations.empty() && menuCursor >= 0 && menuCursor < (int)stations.size()) {
-radioActionTarget = menuCursor;
-radioActionCursor = stations[menuCursor].favorite ? 1 : 0;
+std::vector<int> vis = getFilteredRadioIndices();
+if (!vis.empty() && menuCursor >= 0 && menuCursor < (int)vis.size()) {
+radioActionTarget = vis[menuCursor];
+radioActionCursor = stations[radioActionTarget].favorite ? 1 : 0;
 uiState = STATE_RADIO_ACTION;
 menuLastActivity = millis();
 needFullRedraw = true;
@@ -14206,18 +14506,19 @@ menuCursor = currentStation;
 menuLastActivity = millis();
 needFullRedraw = true;
 } else if (uiState == STATE_RADIO_MENU) {
-if (!stations.empty()) playStation(menuCursor);
-else { uiState = STATE_RADIO; needFullRedraw = true; }
+std::vector<int> vis = getFilteredRadioIndices();
+if (!vis.empty()) {
+  menuCursor = constrain(menuCursor, 0, (int)vis.size() - 1);
+  playStation(vis[menuCursor]);
+} else { uiState = STATE_RADIO; needFullRedraw = true; }
 } else if (uiState == STATE_RADIO_ACTION) {
 if (radioActionCursor == 0) {
-int newIdx = addStationToFavorites(radioActionTarget);
-if (newIdx >= 0) menuCursor = newIdx;
+addStationToFavorites(radioActionTarget);
 uiState = STATE_RADIO_MENU;
 menuLastActivity = millis();
 needFullRedraw = true;
 } else if (radioActionCursor == 1) {
-int newIdx = removeStationFromFavorites(radioActionTarget);
-if (newIdx >= 0) menuCursor = newIdx;
+removeStationFromFavorites(radioActionTarget);
 uiState = STATE_RADIO_MENU;
 menuLastActivity = millis();
 needFullRedraw = true;
@@ -14225,6 +14526,11 @@ needFullRedraw = true;
 uiState = STATE_RADIO_MENU;
 deleteStationAt(radioActionTarget, true);
 menuLastActivity = millis();
+} else if (radioActionCursor == 3) {
+cycleRadioGenreFilter();
+menuCursor = 0;
+menuLastActivity = millis();
+needFullRedraw = true;
 } else {
 uiState = STATE_RADIO_MENU;
 menuLastActivity = millis();
@@ -14737,10 +15043,10 @@ if (needFullRedraw) {
 needFullRedraw = false;
 renderFullScreen();
 lastVuMs = millis();
-if (((activeMode == MODE_MP3 && activeLocalUsb) || (activeMode == MODE_LBOOK && lbookSource.isBookUsb())) && uiState != STATE_STANDBY) audio.loop();
+if (audio.isRunning() && uiState != STATE_STANDBY) audio.loop();
 } else if (musicSaverActive) {
 serviceMusicScreensaver();
-if (activeMode == MODE_MP3 && activeLocalUsb && uiState != STATE_STANDBY) audio.loop();
+if (audio.isRunning() && uiState != STATE_STANDBY) audio.loop();
 } else if (uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST) {
 AppMode curM = (uiState == STATE_LBOOK) ? MODE_LBOOK : ((uiState == STATE_PODCAST) ? MODE_PODCAST : MODE_BOOK);
 const bool liveSpoken = (activeSpokenSkinStyle(curM) >= 0);
@@ -14751,14 +15057,16 @@ static unsigned long lastBookDeckMs = 0;
 bool deckDue = !liveSpoken || (millis() - lastBookDeckMs >= 1000UL);
 if (deckDue) lastBookDeckMs = millis();
 updateBookLiveBar(deckDue);
-if (activeMode == MODE_LBOOK && lbookSource.isBookUsb() && uiState != STATE_STANDBY) audio.loop();
+if (audio.isRunning() && uiState != STATE_STANDBY) audio.loop();
 }
 } else if ((uiState == STATE_RADIO || uiState == STATE_YANDEX ||
 uiState == STATE_MAILRU || uiState == STATE_MP3 || uiState == STATE_STAROE) &&
 (millis() - lastVuMs >= ((uiState == STATE_RADIO && (activeSourceSkin() == 21 || activeSourceSkin() == 22)) ? 5000UL : ((tft.width() > 320) ? 80UL : (unsigned long)VU_REFRESH_MS)))) {
 lastVuMs = millis();
 updateLiveElements();
-if (activeMode == MODE_MP3 && activeLocalUsb && uiState != STATE_STANDBY) audio.loop();
+if (audio.isRunning() && uiState != STATE_STANDBY) audio.loop();
 }
-vTaskDelay(1);
+if (!audio.isRunning() || audioPaused || uiState == STATE_STANDBY || audio.inBufferFilled() >= 32768) {
+  vTaskDelay(1);
+}
 }

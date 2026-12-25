@@ -1239,6 +1239,157 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     <div class="card">
       <h2>Настройки устройства</h2>
       <p class="card-desc">Все параметры, распиновка GPIO и обновление прошивки собраны здесь.</p>
+      <div class="setting-range" style="margin-top:10px;">
+        <div class="setting-range-head"><span>☀ Яркость экрана</span><b id="brightPctVal">100%</b></div>
+        <input id="brightPct" type="range" min="10" max="100" step="5" value="100" oninput="document.getElementById('brightPctVal').textContent=this.value+'%'" onchange="saveDeviceSettings()">
+      </div>
+    </div>
+
+
+    <!-- Эквалайзер доступен через кнопку EQ под регулятором громкости -->
+
+    <!-- 2. ИСТОЧНИКИ -->
+    <div class="card" id="sourcesCard">
+      <details>
+        <summary><span>Источники (вкл / выкл)</span><span class="st-url">▼</span></summary>
+        <div class="setting-list" style="margin-top:10px;">
+          <div class="setting-row"><span>Радио</span><label class="switch"><input id="srcRadio" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
+          <div class="setting-row"><span>Яндекс Музыка</span><label class="switch"><input id="srcYandex" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
+          <div class="setting-row"><span>Облако Mail.ru</span><label class="switch"><input id="srcMailru" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
+          <div class="setting-row"><span>Музыка (SD / USB)</span><label class="switch"><input id="srcSd" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
+          <div class="setting-row"><span>Подкасты</span><label class="switch"><input id="srcUsb" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
+          <div class="setting-row"><span>Книга в ухе</span><label class="switch"><input id="srcBook" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
+          <div class="setting-row"><span>Аудиокниги (SD/USB)</span><label class="switch"><input id="srcLbook" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
+          <div class="setting-row"><span>Старое Радио</span><label class="switch"><input id="srcStaroe" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
+        </div>
+      </details>
+    </div>
+
+    <!-- 3. СКИНЫ ИСТОЧНИКОВ -->
+    <div class="card" id="skinsCard">
+      <details>
+        <summary><span>Скины источников и меню</span><span class="st-url">▼</span></summary>
+        <div class="setting-list" style="margin-top:10px;">
+          <div class="setting-row"><span>Радио</span><select id="skinRadio" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="21">Ретро-радио (зелёный)</option><option value="22">Ретро-радио (янтарный)</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Текущий вид</option></select></div>
+          <div class="setting-row"><span>Яндекс Музыка</span><select id="skinYandex" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Текущий вид</option></select></div>
+          <div class="setting-row"><span>Облако Mail.ru</span><select id="skinMailru" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Текущий вид</option></select></div>
+          <div class="setting-row"><span>Музыка (SD / USB)</span><select id="skinSd" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Текущий вид</option></select></div>
+          <div class="setting-row"><span>Подкасты</span><select id="skinUsb" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="30">On-Air Studio</option><option value="31">Broadcast Console</option><option value="32">Minimal Dark</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Книжный скин</option></select></div>
+          <div class="setting-row"><span>Книга в ухе</span><select id="skinBook" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Книжный скин</option><option value="30">On-Air Studio</option><option value="31">Broadcast Console</option><option value="32">Minimal Dark</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option></select></div>
+          <div class="setting-row"><span>Аудиокниги (SD/USB)</span><select id="skinLbook" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Книжный скин</option><option value="30">On-Air Studio</option><option value="31">Broadcast Console</option><option value="32">Minimal Dark</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option></select></div>
+          <div class="setting-row"><span>Старое Радио</span><select id="skinStaroe" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option></select></div>
+          <div class="setting-row"><span>Меню выбора источника</span><select id="menuStyle" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Классический (старый)</option><option value="1">Hi-Fi Карусель</option><option value="2">Glass Neon 3×3</option><option value="3">Banner + Dock</option></select></div>
+        </div>
+      </details>
+    </div>
+
+    <!-- 4. СКРИНСЕЙВЕР И ЗАТЕМНЕНИЕ -->
+    <div class="card" id="screenSaverCard">
+      <details>
+        <summary><span>Скринсейвер, затемнение и автоотключение</span><span class="st-url">▼</span></summary>
+        <div style="margin-top:10px;">
+          <div class="setting-group" id="saverSettingsGroup">
+            <div class="setting-row"><span>Скринсейвер</span><label class="switch"><input id="saverEnabled" type="checkbox" onchange="updateDimControls(); saveDeviceSettings()"><span class="switch-track"></span></label></div>
+            <div class="setting-row"><span>Заставка (для всех)</span><select id="ssGlobal" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="11">Обложка + VU</option><option value="15">Часы + обложка (плавающие)</option><option value="1">Неоновый спектр</option><option value="4">Outrun — машина и пальмы</option><option value="3">Двойные VFD-индикаторы</option></select></div>
+            <div class="setting-row"><span>Таймер заставки</span><select id="saverSeconds" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="10">10 секунд</option><option value="30">30 секунд</option><option value="60">1 минута</option><option value="300">5 минут</option></select></div>
+          </div>
+
+          <div class="setting-group" id="dimSettingsGroup">
+            <div class="setting-row"><span>Затемнение экрана</span><label class="switch"><input id="dimEnabled" type="checkbox" onchange="updateDimControls(); saveDeviceSettings()"><span class="switch-track"></span></label></div>
+            <div class="setting-row"><span>Таймер затемнения</span><select id="dimSeconds" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="30">30 секунд</option><option value="60">1 минута</option><option value="120">2 минуты</option><option value="180">3 минуты</option><option value="240">4 минуты</option><option value="300">5 минут</option><option value="360">6 минут</option><option value="420">7 минут</option><option value="480">8 минут</option><option value="540">9 минут</option><option value="600">10 минут</option></select></div>
+          </div>
+
+          <div class="setting-group">
+            <div class="setting-row"><span>Автоотключение</span><label class="switch"><input id="autoEnabled" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
+            <div class="setting-range">
+              <div class="setting-range-head"><span>Время до отключения</span><b id="autoMinutesVal">30 мин</b></div>
+              <input id="autoMinutes" type="range" min="10" max="180" step="10" oninput="document.getElementById('autoMinutesVal').textContent=this.value+' мин'" onchange="saveDeviceSettings()">
+            </div>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <!-- 3.5. ВОСПРОИЗВЕДЕНИЕ ПАПОК (SD/USB) -->
+    <div class="card">
+      <h2>Воспроизведение папок</h2>
+      <div class="setting-list">
+        <div class="setting-row"><span>Автопереход к следующей папке</span><label class="switch"><input id="advFolder" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
+        <p class="card-desc" style="margin:8px 12px 4px;">Выкл — треки текущей папки повторяются по кругу. Вкл — по окончании папки автоматически запускается следующая соседняя папка.</p>
+      </div>
+    </div>
+
+    <!-- 5. АККАУНТЫ И ОБЛАКО (ЯНДЕКС / MAIL.RU) -->
+    <div class="card" id="accountsCard">
+      <details>
+        <summary><span>Аккаунты и облако (Яндекс / Mail.ru)</span><span class="st-url">▼</span></summary>
+        <div style="margin-top:12px;">
+          <div id="ymTokenCard" style="margin-bottom:14px; padding-bottom:12px; border-bottom:1px solid #22385c;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+              <span style="color:var(--ym); font-weight:600; font-size:0.92rem;">Яндекс Музыка — OAuth токен</span>
+              <span class="ym-badge" id="ymAccBadge">—</span>
+            </div>
+            <div class="row">
+              <input type="password" id="ymTokenInput" placeholder="Вставьте OAuth-токен (y0_...)">
+              <button class="ym-btn" onclick="saveYmToken()">Сохранить</button>
+              <button class="del" onclick="clearYmToken()" title="Удалить токен">✕</button>
+            </div>
+            <div id="ymStatusMsg" class="card-desc" style="margin-top:6px;">Хранится локально в LittleFS на ESP32</div>
+          </div>
+
+          <div id="mrLinkCard">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+              <span style="color:#60a5fa; font-weight:600; font-size:0.92rem;">Облако Mail.ru — Публичная папка</span>
+              <span class="mr-badge" id="mrStatusBadge">—</span>
+            </div>
+            <div class="row">
+              <input type="text" id="mrLinkInput" placeholder="https://cloud.mail.ru/public/XXXX/YYYY">
+              <button class="mr-btn" onclick="saveMrLink()">Сохранить</button>
+            </div>
+            <div id="mrStatusMsg" class="card-desc" style="margin-top:6px;">Файловый менеджер: открывайте папки и выбирайте, из какой играть</div>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <!-- 7. ПОГОДА -->
+    <div class="card">
+      <h2>Погода на экране</h2>
+      <div class="row">
+        <input type="text" id="cityInput" placeholder="Город (например: Липецк)">
+        <button onclick="saveCity()">Сохранить</button>
+      </div>
+    </div>
+
+    <!-- 9. НАСТРОЙКИ WI-FI -->
+    <div class="card">
+      <details id="wifiDetails" ontoggle="if(this.open)loadWifiList()">
+        <summary><span>Настройки Wi-Fi (добавить точку доступа)</span><span class="st-url">▼</span></summary>
+        <div class="form-group" style="margin-top:11px;">
+          <input type="text" id="wifiSsidIn" placeholder="Имя сети Wi-Fi (SSID)">
+          <input type="password" id="wifiPassIn" placeholder="Пароль Wi-Fi">
+          <div class="row">
+            <button style="flex:1" onclick="addWifiNet(false)">Сохранить сеть</button>
+            <button class="sec-btn" onclick="addWifiNet(true)">Сохранить и переподкл.</button>
+          </div>
+          <div id="wifiSaveMsg" class="card-desc"></div>
+          <div id="wifiSavedList"></div>
+        </div>
+      </details>
+    </div>
+
+    <!-- ОБНОВЛЕНИЕ ПРОШИВКИ ПО WI-FI (OTA) -->
+    <div class="card">
+      <h2>Мониторинг системы (ESP32-S3)</h2>
+      <div class="setting-list">
+        <div class="setting-row"><span>Температура чипа</span><b id="sysChipTemp">-- °C</b></div>
+        <div class="setting-row"><span>Загрузка CPU (Аудио / UI)</span><b id="sysCpuLoad">--% / --%</b></div>
+        <div class="setting-row"><span>Свободно DRAM</span><b id="sysDram">-- КБ</b></div>
+        <div class="setting-row"><span>Свободно PSRAM</span><b id="sysPsram">-- КБ</b></div>
+        <div class="setting-row"><span>Время работы (Uptime)</span><b id="sysUptime">--</b></div>
+        <div class="setting-row"><span>Сигнал Wi-Fi (RSSI)</span><b id="sysRssi">-- dBm</b></div>
+        <div class="setting-row"><span>Аудио-буфер</span><b id="sysAudioBuf">--</b></div>
+      </div>
     </div>
 
     <!-- 1. РАСПИНОВКА И ДИСПЛЕЙ (GPIO) -->
@@ -1282,8 +1433,12 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
               <label class="pin-field">MOSI<input type="number" id="p_tftMosi" min="0" max="48"></label>
             </div>
             <div class="pin-grid" style="margin-top:6px;">
-              <label class="pin-chk"><input type="checkbox" id="p_tftInvert"> Инверсия цветов</label>
               <label class="pin-chk"><input type="checkbox" id="p_tftRgb"> RGB порядок (BGR↔RGB)</label>
+              <input type="checkbox" id="p_tftInvert" style="display:none;">
+            </div>
+            <div class="setting-list" style="margin-top:8px;">
+              <div class="setting-row"><span>Переворот экрана на 180°</span><label class="switch"><input id="tftRotate180" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
+              <div class="setting-row"><span>Инверсия цветов (негатив ST7789)</span><label class="switch"><input id="tftInvert" type="checkbox" onchange="if($('p_tftInvert'))$('p_tftInvert').checked=this.checked;saveDeviceSettings()"><span class="switch-track"></span></label></div>
             </div>
           </div>
 
@@ -1359,158 +1514,36 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       </details>
     </div>
 
-    <!-- Эквалайзер доступен через кнопку EQ под регулятором громкости -->
-
-    <!-- 2. ИСТОЧНИКИ -->
-    <div class="card" id="sourcesCard">
-      <h2>Источники</h2>
-      <div class="setting-list">
-        <div class="setting-row"><span>Радио</span><label class="switch"><input id="srcRadio" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
-        <div class="setting-row"><span>Яндекс Музыка</span><label class="switch"><input id="srcYandex" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
-        <div class="setting-row"><span>Облако Mail.ru</span><label class="switch"><input id="srcMailru" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
-        <div class="setting-row"><span>Музыка (SD / USB)</span><label class="switch"><input id="srcSd" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
-        <div class="setting-row"><span>Подкасты</span><label class="switch"><input id="srcUsb" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
-        <div class="setting-row"><span>Книга в ухе</span><label class="switch"><input id="srcBook" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
-        <div class="setting-row"><span>Аудиокниги (SD/USB)</span><label class="switch"><input id="srcLbook" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
-        <div class="setting-row"><span>Старое Радио</span><label class="switch"><input id="srcStaroe" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
-      </div>
-    </div>
-
-    <!-- 3. СКИНЫ ИСТОЧНИКОВ -->
-    <div class="card" id="skinsCard">
-      <h2>Скины источников</h2>
-      <div class="setting-list">
-        <div class="setting-row"><span>Радио</span><select id="skinRadio" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="21">Ретро-радио (зелёный)</option><option value="22">Ретро-радио (янтарный)</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Текущий вид</option></select></div>
-        <div class="setting-row"><span>Яндекс Музыка</span><select id="skinYandex" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Текущий вид</option></select></div>
-        <div class="setting-row"><span>Облако Mail.ru</span><select id="skinMailru" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Текущий вид</option></select></div>
-        <div class="setting-row"><span>Музыка (SD / USB)</span><select id="skinSd" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Текущий вид</option></select></div>
-        <div class="setting-row"><span>Подкасты</span><select id="skinUsb" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="30">On-Air Studio</option><option value="31">Broadcast Console</option><option value="32">Minimal Dark</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Книжный скин</option></select></div>
-        <div class="setting-row"><span>Книга в ухе</span><select id="skinBook" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Книжный скин</option><option value="30">On-Air Studio</option><option value="31">Broadcast Console</option><option value="32">Minimal Dark</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option></select></div>
-        <div class="setting-row"><span>Аудиокниги (SD/USB)</span><select id="skinLbook" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Книжный скин</option><option value="30">On-Air Studio</option><option value="31">Broadcast Console</option><option value="32">Minimal Dark</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option></select></div>
-        <div class="setting-row"><span>Старое Радио</span><select id="skinStaroe" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option></select></div>
-        <div class="setting-row"><span>Меню выбора источника</span><select id="menuStyle" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Классический (старый)</option><option value="1">Hi-Fi Карусель</option><option value="2">Glass Neon 3×3</option><option value="3">Banner + Dock</option></select></div>
-        <div class="setting-row"><span>Переворот экрана на 180°</span><label class="switch"><input id="tftRotate180" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
-        <div class="setting-row"><span>Инверсия цветов (негатив ST7789)</span><label class="switch"><input id="tftInvert" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
-      </div>
-    </div>
-
-    <!-- 3.5. ВОСПРОИЗВЕДЕНИЕ ПАПОК (SD/USB) -->
-    <div class="card">
-      <h2>Воспроизведение папок</h2>
-      <div class="setting-list">
-        <div class="setting-row"><span>Автопереход к следующей папке</span><label class="switch"><input id="advFolder" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
-        <p class="card-desc" style="margin:8px 12px 4px;">Выкл — треки текущей папки повторяются по кругу. Вкл — по окончании папки автоматически запускается следующая соседняя папка.</p>
-      </div>
-    </div>
-
-    <!-- 4. СКРИНСЕЙВЕР И ЗАТЕМНЕНИЕ -->
-    <div class="card" id="screenSaverCard">
-      <h2>Скринсейвер и затемнение</h2>
-      <div class="setting-group">
-        <div class="setting-range">
-          <div class="setting-range-head"><span>Яркость экрана</span><b id="brightPctVal">100%</b></div>
-          <input id="brightPct" type="range" min="10" max="100" step="5" value="100" oninput="document.getElementById('brightPctVal').textContent=this.value+'%'" onchange="saveDeviceSettings()">
-        </div>
-      </div>
-      <div class="setting-group" id="saverSettingsGroup">
-        <div class="setting-row"><span>Скринсейвер</span><label class="switch"><input id="saverEnabled" type="checkbox" onchange="updateDimControls(); saveDeviceSettings()"><span class="switch-track"></span></label></div>
-        <div class="setting-row"><span>Заставка (для всех)</span><select id="ssGlobal" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="11">Обложка + VU</option><option value="15">Часы + обложка (плавающие)</option><option value="1">Неоновый спектр</option><option value="4">Outrun — машина и пальмы</option><option value="3">Двойные VFD-индикаторы</option></select></div>
-        <div class="setting-row"><span>Таймер заставки</span><select id="saverSeconds" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="10">10 секунд</option><option value="30">30 секунд</option><option value="60">1 минута</option><option value="300">5 минут</option></select></div>
-      </div>
-
-      <div class="setting-group" id="dimSettingsGroup">
-        <div class="setting-row"><span>Затемнение экрана</span><label class="switch"><input id="dimEnabled" type="checkbox" onchange="updateDimControls(); saveDeviceSettings()"><span class="switch-track"></span></label></div>
-        <div class="setting-row"><span>Таймер затемнения</span><select id="dimSeconds" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="30">30 секунд</option><option value="60">1 минута</option><option value="120">2 минуты</option><option value="180">3 минуты</option><option value="240">4 минуты</option><option value="300">5 минут</option><option value="360">6 минут</option><option value="420">7 минут</option><option value="480">8 минут</option><option value="540">9 минут</option><option value="600">10 минут</option></select></div>
-      </div>
-
-      <div class="setting-group">
-        <div class="setting-row"><span>Автоотключение</span><label class="switch"><input id="autoEnabled" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
-        <div class="setting-range">
-          <div class="setting-range-head"><span>Время до отключения</span><b id="autoMinutesVal">30 мин</b></div>
-          <input id="autoMinutes" type="range" min="10" max="180" step="10" oninput="document.getElementById('autoMinutesVal').textContent=this.value+' мин'" onchange="saveDeviceSettings()">
-        </div>
-      </div>
-    </div>
-
-    <!-- 5. ОБЛАКО MAIL.RU: ССЫЛКА -->
-    <div class="card" id="mrLinkCard">
-      <h2>
-        <span style="color:#60a5fa">Облако Mail.ru — Публичная папка</span>
-        <span class="mr-badge" id="mrStatusBadge">—</span>
-      </h2>
-      <div class="row">
-        <input type="text" id="mrLinkInput" placeholder="https://cloud.mail.ru/public/XXXX/YYYY">
-        <button class="mr-btn" onclick="saveMrLink()">Сохранить</button>
-      </div>
-      <div id="mrStatusMsg" class="card-desc" style="margin-top:8px;">Файловый менеджер: открывайте папки и выбирайте, из какой играть</div>
-    </div>
-
-    <!-- 6. ЯНДЕКС МУЗЫКА -->
-    <div class="card" id="ymTokenCard">
-      <h2>
-        <span style="color:var(--ym)">Яндекс Музыка — OAuth токен</span>
-        <span class="ym-badge" id="ymAccBadge">—</span>
-      </h2>
-      <div class="row">
-        <input type="password" id="ymTokenInput" placeholder="Вставьте OAuth-токен (y0_...)">
-        <button class="ym-btn" onclick="saveYmToken()">Сохранить</button>
-        <button class="del" onclick="clearYmToken()" title="Удалить токен">✕</button>
-      </div>
-      <div id="ymStatusMsg" class="card-desc" style="margin-top:8px;">Хранится локально в LittleFS на ESP32</div>
-    </div>
-
-    <!-- 7. ПОГОДА -->
-    <div class="card">
-      <h2>Погода на экране</h2>
-      <div class="row">
-        <input type="text" id="cityInput" placeholder="Город (например: Липецк)">
-        <button onclick="saveCity()">Сохранить</button>
-      </div>
-    </div>
-
-    <!-- 8. ДОБАВИТЬ РАДИОСТАНЦИЮ -->
-    <div class="card" id="radioAddCard">
-      <h2>Добавить радиостанцию</h2>
-      <div class="form-group">
-        <input type="text" id="newName" placeholder="Название (например: Maximum)">
-        <input type="text" id="newUrl" placeholder="URL потока (http://...)">
-        <button onclick="addStation('')">Добавить в список</button>
-      </div>
-    </div>
-
-    <!-- 9. НАСТРОЙКИ WI-FI -->
-    <div class="card">
-      <details id="wifiDetails" ontoggle="if(this.open)loadWifiList()">
-        <summary><span>Настройки Wi-Fi (добавить точку доступа)</span><span class="st-url">▼</span></summary>
-        <div class="form-group" style="margin-top:11px;">
-          <input type="text" id="wifiSsidIn" placeholder="Имя сети Wi-Fi (SSID)">
-          <input type="password" id="wifiPassIn" placeholder="Пароль Wi-Fi">
-          <div class="row">
-            <button style="flex:1" onclick="addWifiNet(false)">Сохранить сеть</button>
-            <button class="sec-btn" onclick="addWifiNet(true)">Сохранить и переподкл.</button>
+    <!-- РЕЗЕРВНАЯ КОПИЯ (ВЫБОРОЧНЫЙ ЭКСПОРТ / ИМПОРТ) -->
+    <div class="card" id="backupCard">
+      <details>
+        <summary><span>💾 Резервная копия (Экспорт / Импорт)</span><span class="st-url">▼</span></summary>
+        <div style="margin-top:10px;">
+          <p class="card-desc" style="margin-bottom:8px;">Отметьте разделы, которые нужно сохранить в файл или восстановить из бэкапа:</p>
+          <div class="setting-list" style="margin-bottom:10px;">
+            <label class="pin-chk"><input type="checkbox" id="bkUi" checked> ⚙ Настройки интерфейса (скины, яркость, скринсейвер, EQ, погода)</label>
+            <label class="pin-chk"><input type="checkbox" id="bkStations" checked> 📻 Радиостанции и избранное</label>
+            <label class="pin-chk"><input type="checkbox" id="bkShelves" checked> 📚 Полки (Книги / Подкасты / Старое Радио)</label>
+            <label class="pin-chk"><input type="checkbox" id="bkAccounts"> 🔑 Аккаунты (токен Яндекса, ссылка Mail.ru)</label>
+            <label class="pin-chk"><input type="checkbox" id="bkPins" checked> 🔌 Пины и дисплей (GPIO)</label>
           </div>
-          <div id="wifiSaveMsg" class="card-desc"></div>
-          <div id="wifiSavedList"></div>
+          <div class="row" style="gap:8px;">
+            <button class="play" style="flex:1; min-height:44px;" onclick="exportBackupJson()">⬇ Сохранить бэкап</button>
+            <input type="file" id="bkFileIn" accept=".json" style="display:none;" onchange="previewBackupFile(this)">
+            <button class="sec-btn" style="flex:1; min-height:44px;" onclick="document.getElementById('bkFileIn').click()">📂 Загрузить бэкап</button>
+          </div>
+          <div id="bkImportBox" style="display:none; margin-top:10px; padding:10px; border-radius:10px; background:#0f1d33; border:1px solid #38bdf8;">
+            <div id="bkFileInfo" style="font-size:0.84rem; color:#bae6fd; margin-bottom:8px;"></div>
+            <button class="ok" style="width:100%; min-height:44px;" onclick="applyBackupRestore()">⬆ Восстановить отмеченные разделы</button>
+          </div>
+          <div id="bkStatusMsg" class="card-desc" style="margin-top:8px;"></div>
         </div>
       </details>
     </div>
 
-    <!-- ОБНОВЛЕНИЕ ПРОШИВКИ ПО WI-FI (OTA) -->
-    <div class="card">
-      <h2>Мониторинг системы (ESP32-S3)</h2>
-      <div class="setting-list">
-        <div class="setting-row"><span>Температура чипа</span><b id="sysChipTemp">-- °C</b></div>
-        <div class="setting-row"><span>Загрузка CPU (Аудио / UI)</span><b id="sysCpuLoad">--% / --%</b></div>
-        <div class="setting-row"><span>Свободно DRAM</span><b id="sysDram">-- КБ</b></div>
-        <div class="setting-row"><span>Свободно PSRAM</span><b id="sysPsram">-- КБ</b></div>
-        <div class="setting-row"><span>Время работы (Uptime)</span><b id="sysUptime">--</b></div>
-        <div class="setting-row"><span>Сигнал Wi-Fi (RSSI)</span><b id="sysRssi">-- dBm</b></div>
-      </div>
-    </div>
-
     <div class="card">
       <details>
-        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.15</span></summary>
+        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.16</span></summary>
         <div class="form-group" style="margin-top:11px;">
           <div class="card-desc" style="margin-bottom:6px;">Выберите файл прошивки <code>firmware.bin</code> (или <code>*_app.bin</code>). Настройки Wi-Fi, станции и полки сохранятся.</div>
           <input type="file" id="otaFileIn" accept=".bin">
@@ -1684,9 +1717,12 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <span>Список станций (<span id="stCount">0</span>)</span>
       <button class="activate-src-btn" id="btnActivateRadio" style="display:none;" onclick="activateSource('radio')">▶ Включить Радио</button>
     </h2>
-    <div class="row" style="margin-bottom:8px;">
-      <input type="text" id="radioFilterInput" placeholder="Поиск станции..." oninput="renderRadioList()">
-      <button class="sec-btn" onclick="document.getElementById('radioFilterInput').value='';renderRadioList()">✕</button>
+    <div class="row" style="margin-bottom:8px; gap:6px;">
+      <input type="text" id="radioFilterInput" style="flex:1; min-width:0;" placeholder="Поиск станции..." oninput="renderRadioList()">
+      <select id="radioGenreFilter" style="max-width:136px; min-height:42px; background:#0f1d33; border:1px solid #29426b; color:#e2e8f0; border-radius:8px; padding:0 8px; font-size:0.84rem;" onchange="renderRadioList(true)">
+        <option value="">Все жанры</option>
+      </select>
+      <button class="sec-btn" style="padding:0 11px;" onclick="document.getElementById('radioFilterInput').value='';document.getElementById('radioGenreFilter').value='';renderRadioList(true)">✕</button>
     </div>
     <div id="stationList" class="scroll-list"></div>
   </div>
@@ -1733,6 +1769,8 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     <div class="form-group">
       <input type="text" id="newNameBottom" placeholder="Название (например: Maximum)">
       <input type="text" id="newUrlBottom" placeholder="URL потока (http://...)">
+      <input type="text" id="newGenreBottom" list="genreSuggestions" placeholder="Жанр (необязательно: выберите или введите)">
+      <datalist id="genreSuggestions"></datalist>
       <button onclick="addStation('Bottom')">Добавить в список</button>
     </div>
     <div style="margin-top:12px; padding-top:10px; border-top:1px solid rgba(255,255,255,0.08); display:flex; flex-direction:column; gap:8px;">
@@ -1757,7 +1795,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <button class="activate-src-btn" id="btnActivateStaroe" style="display:none;" onclick="activateSource('staroe')">▶ Включить</button>
     </h2>
     <div id="srProgWrap" style="display:none; margin-bottom:10px;">
-      <div class="book-prog-track" style="height:8px; cursor:pointer;" onclick="seekSpokenTo(event)"><div class="book-prog-fill" id="srProgFill"></div></div>
+      <div class="book-prog-track" style="height:10px; cursor:pointer;" title="Нажмите для перемотки" onclick="seekByBar(event, this, 'srProgFill')"><div class="book-prog-fill" id="srProgFill"></div></div>
       <div class="book-prog-time"><span id="srTimeCur">00:00</span><span id="srTimeDur">00:00</span></div>
     </div>
     <div class="book-transport">
@@ -1771,6 +1809,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     <div class="book-add-row">
       <input type="text" id="srSearchIn" placeholder="Автор, спектакль, актёр (напр. Булгаков)..." onkeydown="if(event.key==='Enter')staroeSearch()">
       <button id="srSearchBtn" onclick="staroeSearch()">Найти</button>
+      <button class="sec-btn" style="padding:0 11px; min-height:42px;" title="Очистить поиск" onclick="staroeClearSearch()">✕</button>
     </div>
     <div id="srSearchStatus" class="card-desc" style="margin-bottom:6px; display:none;"></div>
     <div id="srSearchList" class="scroll-list" style="max-height:240px; display:none; margin-bottom:10px;"></div>
@@ -1918,6 +1957,8 @@ let volTimer = null;
 let volDragging = false;
 
 let radioCache = [];
+let lastStationsVer = -1;
+let stationsFetchBusy = false;
 let radioCurrent = 0;
 let radioStandby = false;
 let lastRadioSig = '';
@@ -2046,6 +2087,144 @@ async function resetPinsForm() {
   } catch (e) {}
 }
 
+let loadedBackupObj = null;
+async function exportBackupJson() {
+  const msg = $('bkStatusMsg');
+  const wantUi = $('bkUi').checked, wantSt = $('bkStations').checked,
+        wantSh = $('bkShelves').checked, wantAcc = $('bkAccounts').checked, wantPins = $('bkPins').checked;
+  if (!wantUi && !wantSt && !wantSh && !wantAcc && !wantPins) {
+    if (msg) msg.textContent = 'Отметьте хотя бы один раздел для сохранения.';
+    return;
+  }
+  if (msg) msg.textContent = 'Собираю резервную копию...';
+  try {
+    const out = { app: 'wifi_radio_esp32s3', createdAt: new Date().toISOString() };
+    if (wantUi) {
+      const r = await fetch('/api/state');
+      const d = await r.json();
+      out.fw = d.fwVersion || '';
+      out.ui = {
+        srcRadio: d.srcRadio, srcYandex: d.srcYandex, srcMailru: d.srcMailru, srcSd: d.srcSd,
+        srcUsb: d.srcUsb, srcBook: d.srcBook, srcLbook: d.srcLbook, srcStaroe: d.srcStaroe,
+        skinRadio: d.skinRadio, skinYandex: d.skinYandex, skinMailru: d.skinMailru, skinSd: d.skinSd,
+        skinUsb: d.skinUsb, skinBook: d.skinBook, skinLbook: d.skinLbook, skinStaroe: d.skinStaroe,
+        menuStyle: d.menuStyle, tftRotate180: d.tftRotate180, tftInvert: d.tftInvert,
+        ssGlobal: d.ssMode ?? d.ssRadio ?? 15, dimEnabled: d.screenDimEnabled ?? d.screenDimEn,
+        dimSeconds: d.screenDimSeconds ?? (d.screenDimMin ? d.screenDimMin * 60 : 120),
+        saverEnabled: d.screensaverEnabled ?? d.ssEn, saverSeconds: d.screensaverSeconds ?? d.ssSec ?? 30,
+        autoEnabled: d.autoOffEnabled ?? d.autoOffEn, autoMinutes: d.autoOffMinutes ?? d.autoOffMin ?? 60,
+        brightPct: d.brightPct ?? 100, advFolder: d.advFolder,
+        eqBass: d.eqBass ?? 0, eqTreble: d.eqTreble ?? 0, eqLoud: d.eqLoud ?? 0,
+        weatherCity: d.weatherCity || ''
+      };
+    }
+    if (wantSt || wantSh || wantAcc) {
+      const r = await fetch(`/api/backup/export?stations=${wantSt?1:0}&shelves=${wantSh?1:0}&accounts=${wantAcc?1:0}`);
+      if (r.ok) {
+        const b = await r.json();
+        if (wantSt && b.stationsTxt !== undefined) out.stationsTxt = b.stationsTxt;
+        if (wantSh) out.shelves = { staroeTxt: b.staroeTxt || '', booksTxt: b.booksTxt || '', podcastsTxt: b.podcastsTxt || '' };
+        if (wantAcc) out.accounts = { ymToken: b.ymToken || '', mrLink: b.mrLink || '' };
+      }
+    }
+    if (wantPins) {
+      const r = await fetch('/api/pins');
+      if (r.ok) out.pins = await r.json();
+    }
+    const blob = new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'wifi_radio_backup_' + new Date().toISOString().slice(0,10) + '.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    if (msg) msg.textContent = '✅ Бэкап сохранён на устройство!';
+  } catch (e) {
+    if (msg) msg.textContent = 'Ошибка создания бэкапа.';
+  }
+}
+function previewBackupFile(inp) {
+  const f = inp && inp.files && inp.files[0];
+  if (!f) return;
+  const rd = new FileReader();
+  rd.onload = () => {
+    try {
+      const obj = JSON.parse(String(rd.result || '{}'));
+      loadedBackupObj = obj;
+      const hasUi = !!obj.ui, hasSt = (obj.stationsTxt !== undefined),
+            hasSh = !!obj.shelves, hasAcc = !!obj.accounts, hasPins = !!obj.pins;
+      $('bkUi').checked = hasUi;
+      $('bkStations').checked = hasSt;
+      $('bkShelves').checked = hasSh;
+      $('bkAccounts').checked = hasAcc;
+      $('bkPins').checked = hasPins;
+      const found = [];
+      if (hasUi) found.push('Интерфейс');
+      if (hasSt) found.push('Станции');
+      if (hasSh) found.push('Полки');
+      if (hasAcc) found.push('Аккаунты');
+      if (hasPins) found.push('Пины');
+      $('bkFileInfo').textContent = found.length
+        ? ('Файл «' + f.name + '» — найдено: ' + found.join(', ') + '. Снимите галочки с лишнего и нажмите «Восстановить».')
+        : 'В файле не найдено знакомых разделов бэкапа.';
+      $('bkImportBox').style.display = found.length ? 'block' : 'none';
+      $('bkStatusMsg').textContent = '';
+    } catch (_) {
+      loadedBackupObj = null;
+      $('bkImportBox').style.display = 'none';
+      $('bkStatusMsg').textContent = 'Ошибка чтения JSON-файла.';
+    }
+    inp.value = '';
+  };
+  rd.readAsText(f);
+}
+async function applyBackupRestore() {
+  if (!loadedBackupObj) return;
+  const msg = $('bkStatusMsg');
+  const obj = loadedBackupObj;
+  const done = [];
+  try {
+    if ($('bkUi').checked && obj.ui) {
+      const u = obj.ui;
+      const body = new URLSearchParams();
+      ['srcRadio','srcYandex','srcMailru','srcSd','srcUsb','srcBook','srcLbook','srcStaroe'].forEach(k => { if (u[k] !== undefined) body.set(k, u[k] ? '1' : '0'); });
+      ['skinRadio','skinYandex','skinMailru','skinSd','skinUsb','skinBook','skinLbook','skinStaroe','menuStyle','dimSeconds','saverSeconds','autoMinutes','brightPct'].forEach(k => { if (u[k] !== undefined) body.set(k, String(u[k])); });
+      if (u.ssGlobal !== undefined) {
+        body.set('ssGlobal', String(u.ssGlobal));
+        ['ssRadio','ssYandex','ssMailru','ssSd','ssUsb','ssBook','ssLbook','ssStaroe'].forEach(k => body.set(k, String(u.ssGlobal)));
+      }
+      ['tftRotate180','tftInvert','dimEnabled','saverEnabled','autoEnabled','advFolder'].forEach(k => { if (u[k] !== undefined) body.set(k, u[k] ? '1' : '0'); });
+      await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body.toString() });
+      await fetch(`/api/eq?bass=${u.eqBass||0}&treble=${u.eqTreble||0}&loud=${u.eqLoud||0}`, { method: 'POST' });
+      if (u.weatherCity) await fetch(`/api/city?name=${encodeURIComponent(u.weatherCity)}`, { method: 'POST' });
+      done.push('Интерфейс');
+    }
+    if (($('bkStations').checked && obj.stationsTxt !== undefined) || ($('bkShelves').checked && obj.shelves)) {
+      const b = new URLSearchParams();
+      if ($('bkStations').checked && obj.stationsTxt !== undefined) { b.set('stationsTxt', obj.stationsTxt); done.push('Станции'); }
+      if ($('bkShelves').checked && obj.shelves) {
+        if (obj.shelves.staroeTxt !== undefined) b.set('staroeTxt', obj.shelves.staroeTxt);
+        if (obj.shelves.booksTxt !== undefined) b.set('booksTxt', obj.shelves.booksTxt);
+        if (obj.shelves.podcastsTxt !== undefined) b.set('podcastsTxt', obj.shelves.podcastsTxt);
+        done.push('Полки');
+      }
+      await fetch('/api/backup/import', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: b.toString() });
+    }
+    if ($('bkAccounts').checked && obj.accounts) {
+      if (obj.accounts.ymToken) await fetch('/api/ym/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'token=' + encodeURIComponent(obj.accounts.ymToken) });
+      if (obj.accounts.mrLink) await fetch('/api/mr/link', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'url=' + encodeURIComponent(obj.accounts.mrLink) });
+      done.push('Аккаунты');
+    }
+    if ($('bkPins').checked && obj.pins) {
+      await fetch('/api/pins', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obj.pins) });
+      done.push('Пины (перезагрузка)');
+    }
+    $('bkImportBox').style.display = 'none';
+    if (msg) msg.textContent = done.length ? ('✅ Восстановлено: ' + done.join(', ') + '!') : 'Нечего восстанавливать.';
+    setTimeout(fetchState, 600);
+  } catch (e) {
+    if (msg) msg.textContent = 'Ошибка восстановления бэкапа.';
+  }
+}
 async function exportPinsJson() {
   if (!pinsLoaded) await loadPinsForm();
   const numIds = ['tftType','tftFreqMhz','tftCs','tftDc','tftRst','tftBlk','tftSclk','tftMosi',
@@ -2101,17 +2280,25 @@ async function loadStaroeList() {
       el.innerHTML = '<div class="st-url">Полка пуста — вставьте ссылку с staroeradio.ru или staroeradio.com выше.</div>';
       return;
     }
-    el.innerHTML = list.map(it => `
+    el.innerHTML = list.map(it => {
+      const posSec = it.bytePos ? Math.floor(it.bytePos / 16000) : 0;
+      const fmtT = s => { const m = Math.floor(s / 60), sc = s % 60; return m + ':' + String(sc).padStart(2, '0'); };
+      let meta = 'ID #' + it.id;
+      if (posSec > 5 && it.durSec > 0) meta += ' · ' + fmtT(Math.min(posSec, it.durSec)) + ' / ' + fmtT(it.durSec);
+      else if (posSec > 5) meta += ' · с ' + fmtT(posSec);
+      else if (it.durSec > 0) meta += ' · ' + fmtT(it.durSec);
+      return `
       <div class="station-item" style="${(d.playingArchive && d.activeArchId === it.id) ? 'border-color:#eab308;' : ''}">
         <div class="st-info">
           <div class="st-name">${escapeHtml(it.title)}</div>
-          <div class="st-url">ID #${it.id}</div>
+          <div class="st-url">${meta}</div>
         </div>
         <div class="st-actions">
           <button class="play" onclick="staroePlay(${it.id})">▶</button>
           <button class="del" onclick="staroeDel(${it.id})">✕</button>
         </div>
-      </div>`).join('');
+      </div>`;
+    }).join('');
   } catch (_) {}
 }
 let staroeShelfCache = [];
@@ -2153,6 +2340,12 @@ async function staroeSeek(delta) {
 }
 let staroeSearchItems = [];
 let staroeSearchTimer = null;
+function staroeClearSearch() {
+  if ($('srSearchIn')) $('srSearchIn').value = '';
+  if ($('srSearchStatus')) { $('srSearchStatus').style.display = 'none'; $('srSearchStatus').textContent = ''; }
+  if ($('srSearchList')) { $('srSearchList').style.display = 'none'; $('srSearchList').innerHTML = ''; }
+  staroeSearchItems = [];
+}
 async function staroeSearch() {
   const inp = $('srSearchIn');
   const q = (inp && inp.value || '').trim();
@@ -2289,33 +2482,70 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeEqDropdown();
 });
 
+const PRESET_GENRES = ['pop','rock','dance','chill','lounge','house','deep','techno','90s','retro','jazz','blues','rap','shanson','classical','news','kids','AI'];
+function getAllGenreOptions() {
+  const set = new Set(PRESET_GENRES);
+  radioCache.forEach(s => { if (s.genre && s.genre.trim()) set.add(s.genre.trim()); });
+  return Array.from(set).sort((a, b) => a.localeCompare(b, 'ru', { sensitivity: 'base' }));
+}
+function populateRadioGenres() {
+  const dl = $('genreSuggestions');
+  if (dl) dl.innerHTML = getAllGenreOptions().map(g => `<option value="${escapeHtml(g)}">`).join('');
+  const sel = $('radioGenreFilter');
+  if (!sel) return;
+  const prev = sel.value;
+  const set = new Set();
+  let hasFav = false;
+  radioCache.forEach(s => {
+    if (s.fav) hasFav = true;
+    if (s.genre && s.genre.trim()) set.add(s.genre.trim());
+  });
+  const sorted = Array.from(set).sort((a, b) => a.localeCompare(b, 'ru', { sensitivity: 'base' }));
+  let opts = '<option value="">Все жанры</option>';
+  if (hasFav) opts += '<option value="__FAV__">★ Избранное</option>';
+  sorted.forEach(g => { opts += `<option value="${escapeHtml(g)}">${escapeHtml(g)}</option>`; });
+  sel.innerHTML = opts;
+  if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
+  else sel.value = '';
+}
+
 function renderRadioList(force) {
   const q = ($('radioFilterInput').value || '').trim().toLowerCase();
-  const sig = JSON.stringify([q, radioStandby, activeMode === 'radio' ? radioCurrent : -1, radioCache]);
+  const gf = $('radioGenreFilter') ? $('radioGenreFilter').value : '';
+  const sig = JSON.stringify([q, gf, radioStandby, activeMode === 'radio' ? radioCurrent : -1, radioCache]);
   if (!force && sig === lastRadioSig) return;
   lastRadioSig = sig;
 
   const list = $('stationList');
-  $('stCount').textContent = radioCache.length;
+  let shown = 0;
   let html = '';
+  const canSort = (!q && !gf);
   radioCache.forEach((st, idx) => {
-    if (q && !(st.name || '').toLowerCase().includes(q)) return;
+    if (gf === '__FAV__' && !st.fav) return;
+    if (gf && gf !== '__FAV__' && (st.genre || '').toLowerCase() !== gf.toLowerCase()) return;
+    if (q && !(st.name || '').toLowerCase().includes(q) && !(st.genre || '').toLowerCase().includes(q)) return;
+    shown++;
     const active = (!radioStandby && activeMode === 'radio' && idx === radioCurrent) ? '<span class="active-badge">●</span>' : '';
     const isFav = !!st.fav;
     const favMark = isFav ? '<span style="color:#facc15;margin-right:4px;">★</span>' : '';
+    const gBadge = st.genre
+      ? `<span onclick="openGenrePicker(event, ${idx})" title="Нажмите, чтобы выбрать жанр" style="cursor:pointer;display:inline-block;margin-left:6px;padding:1px 6px;border-radius:6px;background:#1e3a5f;color:#7dd3fc;font-size:0.7rem;font-weight:600;vertical-align:middle;">${escapeHtml(st.genre)} ▾</span>`
+      : `<span onclick="openGenrePicker(event, ${idx})" title="Выбрать жанр" style="cursor:pointer;display:inline-block;margin-left:6px;padding:1px 5px;border-radius:6px;border:1px dashed #334155;color:#64748b;font-size:0.68rem;vertical-align:middle;">+ жанр ▾</span>`;
     html += `
       <div class="station-item">
         <div class="st-info">
-          <div class="st-name">${idx + 1}. ${favMark}${escapeHtml(st.name)}${active}</div>
+          <div class="st-name">${idx + 1}. ${favMark}${escapeHtml(st.name)}${gBadge}${active}</div>
           <div class="st-url">${escapeHtml(st.url)}</div>
         </div>
         <div class="st-actions">
+          ${canSort ? `<button class="sec-btn" style="padding:0 7px; min-height:38px; min-width:30px; font-size:0.75rem;" title="Выше" ${idx === 0 ? 'disabled' : ''} onclick="moveStation(${idx}, -1)">▲</button><button class="sec-btn" style="padding:0 7px; min-height:38px; min-width:30px; font-size:0.75rem;" title="Ниже" ${idx === radioCache.length - 1 ? 'disabled' : ''} onclick="moveStation(${idx}, 1)">▼</button>` : ''}
           <button class="fav ${isFav ? 'on' : ''}" title="${isFav ? 'Убрать из избранного' : 'В избранное'}" onclick="toggleFavStation(${idx}, ${isFav ? 0 : 1})">${isFav ? '★' : '☆'}</button>
           <button class="play" onclick="playStation(${idx})">▶</button>
           <button class="del" onclick="delStation(${idx})">✕</button>
         </div>
       </div>`;
   });
+  $('stCount').textContent = (gf || q) ? `${shown} / ${radioCache.length}` : radioCache.length;
   list.innerHTML = html || '<div class="st-url">Станции не найдены</div>';
 }
 
@@ -2676,6 +2906,7 @@ async function fetchState() {
     if ($('srcStaroe') && document.activeElement !== $('srcStaroe') && data.srcStaroe !== undefined) {
       $('srcStaroe').checked = !!data.srcStaroe;
     }
+    syncSourceTabsVisibility(data);
     if ($('menuStyle') && document.activeElement !== $('menuStyle') && data.menuStyle !== undefined) {
       $('menuStyle').value = String(data.menuStyle);
     }
@@ -2697,6 +2928,10 @@ async function fetchState() {
       $('sysUptime').textContent = (d > 0 ? `${d}д ` : '') + `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
     }
     if ($('sysRssi') && data.rssi !== undefined) $('sysRssi').textContent = `${data.rssi} dBm`;
+    if ($('sysAudioBuf')) {
+      const bf = Number(data.audioBufFill || 0), bfr = Number(data.audioBufFree || 0), bt = bf + bfr;
+      $('sysAudioBuf').textContent = bt > 0 ? `${Math.round(bf / 1024)} / ${Math.round(bt / 1024)} КБ (${Math.round(bf * 100 / bt)}%)` : '--';
+    }
 
     const ssEl = $('ssGlobal');
     if (document.activeElement !== ssEl) {
@@ -2807,7 +3042,18 @@ async function fetchState() {
       img.style.display = 'none';
     }
 
-    radioCache = data.stations || [];
+    if (data.stations !== undefined) {
+      radioCache = data.stations || [];
+      populateRadioGenres();
+    } else if (data.stationsVer !== undefined && data.stationsVer !== lastStationsVer && !stationsFetchBusy) {
+      stationsFetchBusy = true;
+      fetch('/api/stations').then(r => r.json()).then(sd => {
+        lastStationsVer = sd.ver ?? data.stationsVer;
+        radioCache = sd.stations || [];
+        populateRadioGenres();
+        if (vRadio) renderRadioList(true);
+      }).catch(() => {}).finally(() => { stationsFetchBusy = false; });
+    }
     radioCurrent = data.current;
     radioStandby = data.standby;
     if (vRadio) renderRadioList(false);
@@ -2999,8 +3245,28 @@ function updateDimControls() {
   $('dimSettingsGroup').classList.toggle('disabled-controls', !dimEnabled);
   $('saverSettingsGroup').classList.toggle('disabled-controls', !saverEnabled);
 }
+function syncSourceTabsVisibility(data) {
+  const map = [
+    ['tabRadio',   'srcRadio'],
+    ['tabYandex',  'srcYandex'],
+    ['tabMailru',  'srcMailru'],
+    ['tabMp3',     'srcSd'],
+    ['tabPodcast', 'srcUsb'],
+    ['tabBook',    'srcBook'],
+    ['tabLbook',   'srcLbook'],
+    ['tabStaroe',  'srcStaroe']
+  ];
+  map.forEach(([tabId, srcKey]) => {
+    const t = $(tabId);
+    if (!t) return;
+    const on = data ? (data[srcKey] !== undefined ? !!data[srcKey] : true) : ($(srcKey) ? !!$(srcKey).checked : true);
+    t.style.display = on ? '' : 'none';
+  });
+}
 async function saveDeviceSettings() {
   const ids = ['srcRadio','srcYandex','srcMailru','srcSd','srcUsb','srcBook','srcLbook','srcStaroe'];
+  if (!ids.some(id => $(id) && $(id).checked) && $(ids[0])) $(ids[0]).checked = true;
+  syncSourceTabsVisibility(null);
   const body = new URLSearchParams();
   ids.forEach(id => { const el = $(id); if (el) body.set(id, el.checked ? '1' : '0'); });
   ['skinRadio','skinYandex','skinMailru','skinSd','skinUsb','skinBook','skinLbook','skinStaroe'].forEach(id => { const el = $(id); if (el) body.set(id, el.value); });
@@ -3240,12 +3506,16 @@ async function addStation(suffix) {
   const sfx = suffix || '';
   const nameEl = $('newName' + sfx);
   const urlEl = $('newUrl' + sfx);
+  const genreEl = $('newGenre' + sfx);
   const name = nameEl.value.trim();
   const url = urlEl.value.trim();
+  const genre = genreEl ? genreEl.value.trim() : '';
   if (!name || !url) return alert('Заполните название и ссылку');
-  await fetch(`/api/add?name=${encodeURIComponent(name)}&url=${encodeURIComponent(url)}`, { method: 'POST' });
+  await fetch(`/api/add?name=${encodeURIComponent(name)}&url=${encodeURIComponent(url)}&genre=${encodeURIComponent(genre)}`, { method: 'POST' });
   nameEl.value = '';
   urlEl.value = '';
+  if (genreEl) genreEl.value = '';
+  lastStationsVer = -1;
   lastRadioSig = '';
   fetchState();
 }
@@ -3335,6 +3605,70 @@ async function addRadioBrowser(i, btn) {
   lastRadioSig = '';
   fetchState();
 }
+async function setStationGenre(idx, g) {
+  const st = radioCache[idx];
+  if (!st) return;
+  st.genre = g;
+  populateRadioGenres();
+  renderRadioList(true);
+  await fetch(`/api/station/genre?id=${idx}&genre=${encodeURIComponent(g)}`, { method: 'POST' });
+  lastStationsVer = -1;
+  fetchState();
+}
+function closeGenrePicker() {
+  const old = $('genrePickerPop');
+  if (old) old.remove();
+}
+function openGenrePicker(ev, idx) {
+  ev.stopPropagation();
+  closeGenrePicker();
+  const st = radioCache[idx];
+  if (!st) return;
+  const pop = document.createElement('div');
+  pop.id = 'genrePickerPop';
+  pop.style.cssText = 'position:fixed;z-index:9999;background:#0f1d33;border:1px solid #38bdf8;border-radius:10px;padding:6px;box-shadow:0 8px 24px rgba(0,0,0,0.65);max-height:260px;overflow-y:auto;min-width:165px;';
+  const opts = getAllGenreOptions();
+  const cur = (st.genre || '').toLowerCase();
+  const mkBtn = (label, val, accent) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    const isCur = (val !== '__CUSTOM__' && val.toLowerCase() === cur);
+    b.style.cssText = `display:block;width:100%;text-align:left;padding:7px 10px;margin:2px 0;border:none;border-radius:7px;font-size:0.84rem;cursor:pointer;background:${isCur ? '#0284c7' : 'transparent'};color:${accent || (isCur ? '#fff' : '#e2e8f0')};`;
+    b.onclick = () => {
+      closeGenrePicker();
+      if (val === '__CUSTOM__') {
+        const custom = prompt(`Свой жанр для «${st.name}»:`, st.genre || '');
+        if (custom !== null) setStationGenre(idx, custom.trim());
+      } else {
+        setStationGenre(idx, val);
+      }
+    };
+    return b;
+  };
+  pop.appendChild(mkBtn('— Без жанра —', '', '#94a3b8'));
+  opts.forEach(g => pop.appendChild(mkBtn(g, g)));
+  pop.appendChild(mkBtn('✎ Свой жанр…', '__CUSTOM__', '#7dd3fc'));
+  document.body.appendChild(pop);
+  const r = ev.target.getBoundingClientRect();
+  const left = Math.min(window.innerWidth - 180, Math.max(8, r.left));
+  const top = (r.bottom + 260 > window.innerHeight) ? Math.max(8, r.top - 264) : (r.bottom + 4);
+  pop.style.left = left + 'px';
+  pop.style.top = top + 'px';
+  setTimeout(() => document.addEventListener('click', closeGenrePicker, { once: true }), 0);
+}
+async function moveStation(idx, dir) {
+  const dst = idx + dir;
+  if (dst < 0 || dst >= radioCache.length) return;
+  const tmp = radioCache[idx];
+  radioCache[idx] = radioCache[dst];
+  radioCache[dst] = tmp;
+  if (radioCurrent === idx) radioCurrent = dst;
+  else if (radioCurrent === dst) radioCurrent = idx;
+  renderRadioList(true);
+  await fetch(`/api/station/move?id=${idx}&dir=${dir}`, { method: 'POST' });
+  fetchState();
+}
 async function delStation(idx) {
   await fetch(`/api/del?id=${idx}`, { method: 'POST' });
   lastRadioSig = '';
@@ -3353,7 +3687,8 @@ function exportRadioPlaylist() {
   if (!radioCache || !radioCache.length) return alert('Список станций пуст');
   const lines = ['#EXTM3U'];
   radioCache.forEach(s => {
-    lines.push(`#EXTINF:-1,${s.name || 'Radio'}`);
+    const grp = s.genre ? ` group-title="${s.genre.replace(/"/g, '')}"` : '';
+    lines.push(`#EXTINF:-1${grp},${s.name || 'Radio'}`);
     lines.push(s.url || '');
   });
   const blob = new Blob([lines.join('\r\n') + '\r\n'], { type: 'audio/x-mpegurl;charset=utf-8' });
@@ -3393,11 +3728,13 @@ async function importRadioPlaylist(input) {
         if (/^https?:\/\//i.test(u)) parsed.push({ name: titles[k] || ('Station ' + k), url: u });
       });
     } else {
-      let pendingName = '';
+      let pendingName = '', pendingGenre = '';
       for (const raw of rawLines) {
         const line = raw.trim();
         if (!line) continue;
         if (line.startsWith('#EXTINF')) {
+          const gm = line.match(/group-title="([^"]+)"/i);
+          pendingGenre = gm ? gm[1].trim() : '';
           const comma = line.indexOf(',');
           pendingName = (comma >= 0) ? line.slice(comma + 1).trim() : '';
           continue;
@@ -3405,16 +3742,29 @@ async function importRadioPlaylist(input) {
         if (line.startsWith('#')) continue;
         if (!/https?:\/\//i.test(line)) continue;
 
-        let name = '', url = '';
-        for (const sep of ['\t', '|', ';', ',']) {
-          if (!line.includes(sep)) continue;
-          const parts = line.split(sep).map(p => p.trim().replace(/^["']|["']$/g, ''));
-          const uIdx = parts.findIndex(p => /^https?:\/\//i.test(p));
-          if (uIdx >= 0) {
-            url = parts[uIdx];
-            const textParts = parts.filter((p, i) => i !== uIdx && p.length > 0 && !/^-?\d+$/.test(p));
-            name = textParts[0] || parts.find((p, i) => i !== uIdx && p.length > 0) || '';
-            break;
+        let name = '', url = '', genre = '', fav = false;
+        // 5-колоночный формат ёRadio: Name \t URL \t ovol \t genre \t fav
+        if (line.includes('\t')) {
+          const tp = line.split('\t').map(p => p.trim());
+          if (tp.length >= 4 && /^https?:\/\//i.test(tp[1])) {
+            name = tp[0];
+            url = tp[1];
+            genre = tp[3] || '';
+            fav = (tp.length >= 5 && (tp[4] === '1' || tp[4].toLowerCase() === 'true'));
+          }
+        }
+        if (!url) {
+          for (const sep of ['\t', '|', ';', ',']) {
+            if (!line.includes(sep)) continue;
+            const parts = line.split(sep).map(p => p.trim().replace(/^["']|["']$/g, ''));
+            const uIdx = parts.findIndex(p => /^https?:\/\//i.test(p));
+            if (uIdx >= 0) {
+              url = parts[uIdx];
+              const textParts = parts.filter((p, i) => i !== uIdx && p.length > 0 && !/^-?\d+$/.test(p));
+              name = textParts[0] || parts.find((p, i) => i !== uIdx && p.length > 0) || '';
+              if (textParts.length >= 2) genre = textParts[1];
+              break;
+            }
           }
         }
         if (!url) {
@@ -3429,11 +3779,13 @@ async function importRadioPlaylist(input) {
         }
         if (url && /^https?:\/\//i.test(url)) {
           if (!name) name = pendingName;
+          if (!genre) genre = pendingGenre;
           if (!name) {
             try { name = new URL(url).hostname.replace(/^www\./, ''); } catch (_) { name = 'Radio'; }
           }
-          parsed.push({ name, url });
+          parsed.push({ name, url, fav, genre });
           pendingName = '';
+          pendingGenre = '';
         }
       }
     }
@@ -3443,8 +3795,12 @@ async function importRadioPlaylist(input) {
       return;
     }
     const replace = $('radioImportReplace') && $('radioImportReplace').checked ? '1' : '0';
-    const payload = parsed.slice(0, 300).map(s => `${s.name.replace(/[\r\n|]+/g, ' ').trim()}|${s.url}`).join('\n');
-    if (stEl) stEl.textContent = `Загружаю ${Math.min(parsed.length, 300)} станций на ESP32...`;
+    const payload = parsed.slice(0, 500).map(s => {
+      const n = (s.name || 'Radio').replace(/[\r\n|]+/g, ' ').trim();
+      const g = (s.genre || '').replace(/[\r\n|]+/g, ' ').trim();
+      return `${n}|${s.url}|${s.fav ? '1' : '0'}${g ? ('|' + g) : ''}`;
+    }).join('\n');
+    if (stEl) stEl.textContent = `Загружаю ${Math.min(parsed.length, 500)} станций на ESP32...`;
     const r = await fetch(`/api/stations/import?replace=${replace}`, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain; charset=utf-8' },
@@ -3453,6 +3809,7 @@ async function importRadioPlaylist(input) {
     if (r.ok) {
       const res = await r.json();
       if (stEl) stEl.textContent = `Готово! Добавлено: ${res.added}, всего станций: ${res.total}.`;
+      lastStationsVer = -1;
       lastRadioSig = '';
       fetchState();
     } else {
