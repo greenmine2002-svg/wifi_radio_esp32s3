@@ -124,7 +124,7 @@ MODE_BOOK    = 5,
 MODE_LBOOK   = 6,
 MODE_STAROE  = 7    // Старое Радио (staroeradio.ru / staroeradio.com: 3 эфира + архив 40 000+)
 };
-static constexpr const char* FW_VERSION = "v39.16";
+static constexpr const char* FW_VERSION = "v39.17";
 constexpr uint8_t SOURCE_SKIN_CURRENT = 255;
 enum UIState {
 STATE_RADIO,
@@ -161,8 +161,25 @@ STATE_SOURCE_TOGGLE,
 STATE_EQUALIZER,
 STATE_WIFI_AP,
 STATE_IR_LEARN,
+STATE_ALARM,
 STATE_STANDBY
 };
+
+struct AlarmSlot {
+  bool     enabled     = false;
+  uint8_t  hour        = 7;
+  uint8_t  minute      = 30;
+  uint8_t  daysMask    = 0x7F; // bit0=Пн..bit6=Вс; 0=разовый
+  uint8_t  volume      = 12;   // 1..21
+  uint8_t  source      = 0;    // 0=последнее радио, 1=станция stationIdx, 2=SD/USB MP3
+  uint16_t stationIdx  = 0;
+  uint8_t  fadeSec     = 20;   // 0 / 15 / 30 с
+  uint8_t  snoozeMin   = 5;    // 5 / 10 мин
+  uint8_t  autoStopMin = 30;   // 30 / 60 мин
+};
+extern AlarmSlot alarms[2];
+extern bool alarmRinging;
+extern unsigned long alarmSnoozeUntilMs;
 enum ScreenTheme {
 THEME_RADIO  = 0,
 THEME_YANDEX = 1,
@@ -409,7 +426,7 @@ void saveStations();
 bool hasStationUrl(const String& url);
 void loadStations();
 void playStation(int index);
-void deleteStationAt(int idx, bool keepMenuOpen);
+void deleteStationAt(int idx, bool keepMenuOpen, bool deferPlay = false);
 
 void enterYandexMode();
 void enterMailruMode();
@@ -444,6 +461,7 @@ void lbookPlayCurrentChapter(uint32_t resumeBytePos = 0);
 void drawLocalBookListScreen();
 void enterPodcastMode();
 void saveCurrentPodcastProgressSafe();
+void saveCurrentStaroeProgressSafe();
 void podcastPlayCurrentEpisode(uint32_t resumeBytePos = 0);
 void queuePodcastCmd(int cmd, const String& argStr, int epIdx = -1);
 void servicePodcastResult();
@@ -472,7 +490,7 @@ void saveLastMailruPlayback(const String& trackWl, const String& playWl, const S
 void persistCurrentMailruPlayback();
 bool restoreLastLocalPlayback();
 void serviceScreenDim();
-void drawMusicScreensaver();
+bool drawMusicScreensaver(bool allowIncremental = false);
 void serviceMusicScreensaver();
 void loadSourceSettings();
 void saveSourceSettings();
@@ -496,6 +514,13 @@ void applyEqualizerSettings();
 void drawWifiApSettingsScreen();
 void drawStartupModeScreen();
 void drawAutoOffScreen();
+void drawAlarmScreen();
+void loadAlarmSettings();
+void saveAlarmSettings();
+void serviceAlarms();
+void snoozeActiveAlarm();
+void dismissActiveAlarm();
+String formatNextAlarmShort();
 void drawScreenDimScreen();
 void drawSourceToggleScreen();
 void drawIrLearnScreen();
@@ -865,7 +890,9 @@ void initPanel(const PinConfig &pc) {
     cfg.panel_height = isLarge480 ? 480 : ((pc.tftType == TFT_TYPE_ILI9342) ? 240 : 320);
     cfg.offset_x     = 0;
     cfg.offset_y     = 0;
-    cfg.invert       = pc.tftInvert;
+    // Всегда false в базовой конфигурации панели: LovyanGFX делает (invert ^ _cfg.invert),
+    // поэтому управляем инверсией исключительно через tft.invertDisplay(tftInvert) без двойного XOR.
+    cfg.invert       = false;
     cfg.rgb_order    = pc.tftRgb;
     _panel_ptr->config(cfg);
   }
@@ -896,12 +923,55 @@ inline void setClipRect(int32_t x, int32_t y, int32_t w, int32_t h) {
 LGFX tft;
 class ScaledCanvas : public LGFX_Sprite {
   LGFX* _targetTft = nullptr;
+  lgfx::swap565_t* _rowBuf[2] = {nullptr, nullptr};
 public:
   explicit ScaledCanvas(LGFX* parent) : LGFX_Sprite(parent), _targetTft(parent) {}
   inline void pushSprite(int32_t x, int32_t y) {
     if (_targetTft && _targetTft->isLarge480 && x == 0 && y == 0) {
-      LGFX_Sprite::setPivot(160.0f, 120.0f);
-      LGFX_Sprite::pushRotateZoom(_targetTft, 240.0f, 160.0f, 0.0f, 1.5f, 4.0f / 3.0f);
+      const lgfx::swap565_t* srcBase = static_cast<const lgfx::swap565_t*>(getBuffer());
+      if (!srcBase) return;
+      if (!_rowBuf[0]) {
+        _rowBuf[0] = static_cast<lgfx::swap565_t*>(heap_caps_malloc(480 * sizeof(lgfx::swap565_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
+        _rowBuf[1] = static_cast<lgfx::swap565_t*>(heap_caps_malloc(480 * sizeof(lgfx::swap565_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
+      }
+      if (!_rowBuf[0] || !_rowBuf[1]) {
+        LGFX_Sprite::setPivot(160.0f, 120.0f);
+        LGFX_Sprite::pushRotateZoom(_targetTft, 240.0f, 160.0f, 0.0f, 1.5f, 4.0f / 3.0f);
+        return;
+      }
+      // Быстрый целочисленный скейлер 320x240 -> 480x320 (3:2 по X, 4:3 по Y) с поддержкой setClipRect и двойной DMA-буферизацией
+      int32_t cx = 0, cy = 0, cw = 480, ch = 320;
+      _targetTft->getClipRect(&cx, &cy, &cw, &ch);
+      if (cx < 0) { cw += cx; cx = 0; }
+      if (cy < 0) { ch += cy; cy = 0; }
+      if (cx + cw > 480) cw = 480 - cx;
+      if (cy + ch > 320) ch = 320 - cy;
+      if (cw <= 0 || ch <= 0) return;
+
+      _targetTft->startWrite();
+      _targetTft->setAddrWindow(cx, cy, cw, ch);
+      int prevSy = -1;
+      int curBuf = 0;
+      const int startSx = (cx * 2) / 3;
+      const int startPhase = cx % 3;
+      for (int32_t dy = cy; dy < cy + ch; ++dy) {
+        const int sy = (dy * 3) >> 2; // 0..319 -> 0..239
+        if (sy != prevSy) {
+          curBuf ^= 1;
+          const lgfx::swap565_t* srcRow = srcBase + sy * 320;
+          lgfx::swap565_t* dst = _rowBuf[curBuf];
+          int sx = startSx;
+          int ph = startPhase;
+          for (int32_t i = 0; i < cw; ++i) {
+            dst[i] = srcRow[sx];
+            if (++ph >= 3) { ph = 0; ++sx; }
+            else if (ph == 2) { ++sx; }
+          }
+          prevSy = sy;
+        }
+        _targetTft->writePixelsDMA(_rowBuf[curBuf], cw);
+      }
+      _targetTft->endWrite();
     } else {
       LGFX_Sprite::pushSprite(x, y);
     }
@@ -910,6 +980,14 @@ public:
 };
 ScaledCanvas canvas(&tft);
 LGFX_Sprite coverSprite(&tft);
+
+// Быстрое неблокирующее чтение локального времени (в отличие от getLocalTime(..., 5) никогда не блокирует loop())
+static inline bool getFastLocalTime(struct tm* out) {
+  time_t now = time(nullptr);
+  if (now < 1700000000L) return false;
+  localtime_r(&now, out);
+  return true;
+}
 
 // Шрифт для основного спрайта canvas. Делегирует в общий VLW-кэш setSkinFont,
 // чтобы не было двух конкурирующих кэшей на одном объекте (после loadFont
@@ -928,48 +1006,37 @@ static void setRussianFont(uint8_t size)
 // При загрузке нового шрифта на gfx сбрасываются все старые слоты этого
 // gfx (иначе по совпадению адреса после переиспользования памяти слот
 // мог считаться валидным и возвращал «чужой» размер — ломались шрифты).
+// Статически предзагруженные VLW-шрифты (12/16/20): загружаются ОДИН раз при старте
+// и переключаются мгновенно через gfx.setFont() без malloc/free и парсинга Flash на каждом кадре.
 void setSkinFont(LovyanGFX& gfx, uint8_t size)
 {
 #if ENABLE_VLW_RU_FONTS
-  struct FontSlot { LovyanGFX* gfx; uint8_t size; const lgfx::IFont* font; };
-  static FontSlot slots[4] = {{nullptr, 0, nullptr}, {nullptr, 0, nullptr},
-                              {nullptr, 0, nullptr}, {nullptr, 0, nullptr}};
-
-  // Ищем (gfx,size) в кэше — но принимаем слот только если на gfx сейчас
-  // действительно стоит этот шрифт (защита от висячих/переиспользованных
-  // указателей после loadFont на том же объекте).
-  for (auto& sl : slots) {
-    if (sl.font && sl.gfx == &gfx && sl.size == size) {
-      if (gfx.getFont() == sl.font) return;  // уже загружен и активен
-      // На gfx стоит другой шрифт => старый _runtime_font удалён.
-      sl.font = nullptr; sl.size = 0; sl.gfx = nullptr;
-      break;
-    }
+  static lgfx::PointerWrapper vlwWrap12(fontVlwRu12);
+  static lgfx::PointerWrapper vlwWrap16(fontVlwRu16);
+  static lgfx::PointerWrapper vlwWrap20(fontVlwRu20);
+  static lgfx::VLWfont vlwFont12;
+  static lgfx::VLWfont vlwFont16;
+  static lgfx::VLWfont vlwFont20;
+  static bool vlwReady12 = false, vlwReady16 = false, vlwReady20 = false;
+  static bool vlwInitDone = false;
+  if (!vlwInitDone) {
+    vlwInitDone = true;
+    vlwReady12 = vlwFont12.loadFont(&vlwWrap12);
+    vlwReady16 = vlwFont16.loadFont(&vlwWrap16);
+    vlwReady20 = vlwFont20.loadFont(&vlwWrap20);
   }
-
-  // Любая загрузка нового шрифта на gfx вытесняет все прежние слоты gfx.
-  for (auto& sl : slots) {
-    if (sl.gfx == &gfx) { sl.font = nullptr; sl.size = 0; sl.gfx = nullptr; }
-  }
-
-  const uint8_t* data = size == 12 ? fontVlwRu12 :
-                        size == 20 ? fontVlwRu20 : fontVlwRu16;
-  if (gfx.loadFont(data)) {
-    // Освобождаем любой слот (приоритет — пустой).
-    FontSlot* target = nullptr;
-    for (auto& sl : slots) { if (!sl.font) { target = &sl; break; } }
-    if (!target) target = &slots[0];
-    // Если target указал на другой gfx, его _runtime_font не задет — слот просто протухает:
-    // при следующем обращении к нему проверка getFont() его сбросит.
-    target->gfx = &gfx;
-    target->size = size;
-    target->font = gfx.getFont();
+  const lgfx::IFont* target = nullptr;
+  if (size == 12 && vlwReady12) target = &vlwFont12;
+  else if (size == 20 && vlwReady20) target = &vlwFont20;
+  else if (vlwReady16) target = &vlwFont16;
+  if (target) {
+    if (gfx.getFont() != target) gfx.setFont(target);
     return;
   }
 #endif
-  if (size == 12) gfx.setFont(&fontRu12);
-  else if (size == 20) gfx.setFont(&fontRu20);
-  else gfx.setFont(&fontRu16);
+  const lgfx::IFont* fb = (size == 12) ? (const lgfx::IFont*)&fontRu12
+                        : ((size == 20) ? (const lgfx::IFont*)&fontRu20 : (const lgfx::IFont*)&fontRu16);
+  if (gfx.getFont() != fb) gfx.setFont(fb);
 }
 
 SPIClass sdSPI(HSPI);
@@ -1138,23 +1205,30 @@ return BTN_NONE;
 Button btnUp(BTN_UP);
 Button btnDown(BTN_DOWN);
 Button btnOk(BTN_OK);
+Button btnPause(-1);
 Button btnPwr(BTN_PWR);
 void applyButtonPins() {
   btnUp.setPins(pinCfg.btnUp);
   btnDown.setPins(pinCfg.btnDown);
-  int8_t ok1 = pinCfg.btnOk;
-  int8_t ok2 = (pinCfg.enc1En && pinCfg.enc1Sw >= 0) ? pinCfg.enc1Sw : -1;
-  if (ok1 < 0 && ok2 >= 0 && pinCfg.enc2En && pinCfg.enc2Sw >= 0) {
-    ok1 = ok2;
-    ok2 = pinCfg.enc2Sw;
-  } else if (ok1 < 0 && ok2 < 0 && pinCfg.enc2En && pinCfg.enc2Sw >= 0) {
-    ok1 = pinCfg.enc2Sw;
+  int8_t encSw1 = (pinCfg.enc1En && pinCfg.enc1Sw >= 0) ? pinCfg.enc1Sw : -1;
+  int8_t encSw2 = (pinCfg.enc2En && pinCfg.enc2Sw >= 0) ? pinCfg.enc2Sw : -1;
+  if (encSw1 >= 0) {
+    // Есть энкодер: ENC_SW -> Ввод/Меню, отдельная кнопка BTN_OK (GPIO 8) -> Пауза/Продолжить
+    btnOk.setPins(encSw1, encSw2);
+    btnPause.setPins((pinCfg.btnOk >= 0 && pinCfg.btnOk != encSw1 && pinCfg.btnOk != encSw2) ? pinCfg.btnOk : -1);
+  } else if (encSw2 >= 0) {
+    btnOk.setPins(encSw2, -1);
+    btnPause.setPins((pinCfg.btnOk >= 0 && pinCfg.btnOk != encSw2) ? pinCfg.btnOk : -1);
+  } else {
+    // Сборка без энкодера: оставляем BTN_OK как Ввод/Меню
+    btnOk.setPins(pinCfg.btnOk, -1);
+    btnPause.setPins(-1);
   }
-  btnOk.setPins(ok1, ok2);
   btnPwr.setPins(pinCfg.btnPwr);
   btnUp.begin();
   btnDown.begin();
   btnOk.begin();
+  btnPause.begin();
   btnPwr.begin();
 }
 // =========================================================================
@@ -1362,6 +1436,9 @@ uint8_t sourceSkinId[8] = {0, 0, 0, 0, 0, 0, 0, 23};
 uint8_t sourceMenuStyle = 0; // 0=Классика, 1=Hi-Fi Карусель, 2=Glass Neon 3x3, 3=Banner + Dock
 bool tftRotate180 = false;
 bool tftInvert    = TFT_INVERT;
+String tzInfo     = TZ_INFO;
+int pendingRadioPlayIdx = -1;
+bool pendingRadioKeepMenu = false;
 uint8_t activeBrightness = ACTIVE_BRIGHT; // Настраиваемая рабочая яркость (25..255 = 10..100%)
 bool brightnessEditing = false;
 static inline void applyTftRotation() {
@@ -6365,15 +6442,28 @@ canvas.clearClipRect();
 drawToastOverlay();
 canvas.pushSprite(0, 0);
 }
-// --- Экран загрузки Wi-Fi ---
+// --- Экран загрузки Wi-Fi: фирменный значок «Радио Wiнегрет» (W + вилка + бегущие волны) ---
 void drawWiFiBootIcon(int cx, int y, int activeBars, uint16_t color) {
-int totalW = 4 * 8 + 3 * 5;
-int x0 = cx - totalW / 2;
-for (int i = 0; i < 4; i++) {
-int barH = 10 + i * 8;
-uint16_t c = (i < activeBars) ? color : COL_VU_OFF;
-canvas.fillRoundRect(x0 + i * 13, y + (34 - barH), 8, barH, 2, c);
-}
+  const int boxW = 92, boxH = 66;
+  const int bx = cx - boxW / 2;
+  const int by = max(4, y - 10);
+  const uint16_t bgCol   = 0x0862;
+  const uint16_t cream   = 0xF7BE;
+  const uint16_t waveCol = (color == TFT_RED) ? TFT_RED : ((color == 0x2F50) ? 0x2F50 : 0xFCA4);
+  const uint16_t dimCol  = (color == 0x2F50) ? 0x1225 : 0x41C2;
+  canvas.fillRoundRect(bx, by, boxW, boxH, 11, bgCol);
+  canvas.drawRoundRect(bx, by, boxW, boxH, 11, waveCol);
+  canvas.drawRoundRect(bx + 1, by + 1, boxW - 2, boxH - 2, 10, waveCol);
+
+  // activeBars: 1..4 -> 0..3 активных дуги (при подключении 4 = все 3 дуги)
+  int waveLvl = (activeBars >= 4) ? 3 : (activeBars % 4);
+  drawWinegretWaves(canvas, bx + 62, by + 27, 0.84f, waveLvl, waveCol, dimCol);
+  drawWinegretFork(canvas, bx + 62, by + 25, 0.82f, cream);
+
+  canvas.setFont(&fonts::DejaVu24);
+  canvas.setTextDatum(MC_DATUM);
+  canvas.setTextColor(cream);
+  canvas.drawString("W", bx + 27, by + 38);
 }
 String wifiStatusText(wl_status_t st) {
 switch (st) {
@@ -6659,18 +6749,18 @@ WiFi.begin(wifiCreds[credIdx].ssid.c_str(), wifiCreds[credIdx].pass.c_str());
 }
 drawThemeBg(THEME_RADIO);
 bool isError = (st == WL_NO_SSID_AVAIL || st == WL_CONNECT_FAILED);
-drawWiFiBootIcon(160, 22, (animStep % 4) + 1, isError ? TFT_RED : 0x67F0);
+drawWiFiBootIcon(160, 22, (animStep % 4), isError ? TFT_RED : 0xFCA4);
 canvas.setTextDatum(MC_DATUM);
 setRussianFont(16);
 canvas.setTextColor(COL_ICE);
-canvas.drawString("Wi-Fi: " + sanitizeForTft(activeWifiSsid), 160, 82);
+canvas.drawString("Wi-Fi: " + sanitizeForTft(activeWifiSsid), 160, 96);
 String dots = "";
 for (int i = 0; i <= (animStep % 3); i++) dots += ".";
 canvas.setTextColor(isError ? TFT_ORANGE : TFT_WHITE);
-canvas.drawString((elapsedSec < 3 ? ("Подключение" + dots) : wifiStatusText(st)), 160, 112);
+canvas.drawString((elapsedSec < 3 ? ("Подключение" + dots) : wifiStatusText(st)), 160, 122);
 canvas.setFont(&fonts::DejaVu18);
 canvas.setTextColor(0x6C52);
-canvas.drawString(String(elapsedSec) + " s  |  code: " + String((int)st), 160, 146);
+canvas.drawString(String(elapsedSec) + " s  |  code: " + String((int)st), 160, 152);
 setRussianFont(16);
 canvas.setTextColor(0xFE60);
 canvas.drawString("Ввод: Точка доступа (Web Wi-Fi)", 160, 190);
@@ -6689,11 +6779,11 @@ break; // Подключено!
 }
 wasWifiConnected = true;
 drawThemeBg(THEME_RADIO);
-drawWiFiBootIcon(160, 30, 4, 0x2F50);
+drawWiFiBootIcon(160, 22, 4, 0x2F50);
 canvas.setTextDatum(MC_DATUM);
 setRussianFont(20);
 canvas.setTextColor(0x67F0);
-canvas.drawString("Wi-Fi подключен!", 160, 92);
+canvas.drawString("Wi-Fi подключен!", 160, 100);
 canvas.setFont(&fonts::DejaVu18);
 canvas.setTextColor(COL_ICE);
 canvas.drawString("http://" + WiFi.localIP().toString(), 160, 132);
@@ -6870,7 +6960,7 @@ needFullRedraw = true;
 return (int)insertPos;
 }
 // Полностью удалить станцию из памяти (LittleFS)
-void deleteStationAt(int idx, bool keepMenuOpen) {
+void deleteStationAt(int idx, bool keepMenuOpen, bool deferPlay) {
 if (idx < 0 || idx >= (int)stations.size()) return;
 bool wasPlaying = (idx == currentStation);
 stations.erase(stations.begin() + idx);
@@ -6892,10 +6982,15 @@ currentStation--;
 } else if (wasPlaying) {
 if (currentStation >= (int)stations.size()) currentStation = 0;
 if (activeMode == MODE_RADIO && uiState != STATE_STANDBY) {
-playStation(currentStation);
-if (keepMenuOpen) {
-uiState = STATE_RADIO_MENU;
-menuLastActivity = millis();
+if (deferPlay) {
+  pendingRadioPlayIdx = currentStation;
+  pendingRadioKeepMenu = keepMenuOpen;
+} else {
+  playStation(currentStation);
+  if (keepMenuOpen) {
+    uiState = STATE_RADIO_MENU;
+    menuLastActivity = millis();
+  }
 }
 }
 }
@@ -6939,9 +7034,33 @@ bufPercent = 0;
 marqueeOffset = 0;
 audio.stopSong();
 if (WiFi.status() == WL_CONNECTED) {
-audio.connecttohost(stations[currentStation].url.c_str());
+  String stUrl = stations[currentStation].url;
+  stUrl.trim();
+  if (stUrl.startsWith("http://") || stUrl.startsWith("https://")) {
+    audio.connecttohost(stUrl.c_str());
+  } else {
+    trackName = "Неверный URL";
+  }
 }
 needFullRedraw = true;
+}
+
+static void togglePlaybackPause() {
+  if (uiState == STATE_STANDBY) return;
+  if (activeMode == MODE_STAROE && staroeSource.playingArchive) saveCurrentStaroeProgressSafe();
+  else if (activeMode == MODE_LBOOK) saveCurrentLbookProgressSafe();
+  else if (activeMode == MODE_PODCAST) saveCurrentPodcastProgressSafe();
+  audio.pauseResume();
+  audioPaused = !audioPaused;
+  if (audioPaused) {
+    vuTargetL = vuTargetR = vuPeakTargetL = vuPeakTargetR = 0.0f;
+    vuSmoothL = vuSmoothR = vuPeakL = vuPeakR = 0.0f;
+    vuLastEventMs = 0;
+    showToast("Пауза", false);
+  } else {
+    showToast("Воспроизведение", true);
+  }
+  needFullRedraw = true;
 }
 void serviceRadioCoverFallback() {
 if (activeMode != MODE_RADIO || uiState == STATE_STANDBY ||
@@ -8275,6 +8394,10 @@ json += "\"staroeArchId\":" + String(staroeSource.activeArchId) + ",";
 json += "\"menuStyle\":" + String(sourceMenuStyle) + ",";
 json += "\"tftRotate180\":" + String(tftRotate180 ? "true" : "false") + ",";
 json += "\"tftInvert\":" + String(tftInvert ? "true" : "false") + ",";
+json += "\"tzInfo\":\"" + jsonEscape(tzInfo) + "\",";
+json += "\"alarmRinging\":" + String(alarmRinging ? "true" : "false") + ",";
+json += "\"alarmSnoozed\":" + String((alarmSnoozeUntilMs > 0) ? "true" : "false") + ",";
+json += "\"nextAlarm\":\"" + jsonEscape(formatNextAlarmShort()) + "\",";
 json += "\"brightPct\":" + String(constrain((int)lroundf(activeBrightness * 100.0f / 255.0f), 10, 100)) + ",";
 json += "\"ssRadio\":" + String(sourceScreensaverMode[0]) + ",";
 json += "\"ssYandex\":" + String(sourceScreensaverMode[1]) + ",";
@@ -9034,7 +9157,7 @@ server.send(200, "text/plain", "OK");
 });
 server.on("/api/del", HTTP_POST, []() {
 if (server.hasArg("id")) {
-deleteStationAt((int)server.arg("id").toInt(), (uiState == STATE_RADIO_MENU));
+deleteStationAt((int)server.arg("id").toInt(), (uiState == STATE_RADIO_MENU), true);
 }
 server.send(200, "text/plain", "OK");
 });
@@ -9046,18 +9169,6 @@ if (idx >= 0 && idx < (int)stations.size() && dst >= 0 && dst < (int)stations.si
   std::swap(stations[idx], stations[dst]);
   if (currentStation == idx) currentStation = dst;
   else if (currentStation == dst) currentStation = idx;
-  saveStations();
-  needFullRedraw = true;
-}
-server.send(200, "text/plain", "OK");
-});
-server.on("/api/station/genre", HTTP_POST, []() {
-int idx = server.hasArg("id") ? server.arg("id").toInt() : -1;
-if (idx >= 0 && idx < (int)stations.size()) {
-  String g = server.hasArg("genre") ? server.arg("genre") : "";
-  g.replace("|", " "); g.replace("\r", ""); g.replace("\n", ""); g.trim();
-  if (g.length() > 24) g = g.substring(0, 24);
-  stations[idx].genre = g;
   saveStations();
   needFullRedraw = true;
 }
@@ -9155,7 +9266,10 @@ else removeStationFromFavorites(id);
 server.send(200, "text/plain", "OK");
 });
 server.on("/api/play", HTTP_POST, []() {
-if (server.hasArg("id")) playStation(server.arg("id").toInt());
+if (server.hasArg("id")) {
+  pendingRadioPlayIdx = server.arg("id").toInt();
+  pendingRadioKeepMenu = false;
+}
 server.send(200, "text/plain", "OK");
 });
 server.on("/api/radio/preview", HTTP_POST, []() {
@@ -9647,14 +9761,55 @@ server.on("/api/staroe/del", HTTP_POST, []() {
   server.send(200, "text/plain", "OK");
 });
 server.on("/api/pause", HTTP_POST, []() {
-  if (uiState != STATE_STANDBY) {
-    if (activeMode == MODE_STAROE && staroeSource.playingArchive) {
-      saveCurrentStaroeProgressSafe();
-    }
-    audio.pauseResume();
-    audioPaused = !audioPaused;
-    needFullRedraw = true;
+  if (uiState != STATE_STANDBY) togglePlaybackPause();
+  server.send(200, "text/plain", "OK");
+});
+server.on("/api/alarms", HTTP_GET, []() {
+  String j = "{\"ringing\":";
+  j += (alarmRinging ? "true" : "false");
+  j += ",\"snoozed\":";
+  j += ((alarmSnoozeUntilMs > 0) ? "true" : "false");
+  j += ",\"slots\":[";
+  for (int i = 0; i < 2; ++i) {
+    if (i > 0) j += ",";
+    j += "{\"id\":" + String(i) +
+         ",\"enabled\":" + String(alarms[i].enabled ? "true" : "false") +
+         ",\"hour\":" + String(alarms[i].hour) +
+         ",\"minute\":" + String(alarms[i].minute) +
+         ",\"daysMask\":" + String(alarms[i].daysMask) +
+         ",\"volume\":" + String(alarms[i].volume) +
+         ",\"source\":" + String(alarms[i].source) +
+         ",\"stationIdx\":" + String(alarms[i].stationIdx) +
+         ",\"fadeSec\":" + String(alarms[i].fadeSec) +
+         ",\"snoozeMin\":" + String(alarms[i].snoozeMin) +
+         ",\"autoStopMin\":" + String(alarms[i].autoStopMin) + "}";
   }
+  j += "]}";
+  server.send(200, "application/json", j);
+});
+server.on("/api/alarms", HTTP_POST, []() {
+  int id = server.hasArg("id") ? constrain(server.arg("id").toInt(), 0, 1) : 0;
+  AlarmSlot& a = alarms[id];
+  if (server.hasArg("enabled"))     a.enabled     = (server.arg("enabled") == "1" || server.arg("enabled") == "true");
+  if (server.hasArg("hour"))        a.hour        = (uint8_t)constrain(server.arg("hour").toInt(), 0, 23);
+  if (server.hasArg("minute"))      a.minute      = (uint8_t)constrain(server.arg("minute").toInt(), 0, 59);
+  if (server.hasArg("daysMask"))    a.daysMask    = (uint8_t)(server.arg("daysMask").toInt() & 0x7F);
+  if (server.hasArg("volume"))      a.volume      = (uint8_t)constrain(server.arg("volume").toInt(), 1, 21);
+  if (server.hasArg("source"))      a.source      = (uint8_t)constrain(server.arg("source").toInt(), 0, 2);
+  if (server.hasArg("stationIdx"))  a.stationIdx  = (uint16_t)max(0, (int)server.arg("stationIdx").toInt());
+  if (server.hasArg("fadeSec"))     a.fadeSec     = (uint8_t)constrain(server.arg("fadeSec").toInt(), 0, 60);
+  if (server.hasArg("snoozeMin"))   a.snoozeMin   = (uint8_t)constrain(server.arg("snoozeMin").toInt(), 1, 30);
+  if (server.hasArg("autoStopMin")) a.autoStopMin = (uint8_t)constrain(server.arg("autoStopMin").toInt(), 5, 120);
+  saveAlarmSettings();
+  needFullRedraw = true;
+  server.send(200, "text/plain", "OK");
+});
+server.on("/api/alarm/snooze", HTTP_POST, []() {
+  snoozeActiveAlarm();
+  server.send(200, "text/plain", "OK");
+});
+server.on("/api/alarm/dismiss", HTTP_POST, []() {
+  dismissActiveAlarm();
   server.send(200, "text/plain", "OK");
 });
 server.on("/api/staroe/seek", HTTP_POST, []() {
@@ -9776,7 +9931,23 @@ if (server.hasArg("tftInvert")) {
   bool inv = (server.arg("tftInvert") == "1");
   if (inv != tftInvert) {
     tftInvert = inv;
+    pinCfg.tftInvert = inv;
+    if (pinCustomLoaded) {
+      Preferences p;
+      p.begin("pins", false);
+      p.putBool("tftInv", inv);
+      p.end();
+    }
     tft.invertDisplay(tftInvert);
+    needFullRedraw = true;
+  }
+}
+if (server.hasArg("tzInfo")) {
+  String tz = server.arg("tzInfo");
+  tz.trim();
+  if (tz.length() >= 3 && tz.length() <= 48 && tz != tzInfo) {
+    tzInfo = tz;
+    configTzTime(tzInfo.c_str(), NTP_SERVER_1, NTP_SERVER_2);
     needFullRedraw = true;
   }
 }
@@ -10386,7 +10557,7 @@ static void drawScreensaverCaption() {
 #include "src/ui/screensaver_cover.h"
 
 // Рендер выбранного стиля музыкальной заставки.
-void drawMusicScreensaver() {
+bool drawMusicScreensaver(bool allowIncremental) {
   const unsigned long now = millis();
   const float phase = (float)now * 0.00125f;
   const bool vuPlaybackActive = !audioPaused && volume > 0 &&
@@ -10432,17 +10603,21 @@ void drawMusicScreensaver() {
 
   if (screensaverMode == SCREEN_DIM_FLOAT_CLOCK) {
     drawScreensaverFloatClockCover(fullTitle.c_str());
+    return false;
   } else if (showCoverArt) {
-    drawScreensaverCoverArt(phase, levelL, levelR, fullTitle.c_str());
+    drawScreensaverCoverArt(phase, levelL, levelR, fullTitle.c_str(), allowIncremental);
+    return allowIncremental;
   } else if (skin < SKIN_COUNT) {
     drawMusicScreensaverSkin(skin, phase, levelL, levelR, fullTitle.c_str(), stationName.c_str());
+    return false;
   }
+  return false;
 }
 
 void serviceMusicScreensaver() {
 if (!musicSaverActive) return;
 const unsigned long now = millis();
-const unsigned long frameIntervalMs = (activeMode == MODE_MP3 && activeLocalUsb) ? 90UL : (tft.isLarge480 ? 85UL : 65UL);
+const unsigned long frameIntervalMs = (activeMode == MODE_MP3 && activeLocalUsb) ? 95UL : (tft.isLarge480 ? 105UL : 85UL);
 if (now - lastScreensaverFrameMs < frameIntervalMs) return;
 lastScreensaverFrameMs = millis();
 const bool vuFresh = (vuLastEventMs > 0 && (millis() - vuLastEventMs < 350UL));
@@ -10488,13 +10663,14 @@ if (screensaverMarqueeRange > 0 && millis() >= screensaverMarqueePauseUntil) {
   screensaverMarqueeDir = 1;
 }
 screensaverMarqueeRange = 0;  // drawMusicScreensaver пересчитает заново
-drawMusicScreensaver();
-canvas.pushSprite(0, 0);
+if (!drawMusicScreensaver(true)) {
+  canvas.pushSprite(0, 0);
+}
 }
 
 // --- Полная перерисовка экрана ---
 void renderFullScreen() {
-if (musicSaverActive) { drawMusicScreensaver(); canvas.pushSprite(0,0); return; }
+if (musicSaverActive) { invalidateScreensaverCover(); drawMusicScreensaver(false); canvas.pushSprite(0,0); return; }
 if (uiState == STATE_SOURCE_MENU) { drawSourceMenuScreen(); canvas.pushSprite(0,0); return; }
 if (uiState == STATE_SETTINGS) { drawSettingsScreen(); canvas.pushSprite(0,0); return; }
 if (uiState == STATE_EQUALIZER) { drawEqualizerScreen(); canvas.pushSprite(0,0); return; }
@@ -10506,8 +10682,9 @@ if (uiState == STATE_SOURCE_TOGGLE) { drawSourceToggleScreen(); canvas.pushSprit
 #if ENABLE_IR_REMOTE
 if (uiState == STATE_IR_LEARN) { drawIrLearnScreen(); canvas.pushSprite(0,0); return; }
 #endif
+if (uiState == STATE_ALARM) { drawAlarmScreen(); canvas.pushSprite(0,0); return; }
 struct tm timeinfo;
-bool hasTime = getLocalTime(&timeinfo, 5);
+bool hasTime = getFastLocalTime(&timeinfo);
 char dateFull[16] = "--.--.----";
 char hmBuf[10]    = "--:--";
 if (hasTime) {
@@ -10527,6 +10704,13 @@ if (uiState == STATE_STAROE_SHELF) {
 if (uiState == STATE_STANDBY) {
 drawThemeBg(THEME_RADIO);
 drawMiniWiFi(288, 10, true);
+String nextAl = formatNextAlarmShort();
+if (nextAl.length() > 0) {
+  canvas.setTextDatum(TL_DATUM);
+  setRussianFont(12);
+  canvas.setTextColor(alarmSnoozeUntilMs > 0 ? 0x67F0 : 0xFCA4);
+  canvas.drawString(nextAl, 10, 10);
+}
 canvas.setTextDatum(MC_DATUM);
 canvas.setFont(&fonts::DejaVu56);
 canvas.setTextColor(0x9DFB);
@@ -11139,7 +11323,7 @@ if ((activeSourceSkin() != SOURCE_SKIN_CURRENT &&
      uiState == STATE_MAILRU || uiState == STATE_MP3)) || uiState == STATE_STAROE) {
 struct tm timeinfo;
 char hmBuf[10] = "--:--";
-if (getLocalTime(&timeinfo, 5)) strftime(hmBuf, sizeof(hmBuf), "%H:%M", &timeinfo);
+if (getFastLocalTime(&timeinfo)) strftime(hmBuf, sizeof(hmBuf), "%H:%M", &timeinfo);
 drawConfiguredPlayerSkin(hmBuf);
 return;
 }
@@ -11214,7 +11398,34 @@ float volumeFactor = (21.0f - (float)constrain(volume, 0, 21)) / 21.0f;
 float compensation = (float)equalizerLoudness * 0.6f * volumeFactor;
 float low = constrain((float)equalizerBassDb + compensation, -12.0f, 12.0f);
 float high = constrain((float)equalizerTrebleDb + compensation, -12.0f, 12.0f);
-audio.setTone(low, 0.0f, high);
+// Отключаем 3 float-биквада на Core 0 (~144 000 вызовов/с), если эквалайзер в нулях
+const bool needIir = (fabsf(low) > 0.05f || fabsf(high) > 0.05f);
+audio.settings.IIR_FILTER = needIir;
+if (needIir) {
+  audio.setTone(low, 0.0f, high);
+}
+}
+
+// Динамически включаем 512-точечный FFT спектра на Core 0 ТОЛЬКО когда активный скин/заставка его рисует
+static void syncAudioDspSettings() {
+  bool needSpectrum = false;
+  if (uiState != STATE_STANDBY && !audioPaused && audio.isRunning()) {
+    if (musicSaverActive) {
+      const uint8_t ss = activeScreensaverMode();
+      needSpectrum = (ss == SCREEN_DIM_SPECTRUM) ||
+                     (ss == SCREEN_DIM_RANDOM && randomScreensaverSkin == SKIN_SPECTRUM);
+    } else if (uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST) {
+      AppMode curM = (uiState == STATE_LBOOK) ? MODE_LBOOK : ((uiState == STATE_PODCAST) ? MODE_PODCAST : MODE_BOOK);
+      needSpectrum = (activeSpokenSkinStyle(curM) >= 0);
+    } else if (uiState == STATE_RADIO || uiState == STATE_YANDEX ||
+               uiState == STATE_MAILRU || uiState == STATE_MP3 || uiState == STATE_STAROE) {
+      const uint8_t sk = activeSourceSkin();
+      needSpectrum = (sk == 1 || sk == 11 || sk == 12);
+    }
+  }
+  if (audio.settings.SPECTRUM != needSpectrum) {
+    audio.settings.SPECTRUM = needSpectrum;
+  }
 }
 
 void loadAutoOffSettings() {
@@ -11231,6 +11442,315 @@ prefs.putBool("enabled", autoOffEnabled);
 prefs.putUShort("mins", (uint16_t)autoOffMinutes);
 prefs.end();
 }
+// =========================================================================
+// БУДИЛЬНИК (2 слота, дни недели, Fade-in, Snooze, офлайн-фоллбек I2S WAV)
+// =========================================================================
+AlarmSlot alarms[2];
+bool          alarmRinging            = false;
+int           alarmActiveSlot         = -1;
+unsigned long alarmStartedMs          = 0;
+unsigned long alarmSnoozeUntilMs      = 0;
+int           alarmSnoozeSlot         = -1;
+uint8_t       alarmTargetVol          = 12;
+uint8_t       alarmFadeSec            = 20;
+uint8_t       alarmAutoStopMin        = 30;
+bool          alarmFallbackActive     = false;
+unsigned long alarmLastChimeReplayMs  = 0;
+uint32_t      alarmLastTriggerKey[2]  = {0, 0};
+int           alarmMenuCursor         = 0;
+uint8_t       alarmEditField          = 0; // 0=нет, 1=часы, 2=минуты
+
+static bool ensureAlarmChimeWav() {
+  const char* path = "/alarm_chime.wav";
+  if (LittleFS.exists(path)) {
+    File f = LittleFS.open(path, "r");
+    if (f && f.size() > 1000) { f.close(); return true; }
+    if (f) f.close();
+  }
+  File f = LittleFS.open(path, "w");
+  if (!f) return false;
+  const uint32_t sampleRate = 8000;
+  const uint32_t totalSamples = sampleRate * 2; // 2 сек мягкого перезвона (32 КБ)
+  const uint32_t dataBytes = totalSamples * 2;
+  uint8_t hdr[44] = {
+    'R','I','F','F', 0,0,0,0, 'W','A','V','E',
+    'f','m','t',' ', 16,0,0,0, 1,0, 1,0,
+    0,0,0,0, 0,0,0,0, 2,0, 16,0,
+    'd','a','t','a', 0,0,0,0
+  };
+  uint32_t riffSz = 36 + dataBytes;
+  uint32_t byteRate = sampleRate * 2;
+  memcpy(hdr + 4, &riffSz, 4);
+  memcpy(hdr + 24, &sampleRate, 4);
+  memcpy(hdr + 28, &byteRate, 4);
+  memcpy(hdr + 40, &dataBytes, 4);
+  f.write(hdr, 44);
+  int16_t chunk[256];
+  // 4 ноты C5-E5-G5-C6 с плавным затуханием
+  const float freqs[4] = { 523.25f, 659.25f, 783.99f, 1046.50f };
+  uint32_t pos = 0;
+  while (pos < totalSamples) {
+    uint32_t n = min((uint32_t)256, totalSamples - pos);
+    for (uint32_t i = 0; i < n; ++i) {
+      uint32_t idx = pos + i;
+      int note = min(3, (int)(idx / (sampleRate / 2)));
+      float localT = (float)(idx % (sampleRate / 2)) / (float)sampleRate;
+      float env = expf(-localT * 6.5f) * min(1.0f, localT * 60.0f);
+      float s = sinf(6.2831853f * freqs[note] * localT) * 0.72f +
+                sinf(6.2831853f * freqs[note] * 2.0f * localT) * 0.22f;
+      chunk[i] = (int16_t)(s * env * 22000.0f);
+    }
+    f.write((const uint8_t*)chunk, n * 2);
+    pos += n;
+  }
+  f.close();
+  return true;
+}
+
+static void startAlarmFallbackAudio() {
+  alarmFallbackActive = true;
+  alarmLastChimeReplayMs = millis();
+  audio.stopSong();
+  if (sdMounted && SD.exists("/alarm.mp3")) {
+    audio.connecttoFS(SD, "/alarm.mp3");
+  } else if (LittleFS.exists("/alarm.mp3")) {
+    audio.connecttoFS(LittleFS, "/alarm.mp3");
+  } else if (ensureAlarmChimeWav()) {
+    audio.connecttoFS(LittleFS, "/alarm_chime.wav");
+  }
+}
+
+void loadAlarmSettings() {
+  alarms[0] = AlarmSlot(); alarms[0].hour = 7; alarms[0].minute = 30; alarms[0].daysMask = 0x1F;
+  alarms[1] = AlarmSlot(); alarms[1].hour = 9; alarms[1].minute = 0;  alarms[1].daysMask = 0x60;
+  prefs.begin("alarms", true);
+  for (int i = 0; i < 2; ++i) {
+    String p = "a" + String(i) + "_";
+    alarms[i].enabled     = prefs.getBool((p + "en").c_str(), false);
+    alarms[i].hour        = constrain(prefs.getUChar((p + "h").c_str(), alarms[i].hour), 0, 23);
+    alarms[i].minute      = constrain(prefs.getUChar((p + "m").c_str(), alarms[i].minute), 0, 59);
+    alarms[i].daysMask    = prefs.getUChar((p + "d").c_str(), alarms[i].daysMask) & 0x7F;
+    alarms[i].volume      = constrain(prefs.getUChar((p + "v").c_str(), 12), 1, 21);
+    alarms[i].source      = constrain(prefs.getUChar((p + "s").c_str(), 0), 0, 2);
+    alarms[i].stationIdx  = prefs.getUShort((p + "st").c_str(), 0);
+    alarms[i].fadeSec     = constrain(prefs.getUChar((p + "fd").c_str(), 20), 0, 60);
+    alarms[i].snoozeMin   = constrain(prefs.getUChar((p + "sn").c_str(), 5), 1, 30);
+    alarms[i].autoStopMin = constrain(prefs.getUChar((p + "as").c_str(), 30), 5, 120);
+  }
+  prefs.end();
+}
+
+void saveAlarmSettings() {
+  prefs.begin("alarms", false);
+  for (int i = 0; i < 2; ++i) {
+    String p = "a" + String(i) + "_";
+    prefs.putBool((p + "en").c_str(), alarms[i].enabled);
+    prefs.putUChar((p + "h").c_str(), alarms[i].hour);
+    prefs.putUChar((p + "m").c_str(), alarms[i].minute);
+    prefs.putUChar((p + "d").c_str(), alarms[i].daysMask);
+    prefs.putUChar((p + "v").c_str(), alarms[i].volume);
+    prefs.putUChar((p + "s").c_str(), alarms[i].source);
+    prefs.putUShort((p + "st").c_str(), alarms[i].stationIdx);
+    prefs.putUChar((p + "fd").c_str(), alarms[i].fadeSec);
+    prefs.putUChar((p + "sn").c_str(), alarms[i].snoozeMin);
+    prefs.putUChar((p + "as").c_str(), alarms[i].autoStopMin);
+  }
+  prefs.end();
+}
+
+String formatNextAlarmShort() {
+  if (alarmSnoozeUntilMs > 0) return "БУД: ОТЛОЖЕН";
+  struct tm t;
+  bool hasT = getFastLocalTime(&t);
+  int nowMin = hasT ? (t.tm_hour * 60 + t.tm_min) : 0;
+  int bestDelta = 999999;
+  int bestIdx = -1;
+  for (int i = 0; i < 2; ++i) {
+    if (!alarms[i].enabled) continue;
+    int aMin = alarms[i].hour * 60 + alarms[i].minute;
+    int delta = aMin - nowMin;
+    if (delta <= 0) delta += 1440;
+    if (delta < bestDelta) { bestDelta = delta; bestIdx = i; }
+  }
+  if (bestIdx < 0) return "";
+  char buf[20];
+  snprintf(buf, sizeof(buf), "БУД %02u:%02u", alarms[bestIdx].hour, alarms[bestIdx].minute);
+  return String(buf);
+}
+
+static void triggerAlarm(int slotIdx) {
+  if (slotIdx < 0 || slotIdx > 1) return;
+  const AlarmSlot& a = alarms[slotIdx];
+  alarmRinging        = true;
+  alarmActiveSlot     = slotIdx;
+  alarmStartedMs      = millis();
+  alarmSnoozeUntilMs  = 0;
+  alarmSnoozeSlot     = -1;
+  alarmTargetVol      = constrain((int)a.volume, 1, 21);
+  alarmFadeSec        = a.fadeSec;
+  alarmAutoStopMin    = a.autoStopMin;
+  alarmFallbackActive = false;
+
+  // Разовый будильник выключаем после срабатывания
+  if (a.daysMask == 0) {
+    alarms[slotIdx].enabled = false;
+    saveAlarmSettings();
+  }
+
+  noteUserActivity();
+  if (uiState == STATE_STANDBY) {
+    saveStandbySettings(false);
+    isScreenDimmed = false;
+    tft.setBrightness(activeBrightness);
+  }
+  volume = (alarmFadeSec > 0) ? 1 : (int)alarmTargetVol;
+  audio.setVolume(volume);
+  applyEqualizerSettings();
+  scheduleAmpOn(AMP_ON_DELAY_MS);
+
+  bool started = false;
+  if (a.source == 2) {
+    if (!localMounted()) { if (activeLocalUsb) mountAndScanUSB(); else mountAndScanSD(); }
+    if (localMounted()) { enterMp3Mode(); started = !mp3Tracks.empty(); }
+  } else if (WiFi.status() == WL_CONNECTED && !stations.empty()) {
+    int stIdx = (a.source == 1 && a.stationIdx < stations.size()) ? (int)a.stationIdx : currentStation;
+    playStation(stIdx);
+    started = true;
+  }
+  if (!started) {
+    uiState = STATE_RADIO;
+    startAlarmFallbackAudio();
+  }
+  showToast("БУДИЛЬНИК! OK:отложить", true);
+  needFullRedraw = true;
+}
+
+void snoozeActiveAlarm() {
+  if (!alarmRinging) return;
+  int slot = (alarmActiveSlot >= 0 && alarmActiveSlot <= 1) ? alarmActiveSlot : 0;
+  uint8_t sn = constrain(alarms[slot].snoozeMin, (uint8_t)1, (uint8_t)30);
+  alarmRinging        = false;
+  alarmFallbackActive = false;
+  alarmSnoozeSlot     = slot;
+  alarmSnoozeUntilMs  = millis() + (unsigned long)sn * 60000UL;
+  enterStandby();
+  showToast("Отложено на " + String(sn) + " мин", true);
+}
+
+void dismissActiveAlarm() {
+  bool wasFallback = alarmFallbackActive;
+  alarmRinging        = false;
+  alarmActiveSlot     = -1;
+  alarmSnoozeUntilMs  = 0;
+  alarmSnoozeSlot     = -1;
+  alarmFallbackActive = false;
+  if (wasFallback) {
+    audio.stopSong();
+    enterStandby();
+  }
+  showToast("Будильник выключен", true);
+  needFullRedraw = true;
+}
+
+void serviceAlarms() {
+  const unsigned long nowMs = millis();
+  if (alarmSnoozeUntilMs > 0 && (long)(nowMs - alarmSnoozeUntilMs) >= 0) {
+    int slot = (alarmSnoozeSlot >= 0 && alarmSnoozeSlot <= 1) ? alarmSnoozeSlot : 0;
+    alarmSnoozeUntilMs = 0;
+    triggerAlarm(slot);
+    return;
+  }
+  struct tm t;
+  if (getFastLocalTime(&t)) {
+    const uint8_t dow = (t.tm_wday == 0) ? 6 : (uint8_t)(t.tm_wday - 1); // 0=Пн..6=Вс
+    const uint32_t key = (uint32_t)t.tm_yday * 1440UL + (uint32_t)t.tm_hour * 60UL + (uint32_t)t.tm_min;
+    for (int i = 0; i < 2; ++i) {
+      if (!alarms[i].enabled) continue;
+      if (alarms[i].hour != t.tm_hour || alarms[i].minute != t.tm_min) continue;
+      if (alarms[i].daysMask != 0 && !(alarms[i].daysMask & (1U << dow))) continue;
+      if (alarmLastTriggerKey[i] == key) continue;
+      alarmLastTriggerKey[i] = key;
+      triggerAlarm(i);
+      break;
+    }
+  }
+  if (!alarmRinging) return;
+  const unsigned long elMs = nowMs - alarmStartedMs;
+  // Плавное нарастание громкости (Fade-in)
+  if (alarmFadeSec > 0 && volume < (int)alarmTargetVol) {
+    static unsigned long lastFadeStepMs = 0;
+    if (nowMs - lastFadeStepMs >= 500UL) {
+      lastFadeStepMs = nowMs;
+      float frac = constrain((float)elMs / ((float)alarmFadeSec * 1000.0f), 0.0f, 1.0f);
+      int wantVol = max(1, (int)lroundf(1.0f + frac * (float)(alarmTargetVol - 1)));
+      if (wantVol != volume) {
+        volume = wantVol;
+        audio.setVolume(volume);
+        applyEqualizerSettings();
+      }
+    }
+  }
+  // Офлайн-фоллбек: если поток не пошёл за 10 секунд — включаем локальный сигнал I2S
+  if (!alarmFallbackActive && elMs >= 10000UL && (!audio.isRunning() || audio.inBufferFilled() == 0)) {
+    startAlarmFallbackAudio();
+  }
+  if (alarmFallbackActive && !audio.isRunning() && (nowMs - alarmLastChimeReplayMs >= 1200UL)) {
+    startAlarmFallbackAudio();
+  }
+  // Автостоп будильника, если никто не выключил
+  if (alarmAutoStopMin > 0 && elMs >= (unsigned long)alarmAutoStopMin * 60000UL) {
+    alarmRinging = false;
+    alarmFallbackActive = false;
+    enterStandby();
+  }
+}
+
+void drawAlarmScreen() {
+  drawThemeBg(THEME_RADIO);
+  canvas.setTextDatum(MC_DATUM);
+  setRussianFont(16);
+  canvas.setTextColor(COL_CREAM);
+  canvas.drawString("Будильник", 160, 17);
+  canvas.setTextDatum(TL_DATUM);
+  canvas.drawFastHLine(8, 34, 304, COL_DIVIDER);
+  alarmMenuCursor = constrain(alarmMenuCursor, 0, 5);
+  char t0[16], t1[16];
+  snprintf(t0, sizeof(t0), "%02u:%02u", alarms[0].hour, alarms[0].minute);
+  snprintf(t1, sizeof(t1), "%02u:%02u", alarms[1].hour, alarms[1].minute);
+  const char* labels[6] = {
+    "Будильник 1", "Время 1", "Будильник 2", "Время 2", "Громкость 1", "Назад"
+  };
+  for (int i = 0; i < 6; ++i) {
+    int y = 38 + i * 28;
+    bool sel = (i == alarmMenuCursor);
+    bool editing = sel && (alarmEditField > 0);
+    if (sel) {
+      canvas.fillRoundRect(8, y, 304, 26, 5, editing ? 0x2343 : 0x2C77);
+      canvas.drawRoundRect(8, y, 304, 26, 5, editing ? 0xFE60 : 0x67F0);
+    }
+    canvas.setTextDatum(ML_DATUM);
+    setRussianFont(16);
+    canvas.setTextColor(sel ? TFT_WHITE : COL_ICE);
+    canvas.drawString(labels[i], 18, y + 13);
+    if (i == 0 || i == 2) {
+      drawToggleSwitch(263, y + 3, alarms[i == 0 ? 0 : 1].enabled, sel);
+    } else if (i == 1 || i == 3) {
+      canvas.setTextDatum(MR_DATUM);
+      canvas.setTextColor(editing ? 0xFE60 : (sel ? TFT_WHITE : 0x9DFB));
+      String val = (i == 1) ? String(t0) : String(t1);
+      if (editing) val += (alarmEditField == 1) ? " [Ч]" : " [М]";
+      canvas.drawString(val, 302, y + 13);
+    } else if (i == 4) {
+      canvas.setTextDatum(MR_DATUM);
+      canvas.setTextColor(editing ? 0xFE60 : (sel ? TFT_WHITE : 0x9DFB));
+      canvas.drawString(String((alarms[0].volume * 100 + 10) / 21) + "%", 302, y + 13);
+    }
+  }
+  canvas.setTextDatum(TL_DATUM);
+  setRussianFont(12);
+  canvas.setTextColor(0x7BEF);
+  canvas.drawString(alarmEditField ? "Вращение: изменить  Нажатие: далее" : "Дни/источник — в веб-настройках", 10, 216);
+}
 void loadStandbySettings() {
 prefs.begin("power", true);
 standbyOnBoot = prefs.getBool("standby", false);
@@ -11243,17 +11763,25 @@ prefs.end();
 standbyOnBoot = standby;
 }
 void serviceStandbyLed() {
-if (!standbyLedPwmReady) return;
+if (!standbyLedPwmReady || pinCfg.ledPin < 0) return;
+static int lastLedDuty = -1;
+static unsigned long lastLedMs = 0;
 uint8_t duty = 0;
 if (uiState == STATE_STANDBY) {
-float phase = (float)(millis() % STANDBY_LED_BREATH_PERIOD_MS) /
-              (float)STANDBY_LED_BREATH_PERIOD_MS;
-duty = (uint8_t)(127.5f - 127.5f * cosf(phase * 6.2831853f));
+  const unsigned long now = millis();
+  if (now - lastLedMs < 20UL && lastLedDuty >= 0) return;
+  lastLedMs = now;
+  float phase = (float)(now % STANDBY_LED_BREATH_PERIOD_MS) /
+                (float)STANDBY_LED_BREATH_PERIOD_MS;
+  duty = (uint8_t)(127.5f - 127.5f * cosf(phase * 6.2831853f));
 }
 #if !STANDBY_LED_ACTIVE_HIGH
 duty = 255 - duty;
 #endif
-if (pinCfg.ledPin >= 0) ledcWrite(pinCfg.ledPin, duty);
+if ((int)duty != lastLedDuty) {
+  lastLedDuty = (int)duty;
+  ledcWrite(pinCfg.ledPin, duty);
+}
 }
 void loadStartupSettings() {
   prefs.begin("startup", true);
@@ -11700,6 +12228,8 @@ sourceMenuStyle = prefs.getUChar("menuStyle", 0);
 if (sourceMenuStyle > 3) sourceMenuStyle = 0;
 tftRotate180 = prefs.getBool("tftRot180", false);
 tftInvert    = prefs.getBool("tftInvert", pinCfg.tftInvert);
+tzInfo       = prefs.getString("tzInfo", TZ_INFO);
+if (tzInfo.length() < 3 || tzInfo.length() > 48) tzInfo = TZ_INFO;
 activeBrightness = prefs.getUChar("bright", ACTIVE_BRIGHT);
 if (activeBrightness < 25) activeBrightness = 25;
 applyTftRotation();
@@ -11746,6 +12276,7 @@ prefs.putBool("advFolder", sdAutoAdvanceFolder);
 prefs.putUChar("menuStyle", sourceMenuStyle);
 prefs.putBool("tftRot180", tftRotate180);
 prefs.putBool("tftInvert", tftInvert);
+prefs.putString("tzInfo", tzInfo);
 prefs.putUChar("bright", activeBrightness);
 prefs.end();
 }
@@ -12362,16 +12893,16 @@ canvas.setTextColor(COL_CREAM);
 canvas.drawString("Настройки", 160, 17);
 canvas.setTextDatum(TL_DATUM);
 canvas.drawFastHLine(8, 34, 304, COL_DIVIDER);
-settingsCursor = constrain(settingsCursor, 0, 8);
-const char* labels[9] = {
+settingsCursor = constrain(settingsCursor, 0, 9);
+const char* labels[10] = {
 "Эквалайзер", "Источники", "Экран и скринсейвер", "Режим запуска",
-"Автоотключение", "Обучение ИК-пульта", "Точка доступа Wi-Fi", "Яркость экрана", "Назад"
+"Автоотключение", "Обучение ИК-пульта", "Точка доступа Wi-Fi", "Яркость экрана", "Будильник", "Назад"
 };
 const int visibleRows = 6;
 const int rowHeight = 28;
 if (settingsCursor < settingsScrollOffset) settingsScrollOffset = settingsCursor;
 if (settingsCursor >= settingsScrollOffset + visibleRows) settingsScrollOffset = settingsCursor - visibleRows + 1;
-settingsScrollOffset = constrain(settingsScrollOffset, 0, 9 - visibleRows);
+settingsScrollOffset = constrain(settingsScrollOffset, 0, 10 - visibleRows);
 for (int row = 0; row < visibleRows; ++row) {
 int i = settingsScrollOffset + row;
 int y = 38 + row * rowHeight;
@@ -12384,8 +12915,8 @@ canvas.setTextDatum(ML_DATUM);
 setRussianFont(16);
 canvas.setTextColor(sel ? TFT_WHITE : COL_ICE);
 canvas.drawString(labels[i], 18, y + 13);
-if (i == 2 || i == 4 || i == 6) {
-bool enabled = (i == 2) ? (screenDimEnabled || screensaverEnabled) : (i == 4 ? autoOffEnabled : apPortalActive);
+if (i == 2 || i == 4 || i == 6 || i == 8) {
+bool enabled = (i == 2) ? (screenDimEnabled || screensaverEnabled) : (i == 4 ? autoOffEnabled : (i == 6 ? apPortalActive : (alarms[0].enabled || alarms[1].enabled)));
 drawToggleSwitch(263, y + 3, enabled, sel);
 } else if (i == 7) {
 int pct = constrain((int)lroundf(activeBrightness * 100.0f / 255.0f), 10, 100);
@@ -13125,6 +13656,7 @@ initEncoder();
 tft.initPanel(pinCfg);
 tft.init();
 applyTftRotation();
+tft.invertDisplay(pinCfg.tftInvert);
 tft.setBrightness(activeBrightness);
 canvas.setPsram(true);
 canvas.setColorDepth(16);
@@ -13152,6 +13684,7 @@ if (screenDimSettingsNeedsMigration) {
   screenDimSettingsNeedsMigration = false;
 }
 loadAutoOffSettings();
+loadAlarmSettings();
 loadEqualizerSettings();
 loadStandbySettings();
 noteUserActivity();
@@ -13285,7 +13818,7 @@ if (standbyOnBoot) {
   if (WiFi.status() == WL_CONNECTED) {
     MDNS.end(); // защита от двойной инициализации mDNS
     MDNS.begin(MDNS_NAME);
-    configTzTime(TZ_INFO, NTP_SERVER_1, NTP_SERVER_2);
+    configTzTime(tzInfo.c_str(), NTP_SERVER_1, NTP_SERVER_2);
     setupWebServer();
   }
   if (activeMode == MODE_YANDEX) {
@@ -13343,8 +13876,20 @@ serviceIrRemote();
 #endif
 serviceScreenDim();
 serviceAutoOff();
+serviceAlarms();
 serviceStandbyLed();
 serviceWifiAp();
+if (pendingRadioPlayIdx >= 0) {
+  int idxToPlay = pendingRadioPlayIdx;
+  bool keepM = pendingRadioKeepMenu;
+  pendingRadioPlayIdx = -1;
+  pendingRadioKeepMenu = false;
+  playStation(idxToPlay);
+  if (keepM) {
+    uiState = STATE_RADIO_MENU;
+    menuLastActivity = millis();
+  }
+}
 if (staReconnectRequested && !wifiCreds.empty()) {
 staReconnectRequested = false;
 activeWifiSsid = wifiCreds[0].ssid;
@@ -13378,7 +13923,7 @@ wasWifiConnected = true;
 wifiBackgroundConnect = false;
 MDNS.end(); // FIX: освобождаем прежнюю mDNS-задачу перед повторной инициализацией (иначе утечка стека и abort)
 MDNS.begin(MDNS_NAME);
-configTzTime(TZ_INFO, NTP_SERVER_1, NTP_SERVER_2);
+configTzTime(tzInfo.c_str(), NTP_SERVER_1, NTP_SERVER_2);
 setupWebServer();
 if (uiState != STATE_STANDBY && startupNetworkModePending) {
   startupNetworkModePending = false;
@@ -13397,8 +13942,14 @@ if (uiState != STATE_STANDBY && startupNetworkModePending) {
 needFullRedraw = true;
 }
 if (wifiNow || apPortalActive) {
-server.handleClient();
+  static unsigned long lastWebPollMs = 0;
+  const unsigned long nowWeb = millis();
+  if (nowWeb - lastWebPollMs >= 5UL) {
+    lastWebPollMs = nowWeb;
+    server.handleClient();
+  }
 }
+syncAudioDspSettings();
 bool clearYandexPlayer = false;
 if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
 clearYandexPlayer = ymTokenClearPending;
@@ -13411,29 +13962,37 @@ trackArtist = "";
 streamRawTitle = "";
 needFullRedraw = true;
 }
+bool gotNewAudioBytes = false;
 if (uiState != STATE_STANDBY) {
 if ((activeMode == MODE_MP3 && activeLocalUsb) || (activeMode == MODE_LBOOK && lbookSource.isBookUsb())) {
   if (audio.isRunning() && !usbStreamReady) {
     for (int step = 0; step < 16 && audio.isRunning() && !usbStreamReady; ++step) {
       uint32_t beforeFill = audio.inBufferFilled();
       audio.loop();
+      if (audio.inBufferFilled() > beforeFill) gotNewAudioBytes = true;
       if (usbStreamReady) break;
       if (usbAudioBufferedBytes() == 0 && audio.inBufferFilled() == beforeFill) break;
     }
   } else {
+    uint32_t b0 = audio.inBufferFilled();
     audio.loop();
+    if (audio.inBufferFilled() > b0) gotNewAudioBytes = true;
     if (audio.isRunning() && usbAudioBufferedBytes() > 0 && audio.inBufferFree() > 16384) {
+      uint32_t b1 = audio.inBufferFilled();
       audio.loop();
+      if (audio.inBufferFilled() > b1) gotNewAudioBytes = true;
     }
   }
 } else if (activeMode == MODE_MP3 || activeMode == MODE_LBOOK || wifiNow) {
+  uint32_t before0 = audio.inBufferFilled();
   audio.loop();
-  if ((activeMode == MODE_BOOK || activeMode == MODE_PODCAST || activeMode == MODE_RADIO || activeMode == MODE_YANDEX || activeMode == MODE_MAILRU || activeMode == MODE_STAROE) && audio.isRunning() && audio.inBufferFree() > 16384) {
+  if (audio.inBufferFilled() > before0) gotNewAudioBytes = true;
+  if (gotNewAudioBytes && (activeMode == MODE_BOOK || activeMode == MODE_PODCAST || activeMode == MODE_RADIO || activeMode == MODE_YANDEX || activeMode == MODE_MAILRU || activeMode == MODE_STAROE) && audio.isRunning() && audio.inBufferFree() > 16384) {
     const uint32_t t0 = millis();
-    for (int step = 0; step < 8 && audio.isRunning() && audio.inBufferFree() > 16384 && (millis() - t0) < 16; ++step) {
+    for (int step = 0; step < 6 && audio.isRunning() && audio.inBufferFree() > 16384 && (millis() - t0) < 12; ++step) {
       uint32_t before = audio.inBufferFilled();
       audio.loop();
-      if (audio.inBufferFilled() == before) break;
+      if (audio.inBufferFilled() <= before) break;
     }
   }
 }
@@ -13729,15 +14288,28 @@ needFullRedraw = true;
 if (mrStatusText.length() > 0) showToast(mrStatusText, false);
 }
 }
-// --- 1. ОТДЕЛЬНАЯ КНОПКА ЖДУЩЕГО РЕЖИМА (GPIO 4) ---
+// --- 1. ОТДЕЛЬНАЯ КНОПКА ЖДУЩЕГО РЕЖИМА (GPIO 4) + КНОПКА ПАУЗЫ BTN_OK (GPIO 8) ---
 BtnEvent pwrEv = btnPwr.pollEvent(LONG_PRESS_MS);
 if (pwrEv == BTN_SHORT || pwrEv == BTN_LONG) {
 bool wasMusicSaver = musicSaverActive;
 noteUserActivity();
-if (!wasMusicSaver) {
+if (alarmRinging || alarmSnoozeUntilMs > 0) {
+  dismissActiveAlarm();
+} else if (!wasMusicSaver) {
 if (uiState == STATE_STANDBY) exitStandby();
 else enterStandby();
 }
+}
+BtnEvent pauseEv = btnPause.pollEvent(LONG_PRESS_MS);
+if (pauseEv == BTN_SHORT || pauseEv == BTN_LONG) {
+  bool wasMusicSaver = musicSaverActive;
+  noteUserActivity();
+  if (alarmRinging) {
+    if (pauseEv == BTN_LONG) dismissActiveAlarm();
+    else snoozeActiveAlarm();
+  } else if (uiState != STATE_STANDBY && !wasMusicSaver) {
+    togglePlaybackPause();
+  }
 }
 // Отложенное включение внешнего усилителя после выхода из сна (анти-щелчок)
 if (ampPendingOn && millis() >= ampTurnOnAtMs) {
@@ -13773,7 +14345,7 @@ irInjectOkEv      = BTN_NONE;
 if (irUpSteps || irDownSteps) {
 noteUserActivity();
 // Экраны, где курсором управляет энкодер — подаём шаги туда же
-if (uiState == STATE_SOURCE_MENU || uiState == STATE_SETTINGS || uiState == STATE_EQUALIZER || uiState == STATE_WIFI_AP || uiState == STATE_AUTO_OFF || uiState == STATE_SCREEN_DIM || uiState == STATE_STARTUP_MODE ||
+if (uiState == STATE_SOURCE_MENU || uiState == STATE_SETTINGS || uiState == STATE_ALARM || uiState == STATE_EQUALIZER || uiState == STATE_WIFI_AP || uiState == STATE_AUTO_OFF || uiState == STATE_SCREEN_DIM || uiState == STATE_STARTUP_MODE ||
 uiState == STATE_SOURCE_TOGGLE || uiState == STATE_IR_LEARN ||
 uiState == STATE_RADIO_ACTION  || uiState == STATE_YANDEX_ACTION ||
 uiState == STATE_MAILRU_ACTION || uiState == STATE_MP3_ACTION) {
@@ -13798,9 +14370,22 @@ if (brightnessEditing) {
   activeBrightness = (uint8_t)constrain((int)lroundf(pct * 255.0f / 100.0f), 25, 255);
   tft.setBrightness(activeBrightness);
 } else {
-  settingsCursor=((settingsCursor+encDelta)%9+9)%9;
+  settingsCursor=((settingsCursor+encDelta)%10+10)%10;
 }
 needFullRedraw=true;
+} else if (uiState == STATE_ALARM) {
+if (alarmEditField > 0) {
+  if (alarmMenuCursor == 1 || alarmMenuCursor == 3) {
+    AlarmSlot& a = alarms[alarmMenuCursor == 1 ? 0 : 1];
+    if (alarmEditField == 1) a.hour = (uint8_t)(((int)a.hour + encDelta + 24) % 24);
+    else a.minute = (uint8_t)(((int)a.minute + encDelta * 5 + 60) % 60);
+  } else if (alarmMenuCursor == 4) {
+    alarms[0].volume = (uint8_t)constrain((int)alarms[0].volume + encDelta, 1, 21);
+  }
+} else {
+  alarmMenuCursor = ((alarmMenuCursor + encDelta) % 6 + 6) % 6;
+}
+needFullRedraw = true;
 } else if (uiState == STATE_EQUALIZER) {
 if (equalizerCursor == 0) equalizerBassDb = constrain(equalizerBassDb + encDelta, -12, 12);
 else if (equalizerCursor == 1) equalizerTrebleDb = constrain(equalizerTrebleDb + encDelta, -12, 12);
@@ -14174,6 +14759,11 @@ BtnEvent okEv = isPlaybackScreen
 if (irOkEv != BTN_NONE) okEv = irOkEv; // команда "Ввод" от ИК-пульта
 if (okEv != BTN_NONE) noteUserActivity();
 if (screensaverWakeGuardActive()) okEv = BTN_NONE;
+if (alarmRinging && okEv != BTN_NONE) {
+  if (okEv == BTN_LONG) dismissActiveAlarm();
+  else snoozeActiveAlarm();
+  okEv = BTN_NONE;
+}
 if (okEv == BTN_DOUBLE) {
 toggleCurrentFavorite();
 } else if (okEv == BTN_LONG) {
@@ -14199,6 +14789,11 @@ needFullRedraw = true;
 if (brightnessEditing) { brightnessEditing = false; saveScreenDimSettings(); }
 uiState = STATE_SOURCE_MENU;
 needFullRedraw=true;
+} else if (uiState == STATE_ALARM) {
+alarmEditField = 0;
+saveAlarmSettings();
+uiState = STATE_SETTINGS;
+needFullRedraw = true;
 } else if (uiState == STATE_WIFI_AP) {
 uiState = STATE_SETTINGS;
 needFullRedraw=true;
@@ -14389,8 +14984,26 @@ else if(settingsCursor==7) {
     showToast("Яркость: " + String(pct) + "%", true);
   }
 }
-else if(settingsCursor==8) { brightnessEditing=false; uiState=STATE_SOURCE_MENU; }
+else if(settingsCursor==8) { uiState=STATE_ALARM; alarmMenuCursor=0; alarmEditField=0; }
+else if(settingsCursor==9) { brightnessEditing=false; uiState=STATE_SOURCE_MENU; }
 needFullRedraw=true;
+} else if (uiState == STATE_ALARM) {
+if (alarmMenuCursor == 0 || alarmMenuCursor == 2) {
+  int slot = (alarmMenuCursor == 0) ? 0 : 1;
+  alarms[slot].enabled = !alarms[slot].enabled;
+  saveAlarmSettings();
+} else if (alarmMenuCursor == 1 || alarmMenuCursor == 3) {
+  alarmEditField = (alarmEditField + 1) % 3;
+  if (alarmEditField == 0) saveAlarmSettings();
+} else if (alarmMenuCursor == 4) {
+  alarmEditField = alarmEditField ? 0 : 1;
+  if (alarmEditField == 0) saveAlarmSettings();
+} else {
+  alarmEditField = 0;
+  saveAlarmSettings();
+  uiState = STATE_SETTINGS;
+}
+needFullRedraw = true;
 } else if (uiState == STATE_EQUALIZER) {
 if (equalizerCursor == 3) {
 exitEqualizerToPlayer();
@@ -15061,12 +15674,13 @@ if (audio.isRunning() && uiState != STATE_STANDBY) audio.loop();
 }
 } else if ((uiState == STATE_RADIO || uiState == STATE_YANDEX ||
 uiState == STATE_MAILRU || uiState == STATE_MP3 || uiState == STATE_STAROE) &&
-(millis() - lastVuMs >= ((uiState == STATE_RADIO && (activeSourceSkin() == 21 || activeSourceSkin() == 22)) ? 5000UL : ((tft.width() > 320) ? 80UL : (unsigned long)VU_REFRESH_MS)))) {
+(millis() - lastVuMs >= (audioPaused ? 500UL : ((uiState == STATE_RADIO && (activeSourceSkin() == 21 || activeSourceSkin() == 22)) ? 5000UL : (tft.isLarge480 ? 105UL : 85UL))))) {
 lastVuMs = millis();
 updateLiveElements();
 if (audio.isRunning() && uiState != STATE_STANDBY) audio.loop();
 }
-if (!audio.isRunning() || audioPaused || uiState == STATE_STANDBY || audio.inBufferFilled() >= 32768) {
+// Всегда уступаем CPU, когда сокет пуст или буфер >= 32 КБ (убирает 100% спин-луп и шквал IPC в lwIP)
+if (!audio.isRunning() || audioPaused || uiState == STATE_STANDBY || !gotNewAudioBytes || audio.inBufferFilled() >= 32768) {
   vTaskDelay(1);
 }
 }

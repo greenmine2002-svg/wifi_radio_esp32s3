@@ -244,20 +244,66 @@ inline void runCrtPowerOnEffect(LGFX_Sprite& canvas) {
   delay(80);
 }
 
-// Векторный логотип Energy Star (правый верхний угол Award BIOS)
-inline void drawBiosEnergyStar(LGFX_Sprite& canvas, int x, int y) {
-  uint16_t gold = 0xFD60;
-  uint16_t grn  = 0x2F08;
-  canvas.drawRoundRect(x, y, 76, 36, 4, gold);
-  canvas.drawFastHLine(x + 6, y + 18, 64, grn);
-  canvas.drawArc(x + 22, y + 18, 12, 10, 180, 360, gold);
-  canvas.fillCircle(x + 22, y + 14, 3, gold);
-  canvas.setFont(&fonts::DejaVu12);
+// Векторная 4-зубцовая вилка «Радио Wiнегрет» (cx — центр по X, topY — верх зубцов, scale ~ 0.35..1.0)
+inline void drawWinegretFork(LGFX_Sprite& canvas, int cx, int topY, float scale, uint16_t col) {
+  auto sx = [&](float v) -> int { return cx + (int)lroundf(v * scale); };
+  auto sy = [&](float v) -> int { return topY + (int)lroundf(v * scale); };
+  const int tw = max(1, (int)lroundf(2.2f * scale));
+  const int th = max(3, (int)lroundf(11.5f * scale));
+  const float tineX[4] = { -6.5f, -2.5f, 1.5f, 5.5f };
+  for (int i = 0; i < 4; ++i) {
+    canvas.fillRoundRect(sx(tineX[i] - 1.1f), topY, tw, th, max(1, tw / 2), col);
+  }
+  // Основание зубцов (чаша) и ручка
+  const int bowlX = sx(-7.6f);
+  const int bowlW = max(4, sx(7.6f) - bowlX);
+  const int bowlH = max(3, sy(16.5f) - sy(9.5f));
+  canvas.fillRoundRect(bowlX, sy(9.5f), bowlW, bowlH, max(1, bowlH / 2), col);
+  const int neckX = sx(-3.8f);
+  const int neckW = max(2, sx(3.8f) - neckX);
+  canvas.fillRect(neckX, sy(14.5f), neckW, max(2, sy(19.0f) - sy(14.5f)), col);
+  const int hdlX = sx(-2.8f);
+  const int hdlW = max(2, sx(2.8f) - hdlX);
+  const int hdlH = max(4, sy(34.0f) - sy(17.5f));
+  canvas.fillRoundRect(hdlX, sy(17.5f), hdlW, hdlH, max(1, hdlW / 2), col);
+}
+
+// 3 дуги Wi-Fi над вилкой (activeLevel: 0..3; в LovyanGFX 270° = верх)
+inline void drawWinegretWaves(LGFX_Sprite& canvas, int cx, int cy, float scale,
+                              int activeLevel, uint16_t activeCol, uint16_t dimCol) {
+  const float radii[3] = { 8.0f, 13.5f, 19.0f };
+  const int thick = max(2, (int)lroundf(2.6f * scale));
+  for (int i = 0; i < 3; ++i) {
+    int rOut = max(3, (int)lroundf(radii[i] * scale));
+    int rIn  = max(1, rOut - thick);
+    uint16_t c = ((i + 1) <= activeLevel) ? activeCol : dimCol;
+    canvas.fillArc(cx, cy, rIn, rOut, 222.0f, 318.0f, c);
+  }
+}
+
+// Значок «Радио Wiнегрет» в правом верхнем углу BIOS (замена Energy Star, 70x56)
+inline void drawBiosWinegretBadge(LGFX_Sprite& canvas, int x, int y, int animStep) {
+  const uint16_t amber = 0xFCA4; // Тёплый оранжево-янтарный
+  const uint16_t cream = 0xF7BE; // Кремово-белый
+  const uint16_t dark  = 0x0841;
+  const uint16_t dim   = 0x41C2;
+  const int w = 70, h = 56;
+  canvas.fillRoundRect(x, y, w, h, 9, dark);
+  canvas.drawRoundRect(x, y, w, h, 9, amber);
+  canvas.drawRoundRect(x + 1, y + 1, w - 2, h - 2, 8, amber);
+
+  drawWinegretWaves(canvas, x + 48, y + 19, 0.66f, 3, amber, dim);
+  drawWinegretFork(canvas, x + 48, y + 17, 0.62f, cream);
+
+  canvas.setFont(&fonts::DejaVu24);
   canvas.setTextDatum(MC_DATUM);
-  canvas.setTextColor(gold);
-  canvas.drawString("energy", x + 46, y + 11);
-  canvas.setTextColor(grn);
-  canvas.drawString("EPA", x + 38, y + 27);
+  canvas.setTextColor(cream);
+  canvas.drawString("W", x + 22, y + 28);
+
+  canvas.setFont(&fonts::Font0);
+  canvas.setTextColor(amber);
+  canvas.drawString("RADIO", x + w / 2, y + 48);
+  (void)animStep;
 }
 
 // Векторный 4-цветный развевающийся флаг Windows XP
@@ -289,24 +335,26 @@ inline bool runXpBootSequence(LGFX_Sprite& canvas, Audio& audio, bool sdOk, bool
   const int memSteps[] = { 0, 1024, 2048, 4096, 6144, 8192 };
   for (int step = 0; step < 6; step++) {
     canvas.fillScreen(TFT_BLACK);
-    drawBiosEnergyStar(canvas, 236, 8);
+    drawBiosWinegretBadge(canvas, 242, 8, step);
 
     canvas.setFont(&fonts::DejaVu12);
     canvas.setTextDatum(TL_DATUM);
     canvas.setTextColor(0xCE79);
-    canvas.drawString("Award Modular BIOS v6.00PG", 8, 10);
-    canvas.drawString("ESP32-S3-N16R8 Energy Ally", 8, 25);
+    canvas.drawString("W", 8, 10);
+    drawWinegretFork(canvas, 22, 9, 0.34f, 0xFCA4);
+    canvas.drawString("negret Modular BIOS v6.00PG", 27, 10);
+    canvas.drawString("ESP32-S3-N16R8 Audio System", 8, 26);
 
     canvas.setTextColor(TFT_WHITE);
-    canvas.drawString("Main Processor : Xtensa LX7 Dual 240MHz", 8, 52);
+    canvas.drawString("Processor : Xtensa LX7 240MHz", 8, 50);
 
     String memLine = "Memory Test : " + String(memSteps[step]) + "K";
     if (step == 5) memLine += " OPI PSRAM OK";
-    canvas.drawString(memLine, 8, 69);
+    canvas.drawString(memLine, 8, 70);
 
     if (step >= 2) {
       canvas.setTextColor(0xAD55);
-      canvas.drawString("Flash Memory  : 16384K QIO 80MHz OK", 8, 86);
+      canvas.drawString("Flash Memory  : 16384K DIO 80MHz OK", 8, 88);
     }
     if (step >= 3) {
       canvas.drawString("Primary Master   : LittleFS [OK]", 8, 110);

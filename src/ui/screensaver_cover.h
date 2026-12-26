@@ -3,10 +3,16 @@
 // ============================================================================
 static LGFX_Sprite screensaverCoverSprite(&canvas);
 static bool hasValidCoverArt = false;
+static bool screensaverCoverDirty = true;
 constexpr int kCoverSize = 232; // Максимальный квадрат для 320x240 (y = 4..236)
+
+static inline void invalidateScreensaverCover() {
+  screensaverCoverDirty = true;
+}
 
 // Вызывать ОДИН РАЗ при получении новой обложки (из iTunes или локального файла).
 static bool updateScreensaverCoverFromJpg(const uint8_t* jpgData, size_t jpgLen) {
+  screensaverCoverDirty = true;
   if (!jpgData || jpgLen == 0) {
     hasValidCoverArt = false;
     return false;
@@ -58,38 +64,69 @@ static bool updateScreensaverCoverFromJpg(const uint8_t* jpgData, size_t jpgLen)
   return hasValidCoverArt;
 }
 
+// Прямое затемнение прямоугольника в буфере canvas (RGB565 big-endian) до ~25% яркости — в ~100 раз быстрее readPixel/drawPixel
+static inline void dimCanvasRectFast(int x0, int y0, int w, int h) {
+  uint16_t* buf = static_cast<uint16_t*>(canvas.getBuffer());
+  if (!buf) return;
+  const int cw = canvas.width();
+  const int ch = canvas.height();
+  const int x1 = min(cw, x0 + w);
+  const int y1 = min(ch, y0 + h);
+  if (x0 < 0) x0 = 0;
+  if (y0 < 0) y0 = 0;
+  for (int y = y0; y < y1; ++y) {
+    uint16_t* row = buf + y * cw;
+    for (int x = x0; x < x1; ++x) {
+      uint16_t c = __builtin_bswap16(row[x]);
+      c = (uint16_t)((c >> 2) & 0x39E7U);
+      row[x] = __builtin_bswap16(c);
+    }
+  }
+}
+
 // Отрисовка названия трека поверх обложки: обрезка по границам обложки
 // (не выходит за обложку). Если текст шире обложки — прокрутка по кругу:
 // справа налево до полного ухода, затем снова появляется справа.
-static void drawCoverTrackOverlay(const char* trackTitle) {
+// Возвращает true, если область текста была перерисована (нужно обновить на TFT).
+static bool drawCoverTrackOverlay(const char* trackTitle, bool forceRedraw = true) {
   constexpr int textY = 218;
   constexpr int coverX = (320 - kCoverSize) / 2;   // 44
   constexpr int coverW = kCoverSize;               // 232
   const char* text = (trackTitle && trackTitle[0]) ? trackTitle : "No Track Info";
   const String clean = sanitizeForTft(text);
-  if (clean.length() == 0) return;
+  if (clean.length() == 0) return false;
 
   setRussianFont(16);
   const int textW = canvas.textWidth(clean);
   const int maxW = coverW - 16;                     // 8px отступы внутри обложки
 
+  static String lastRenderedText;
+  const bool needsScroll = (textW > maxW);
+  if (!forceRedraw && !needsScroll && clean == lastRenderedText) {
+    return false; // Короткий статичный текст не изменился — не тратим CPU и SPI!
+  }
+  lastRenderedText = clean;
+
   // Клиппинг строго по обложке — текст не выходит за её границы.
   const int clipTop = textY - 12;
   const int clipH = 26;
-  // Полупрозрачная тёмная подложка (~75% затемнения фона) поверх нижней полосы обложки,
-  // чтобы белый текст 100% читался даже на светлых/пёстрых обложках с чужими надписями.
-  {
-    const int barTop = max(4, textY - 11);
-    const int barBot = min(235, textY + 11);
-    for (int y = barTop; y <= barBot; ++y) {
-      for (int x = coverX; x < coverX + coverW; ++x) {
-        uint16_t px = canvas.readPixel(x, y);
-        // Побитовое затемнение RGB565 до ~25% яркости (с сохранением просвечивания обложки)
-        uint16_t dim = (uint16_t)((px >> 2) & 0x39E7U);
-        canvas.drawPixel(x, y, dim);
-      }
+  const int barTop = max(4, textY - 11);
+  const int barBot = min(235, textY + 11);
+
+  // При частичной перерисовке восстанавливаем только нижнюю полосу обложки (26 строк вместо 232!)
+  if (!forceRedraw) {
+    canvas.setClipRect(coverX, clipTop, coverW, clipH);
+    if (hasValidCoverArt && screensaverCoverSprite.width() > 0) {
+      screensaverCoverSprite.pushSprite(coverX, 4);
+    } else {
+      canvas.fillRect(coverX, clipTop, coverW, clipH, 0x0842);
     }
+    canvas.clearClipRect();
   }
+
+  // Быстрое прямое затемнение подложки в PSRAM-буфере (вместо 5336 вызовов readPixel/drawPixel)
+  dimCanvasRectFast(coverX, barTop, coverW, barBot - barTop + 1);
+
   canvas.setClipRect(coverX, clipTop, coverW, clipH);
   canvas.setTextDatum(lgfx::middle_left);
 
@@ -103,7 +140,7 @@ static void drawCoverTrackOverlay(const char* trackTitle) {
     canvas.drawString(s, x, textY);
   };
 
-  if (textW <= maxW) {
+  if (!needsScroll) {
     // Короткий текст — статично по центру обложки.
     int x = coverX + (coverW - textW) / 2;
     drawOutlinedCoverText(clean, x);
@@ -141,12 +178,14 @@ static void drawCoverTrackOverlay(const char* trackTitle) {
 
   canvas.clearClipRect();
   canvas.setTextDatum(lgfx::top_left);
+  return true;
 }
 
-static void drawScreensaverCoverArt(float phase, float levelL, float levelR, const char* trackTitle) {
+static void drawScreensaverCoverArt(float phase, float levelL, float levelR, const char* trackTitle, bool pushIncremental = false) {
   static float peakL = 0.0f, peakR = 0.0f;
   static uint8_t holdL = 0, holdR = 0;
   static float lastPhase = 0.0f;
+  static bool lastCoverValid = false;
 
   float dt = phase - lastPhase;
   if (dt < 0.0f || dt > 1.0f) dt = 0.03f;
@@ -156,70 +195,72 @@ static void drawScreensaverCoverArt(float phase, float levelL, float levelR, con
   const float inR = constrain(levelR, 0.0f, 1.0f);
   const float mono = (inL + inR) * 0.5f;
 
-  if (inL <= 0.001f) {
-    peakL = 0.0f;
-    holdL = 0;
-  }
-  if (inR <= 0.001f) {
-    peakR = 0.0f;
-    holdR = 0;
-  }
+  if (inL <= 0.001f) { peakL = 0.0f; holdL = 0; }
+  if (inR <= 0.001f) { peakR = 0.0f; holdR = 0; }
 
   // Физика удержания пиков
-  if (inL >= peakL) { peakL = inL; holdL = 14; }
+  if (inL >= peakL) { peakL = inL; holdL = 10; }
   else if (holdL > 0) { --holdL; }
   else { peakL = max(inL, peakL - dt * 0.85f); }
 
-  if (inR >= peakR) { peakR = inR; holdR = 14; }
+  if (inR >= peakR) { peakR = inR; holdR = 10; }
   else if (holdR > 0) { --holdR; }
   else { peakR = max(inR, peakR - dt * 0.85f); }
 
-  // 1. Тёмный фон экрана
-  canvas.fillScreen(0x0000);
-
-  // 2. Центральная обложка на всю высоту экрана (x = 44..276, y = 4..236)
   constexpr int coverX = (320 - kCoverSize) / 2; // 44
   constexpr int coverY = (240 - kCoverSize) / 2; // 4
 
-  if (hasValidCoverArt && screensaverCoverSprite.width() > 0) {
-    screensaverCoverSprite.pushSprite(coverX, coverY);
-  } else if (hasCoverArt && coverSprite.width() > 0 && coverSprite.height() > 0) {
-    // Запасной путь: если основная обложка плеера (100x100) загружена, масштабируем её в 232x232
-    canvas.fillRect(coverX, coverY, kCoverSize, kCoverSize, 0x0842);
-    const float sx = (float)kCoverSize / (float)coverSprite.width();
-    const float sy = (float)kCoverSize / (float)coverSprite.height();
-    coverSprite.pushRotateZoom(&canvas,
-                               coverX + kCoverSize * 0.5f, coverY + kCoverSize * 0.5f,
-                               0.0f, sx, sy);
-  } else {
-    // Заглушка-винил, если обложка ещё не скачана
-    canvas.fillRect(coverX, coverY, kCoverSize, kCoverSize, 0x0842);
-    const int cx = 160;
-    const int cy = 120;
-    canvas.fillCircle(cx, cy, 86, 0x0821);
-    canvas.drawCircle(cx, cy, 86, 0x059F);
-    canvas.drawCircle(cx, cy, 62, 0xB81F);
-    canvas.fillCircle(cx, cy, 26, 0x1947);
-    canvas.drawCircle(cx, cy, 26, 0xFD20);
-    canvas.fillCircle(cx, cy, 5, 0x07FF);
+  const bool curCoverValid = (hasValidCoverArt && screensaverCoverSprite.width() > 0) ||
+                             (hasCoverArt && coverSprite.width() > 0 && coverSprite.height() > 0);
+  if (curCoverValid != lastCoverValid) {
+    lastCoverValid = curCoverValid;
+    screensaverCoverDirty = true;
   }
 
-  // Неоновая рамка вокруг обложки с лёгкой пульсацией от уровня сигнала
-  const uint16_t borderCol = (mono > 0.45f) ? 0x07FF : 0x059F;
-  canvas.drawRoundRect(coverX - 2, coverY - 2, kCoverSize + 4, kCoverSize + 4, 6, 0x1125);
-  canvas.drawRoundRect(coverX - 1, coverY - 1, kCoverSize + 2, kCoverSize + 2, 5, borderCol);
+  const bool fullRedraw = !pushIncremental || screensaverCoverDirty;
+  if (fullRedraw) {
+    // 1. Тёмный фон экрана
+    canvas.fillScreen(0x0000);
+
+    // 2. Центральная обложка на всю высоту экрана (x = 44..276, y = 4..236)
+    if (hasValidCoverArt && screensaverCoverSprite.width() > 0) {
+      screensaverCoverSprite.pushSprite(coverX, coverY);
+    } else if (hasCoverArt && coverSprite.width() > 0 && coverSprite.height() > 0) {
+      canvas.fillRect(coverX, coverY, kCoverSize, kCoverSize, 0x0842);
+      const float sx = (float)kCoverSize / (float)coverSprite.width();
+      const float sy = (float)kCoverSize / (float)coverSprite.height();
+      coverSprite.pushRotateZoom(&canvas,
+                                 coverX + kCoverSize * 0.5f, coverY + kCoverSize * 0.5f,
+                                 0.0f, sx, sy);
+    } else {
+      // Заглушка-винил, если обложка ещё не скачана
+      canvas.fillRect(coverX, coverY, kCoverSize, kCoverSize, 0x0842);
+      const int cx = 160;
+      const int cy = 120;
+      canvas.fillCircle(cx, cy, 86, 0x0821);
+      canvas.drawCircle(cx, cy, 86, 0x059F);
+      canvas.drawCircle(cx, cy, 62, 0xB81F);
+      canvas.fillCircle(cx, cy, 26, 0x1947);
+      canvas.drawCircle(cx, cy, 26, 0xFD20);
+      canvas.fillCircle(cx, cy, 5, 0x07FF);
+    }
+
+    // Неоновая рамка вокруг обложки
+    const uint16_t borderCol = (mono > 0.45f) ? 0x07FF : 0x059F;
+    canvas.drawRoundRect(coverX - 2, coverY - 2, kCoverSize + 4, kCoverSize + 4, 6, 0x1125);
+    canvas.drawRoundRect(coverX - 1, coverY - 1, kCoverSize + 2, kCoverSize + 2, 5, borderCol);
+  }
 
   // 3. Боковые вертикальные индикаторы уровня сигнала (во всю высоту экрана)
   auto drawSideBar = [&](int boxX, float level, float peak) {
     constexpr int boxY = 4;
     constexpr int boxW = 36;
     constexpr int boxH = 232;
-    // Зазор от рамки 1px, зазор между сегментами 4px; сегменты прямоугольные.
     constexpr int kSegs = 15;
     constexpr int segW = 28;
     constexpr int segH = 11;
     constexpr int segGap = 4;
-    constexpr int segTopY = boxY + 1; // зазор от верхней рамки 1px
+    constexpr int segTopY = boxY + 1;
 
     canvas.fillRoundRect(boxX, boxY, boxW, boxH, 5, 0x0821);
     canvas.drawRoundRect(boxX, boxY, boxW, boxH, 5, 0x2967);
@@ -236,26 +277,42 @@ static void drawScreensaverCoverArt(float phase, float levelL, float levelR, con
     const int segX = boxX + (boxW - segW) / 2;
 
     for (int s = 0; s < kSegs; ++s) {
-      // Сегменты снизу вверх: y = segTopY + (kSegs-1-s)*(segH+segGap)
       const int sy = segTopY + (kSegs - 1 - s) * (segH + segGap);
-      // Приглушённая студийная расцветка VU-индикатора (не режет глаза): зелёный -> жёлтый -> красный
-      uint16_t onCol = 0x0C42;   // мягкий зелёный (0..60%, сегменты 0..8)
+      uint16_t onCol = 0x0C42;
       uint16_t offCol = 0x0841;
-      if (s >= 12) { onCol = 0x9081; }       // приглушённый красный (80..100%, пики, 12..14)
-      else if (s >= 9) { onCol = 0x8BE0; }   // тёплый янтарно-жёлтый (60..80%, 9..11)
+      if (s >= 12) { onCol = 0x9081; }
+      else if (s >= 9) { onCol = 0x8BE0; }
 
       const bool isLit = (s < activeSegs) || (s == peakSeg - 1 && peakSeg > 0);
-      // Прямоугольные сегменты (без радиуса скругления).
       canvas.fillRect(segX, sy, segW, segH, isLit ? onCol : offCol);
     }
-
   };
 
   drawSideBar(4, inL, peakL);
   drawSideBar(280, inR, peakR);
 
   // 4. Плашка с названием трека поверх нижней части обложки
-  drawCoverTrackOverlay(trackTitle);
+  const bool textRedrawn = drawCoverTrackOverlay(trackTitle, fullRedraw);
+
+  if (pushIncremental) {
+    if (fullRedraw) {
+      screensaverCoverDirty = false;
+      canvas.pushSprite(0, 0);
+    } else {
+      // Отправляем по SPI ТОЛЬКО левый VU, правый VU и (если обновилась) полосу текста!
+      tft.setClipRect(4, 4, 36, 232);
+      canvas.pushSprite(0, 0);
+      tft.setClipRect(280, 4, 36, 232);
+      canvas.pushSprite(0, 0);
+      if (textRedrawn) {
+        tft.setClipRect(coverX, 206, kCoverSize, 26);
+        canvas.pushSprite(0, 0);
+      }
+      tft.clearClipRect();
+    }
+  } else {
+    screensaverCoverDirty = false;
+  }
 }
 
 typedef bool (*CoverSampleFn)(float u, float v, uint16_t* outColor565);

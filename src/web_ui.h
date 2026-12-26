@@ -11,7 +11,7 @@ const char AP_PORTAL_HTML[] PROGMEM = R"rawliteral(
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#0c1729">
-  <title>Настройка Wi-Fi — ESP32 Radio</title>
+  <title>Радио Wiнегрет — Настройка Wi-Fi</title>
   <style>
     *, *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     :root { --bg: #0c1729; --card: #152540; --accent: #38bdf8; --ok: #10b981; --danger: #ef4444; --text: #f1f5f9; --muted: #94a3b8; }
@@ -199,7 +199,8 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#0c1729">
-  <title>ESP32 Радио + Яндекс + Облако Mail.ru + MP3 / USB</title>
+  <title>Радио Wiнегрет</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='3' y='3' width='58' height='58' rx='13' fill='%230d0d0f' stroke='%23f59e24' stroke-width='4'/%3E%3Cpath d='M36 16a10 10 0 0 1 14 0M32 12a16 16 0 0 1 22 0M40 20a5 5 0 0 1 6 0' fill='none' stroke='%23f59e24' stroke-width='2.6' stroke-linecap='round'/%3E%3Ctext x='20' y='44' text-anchor='middle' font-family='sans-serif' font-weight='900' font-size='26' fill='%23f8f5ec'%3EW%3C/text%3E%3Cpath d='M38 24v9c0 3 2 5 4 6v11h4V39c2-1 4-3 4-6v-9h-2v8h-1.5v-8h-2v8H43v-8h-2v8h-1.5v-8z' fill='%23f8f5ec'/%3E%3C/svg%3E">
   <style>
     *, *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     :root {
@@ -1113,6 +1114,13 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       </span>
     </h2>
 
+    <div id="alarmRingBanner" style="display:none; background:#7c2d12; border:1px solid #f59e0b; border-radius:12px; padding:10px 12px; margin-bottom:10px; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+      <span style="font-weight:700; color:#fef3c7;">⏰ БУДИЛЬНИК ЗВОНИТ!</span>
+      <div style="display:flex; gap:8px;">
+        <button class="sec-btn" onclick="alarmCmd('snooze')">Отложить</button>
+        <button class="del" onclick="alarmCmd('dismiss')">Выключить</button>
+      </div>
+    </div>
     <div class="now-wrap">
       <img id="coverImg" class="cover-img" alt="Обложка" onerror="this.style.display='none'">
       <div class="now-meta">
@@ -1245,6 +1253,54 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       </div>
     </div>
 
+    <!-- 1.5. БУДИЛЬНИК (2 СЛОТА) -->
+    <div class="card" id="alarmCard">
+      <details ontoggle="if(this.open) loadAlarms()">
+        <summary><span>⏰ Будильник</span><span class="st-url" id="nextAlarmBadge">▼</span></summary>
+        <div id="alarmSlotsBox" style="margin-top:10px; display:flex; flex-direction:column; gap:12px;">
+          <p class="card-desc">Загрузка настроек будильника...</p>
+        </div>
+      </details>
+    </div>
+
+    <!-- 1.6. ПОГОДА И ВРЕМЯ -->
+    <div class="card" id="weatherTimeCard">
+      <details>
+        <summary><span>🌤 Погода и время</span><span class="st-url">▼</span></summary>
+        <div style="margin-top:10px; display:flex; flex-direction:column; gap:10px;">
+          <div class="row">
+            <input type="text" id="cityInput" placeholder="Город (например: Липецк)">
+            <button onclick="saveCity()">Сохранить</button>
+          </div>
+          <div class="setting-group">
+            <div class="setting-row"><span>Часовой пояс</span>
+              <select id="tzPreset" class="source-screensaver-select" onchange="onTzPresetChange()">
+                <option value="MSK-3">UTC+3 (Москва / Минск)</option>
+                <option value="EET-2EEST,M3.5.0/3,M10.5.0/4">UTC+2/+3 (Киев / Рига)</option>
+                <option value="KALT-2">UTC+2 (Калининград)</option>
+                <option value="SAMT-4">UTC+4 (Самара / Баку / Тбилиси)</option>
+                <option value="YEKT-5">UTC+5 (Екатеринбург / Ташкент)</option>
+                <option value="OMST-6">UTC+6 (Омск / Алматы / Астана)</option>
+                <option value="KRAT-7">UTC+7 (Красноярск / Новосибирск)</option>
+                <option value="IRKT-8">UTC+8 (Иркутск)</option>
+                <option value="YAKT-9">UTC+9 (Якутск)</option>
+                <option value="VLAT-10">UTC+10 (Владивосток)</option>
+                <option value="MAGT-11">UTC+11 (Магадан)</option>
+                <option value="PETT-12">UTC+12 (Камчатка)</option>
+                <option value="CET-1CEST,M3.5.0,M10.5.0/3">UTC+1/+2 (Берлин / Варшава)</option>
+                <option value="UTC0">UTC+0 (Лондон / UTC)</option>
+                <option value="__custom__">Свой POSIX TZ...</option>
+              </select>
+            </div>
+            <div class="row" id="tzCustomRow" style="display:none; margin-top:6px;">
+              <input id="tzInfo" placeholder="POSIX TZ, напр. MSK-3 или YEKT-5">
+              <button class="play" onclick="saveDeviceSettings()">Применить</button>
+            </div>
+          </div>
+        </div>
+      </details>
+    </div>
+
 
     <!-- Эквалайзер доступен через кнопку EQ под регулятором громкости -->
 
@@ -1350,15 +1406,6 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
           </div>
         </div>
       </details>
-    </div>
-
-    <!-- 7. ПОГОДА -->
-    <div class="card">
-      <h2>Погода на экране</h2>
-      <div class="row">
-        <input type="text" id="cityInput" placeholder="Город (например: Липецк)">
-        <button onclick="saveCity()">Сохранить</button>
-      </div>
     </div>
 
     <!-- 9. НАСТРОЙКИ WI-FI -->
@@ -1543,7 +1590,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
 
     <div class="card">
       <details>
-        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.16</span></summary>
+        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.17</span></summary>
         <div class="form-group" style="margin-top:11px;">
           <div class="card-desc" style="margin-bottom:6px;">Выберите файл прошивки <code>firmware.bin</code> (или <code>*_app.bin</code>). Настройки Wi-Fi, станции и полки сохранятся.</div>
           <input type="file" id="otaFileIn" accept=".bin">
@@ -1775,7 +1822,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     </div>
     <div style="margin-top:12px; padding-top:10px; border-top:1px solid rgba(255,255,255,0.08); display:flex; flex-direction:column; gap:8px;">
       <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
-        <input type="file" id="radioPlaylistFile" accept=".m3u,.m3u8,.pls,.txt,.csv" style="display:none;" onchange="importRadioPlaylist(this)">
+        <input type="file" id="radioPlaylistFile" accept=".m3u,.m3u8,.pls,.txt,.csv,.json" style="display:none;" onchange="importRadioPlaylist(this)">
         <button class="sec-btn" onclick="document.getElementById('radioPlaylistFile').click()">📂 Загрузить плейлист (.m3u / .pls / .txt)</button>
         <button class="sec-btn" onclick="exportRadioPlaylist()">⬇ Экспорт .m3u</button>
         <button class="sec-btn" style="color:#feb2b2; border-color:rgba(245,101,101,0.45);" onclick="clearAllStations()">🗑 Очистить все</button>
@@ -2115,7 +2162,7 @@ async function exportBackupJson() {
         autoEnabled: d.autoOffEnabled ?? d.autoOffEn, autoMinutes: d.autoOffMinutes ?? d.autoOffMin ?? 60,
         brightPct: d.brightPct ?? 100, advFolder: d.advFolder,
         eqBass: d.eqBass ?? 0, eqTreble: d.eqTreble ?? 0, eqLoud: d.eqLoud ?? 0,
-        weatherCity: d.weatherCity || ''
+        weatherCity: d.weatherCity || '', tzInfo: d.tzInfo || ''
       };
     }
     if (wantSt || wantSh || wantAcc) {
@@ -2131,13 +2178,21 @@ async function exportBackupJson() {
       const r = await fetch('/api/pins');
       if (r.ok) out.pins = await r.json();
     }
+    const parts = [];
+    if (wantSt)   parts.push('playList');
+    if (wantSh)   parts.push('bookList');
+    if (wantPins) parts.push('gpio');
+    if (wantUi)   parts.push('options');
+    if (wantAcc)  parts.push('token');
+    const prefix = (wantUi && wantSt && wantSh && wantAcc && wantPins) ? 'all' : parts.join('_');
+    const fileName = `${prefix}_radio_backup_${new Date().toISOString().slice(0,10)}.json`;
     const blob = new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = 'wifi_radio_backup_' + new Date().toISOString().slice(0,10) + '.json';
+    a.download = fileName;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-    if (msg) msg.textContent = '✅ Бэкап сохранён на устройство!';
+    if (msg) msg.textContent = `✅ Сохранено: ${fileName}`;
   } catch (e) {
     if (msg) msg.textContent = 'Ошибка создания бэкапа.';
   }
@@ -2193,6 +2248,7 @@ async function applyBackupRestore() {
         ['ssRadio','ssYandex','ssMailru','ssSd','ssUsb','ssBook','ssLbook','ssStaroe'].forEach(k => body.set(k, String(u.ssGlobal)));
       }
       ['tftRotate180','tftInvert','dimEnabled','saverEnabled','autoEnabled','advFolder'].forEach(k => { if (u[k] !== undefined) body.set(k, u[k] ? '1' : '0'); });
+      if (u.tzInfo) body.set('tzInfo', String(u.tzInfo));
       await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body.toString() });
       await fetch(`/api/eq?bass=${u.eqBass||0}&treble=${u.eqTreble||0}&loud=${u.eqLoud||0}`, { method: 'POST' });
       if (u.weatherCity) await fetch(`/api/city?name=${encodeURIComponent(u.weatherCity)}`, { method: 'POST' });
@@ -2912,6 +2968,17 @@ async function fetchState() {
     }
     if ($('tftRotate180') && data.tftRotate180 !== undefined) $('tftRotate180').checked = !!data.tftRotate180;
     if ($('tftInvert') && data.tftInvert !== undefined) $('tftInvert').checked = !!data.tftInvert;
+    if ($('tzInfo') && data.tzInfo && document.activeElement !== $('tzInfo') && document.activeElement !== $('tzPreset')) {
+      $('tzInfo').value = data.tzInfo;
+      const sel = $('tzPreset');
+      if (sel) {
+        const found = Array.from(sel.options).some(o => o.value === data.tzInfo);
+        sel.value = found ? data.tzInfo : '__custom__';
+        if ($('tzCustomRow')) $('tzCustomRow').style.display = found ? 'none' : 'flex';
+      }
+    }
+    if ($('alarmRingBanner')) $('alarmRingBanner').style.display = data.alarmRinging ? 'flex' : 'none';
+    if ($('nextAlarmBadge')) $('nextAlarmBadge').textContent = data.nextAlarm ? `${data.nextAlarm} ▼` : '▼';
     if ($('sysChipTemp') && data.chipTemp !== undefined) $('sysChipTemp').textContent = `${Number(data.chipTemp).toFixed(1)} °C`;
     if ($('sysCpuLoad') && data.cpu0 !== undefined) $('sysCpuLoad').textContent = `Core0: ${data.cpu0}% · Core1: ${data.cpu1}%`;
     if ($('sysDram') && data.freeDram !== undefined) {
@@ -3283,8 +3350,75 @@ async function saveDeviceSettings() {
   body.set('autoEnabled', $('autoEnabled').checked ? '1' : '0');
   body.set('autoMinutes', $('autoMinutes').value);
   if ($('brightPct')) body.set('brightPct', $('brightPct').value);
+  if ($('tzInfo') && $('tzInfo').value.trim()) body.set('tzInfo', $('tzInfo').value.trim());
   body.set('advFolder', $('advFolder').checked ? '1' : '0');
   await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body.toString() });
+  fetchState();
+}
+function onTzPresetChange() {
+  const sel = $('tzPreset'), inp = $('tzInfo'), row = $('tzCustomRow');
+  if (!sel || !inp) return;
+  if (sel.value === '__custom__') {
+    if (row) row.style.display = 'flex';
+    inp.focus();
+  } else {
+    if (row) row.style.display = 'none';
+    inp.value = sel.value;
+    saveDeviceSettings();
+  }
+}
+async function alarmCmd(cmd) {
+  await fetch('/api/alarm/' + cmd, { method: 'POST' });
+  fetchState();
+}
+async function loadAlarms() {
+  const box = $('alarmSlotsBox');
+  if (!box) return;
+  try {
+    const r = await fetch('/api/alarms', { cache: 'no-store' });
+    const d = await r.json();
+    const dayNames = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'];
+    box.innerHTML = (d.slots || []).map(a => {
+      const hh = String(a.hour).padStart(2,'0'), mm = String(a.minute).padStart(2,'0');
+      const daysHtml = dayNames.map((dn, idx) => {
+        const on = !!(a.daysMask & (1 << idx));
+        return `<label style="display:inline-flex;align-items:center;gap:3px;padding:3px 6px;border-radius:6px;background:${on?'#1d4ed8':'#0f1d33'};border:1px solid #2b446c;font-size:12px;cursor:pointer;"><input type="checkbox" class="al_day_${a.id}" data-bit="${idx}" ${on?'checked':''} onchange="this.parentElement.style.background=this.checked?'#1d4ed8':'#0f1d33'">${dn}</label>`;
+      }).join(' ');
+      return `<div class="setting-group" style="padding:10px;">
+        <div class="setting-row"><b>Будильник ${a.id + 1}</b><label class="switch"><input id="al_en_${a.id}" type="checkbox" ${a.enabled?'checked':''}><span class="switch-track"></span></label></div>
+        <div class="setting-row"><span>Время</span><input id="al_tm_${a.id}" type="time" value="${hh}:${mm}" style="max-width:120px;"></div>
+        <div style="display:flex;flex-wrap:wrap;gap:4px;margin:6px 0;">${daysHtml}</div>
+        <p class="card-desc" style="margin:0 0 6px;">Если дни не выбраны — сработает 1 раз.</p>
+        <div class="setting-row"><span>Источник</span><select id="al_src_${a.id}" class="source-screensaver-select"><option value="0" ${a.source===0?'selected':''}>Последнее радио</option><option value="1" ${a.source===1?'selected':''}>Станция по №</option><option value="2" ${a.source===2?'selected':''}>SD / USB MP3</option></select></div>
+        <div class="setting-row"><span>№ станции (с 1)</span><input id="al_st_${a.id}" type="number" min="1" max="500" value="${(a.stationIdx||0)+1}" style="max-width:90px;"></div>
+        <div class="setting-row"><span>Громкость (1..21)</span><input id="al_vol_${a.id}" type="number" min="1" max="21" value="${a.volume||12}" style="max-width:90px;"></div>
+        <div class="setting-row"><span>Fade-in (сек)</span><select id="al_fd_${a.id}" class="source-screensaver-select"><option value="0" ${a.fadeSec===0?'selected':''}>Сразу</option><option value="15" ${a.fadeSec===15?'selected':''}>15 сек</option><option value="20" ${a.fadeSec===20?'selected':''}>20 сек</option><option value="30" ${a.fadeSec===30?'selected':''}>30 сек</option></select></div>
+        <div class="setting-row"><span>Snooze / Автостоп</span><div style="display:flex;gap:6px;"><select id="al_sn_${a.id}" class="source-screensaver-select"><option value="5" ${a.snoozeMin===5?'selected':''}>5 м</option><option value="10" ${a.snoozeMin===10?'selected':''}>10 м</option></select><select id="al_as_${a.id}" class="source-screensaver-select"><option value="30" ${a.autoStopMin===30?'selected':''}>30 м</option><option value="60" ${a.autoStopMin===60?'selected':''}>60 м</option></select></div></div>
+        <button class="play" style="width:100%;margin-top:6px;" onclick="saveAlarmSlot(${a.id})">Сохранить будильник ${a.id + 1}</button>
+      </div>`;
+    }).join('');
+  } catch (e) {
+    box.innerHTML = '<p class="card-desc">Не удалось загрузить будильники.</p>';
+  }
+}
+async function saveAlarmSlot(id) {
+  const tm = ($('al_tm_' + id)?.value || '07:30').split(':');
+  let mask = 0;
+  document.querySelectorAll('.al_day_' + id).forEach(cb => { if (cb.checked) mask |= (1 << Number(cb.dataset.bit)); });
+  const body = new URLSearchParams({
+    id: String(id),
+    enabled: $('al_en_' + id)?.checked ? '1' : '0',
+    hour: String(parseInt(tm[0] || '7', 10) || 0),
+    minute: String(parseInt(tm[1] || '30', 10) || 0),
+    daysMask: String(mask),
+    source: $('al_src_' + id)?.value || '0',
+    stationIdx: String(Math.max(0, (parseInt($('al_st_' + id)?.value || '1', 10) || 1) - 1)),
+    volume: $('al_vol_' + id)?.value || '12',
+    fadeSec: $('al_fd_' + id)?.value || '20',
+    snoozeMin: $('al_sn_' + id)?.value || '5',
+    autoStopMin: $('al_as_' + id)?.value || '30'
+  });
+  await fetch('/api/alarms', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body.toString() });
   fetchState();
 }
 async function saveEq() {
@@ -3715,7 +3849,28 @@ async function importRadioPlaylist(input) {
     const rawLines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
     const parsed = [];
     const lowName = (file.name || '').toLowerCase();
-    if (lowName.endsWith('.pls') || /^\[playlist\]/i.test(text.trim())) {
+    const trimmedText = text.trim();
+    if (lowName.endsWith('.json') || trimmedText.startsWith('{') || trimmedText.startsWith('[')) {
+      try {
+        const obj = JSON.parse(trimmedText);
+        if (obj && typeof obj.stationsTxt === 'string') {
+          obj.stationsTxt.replace(/\r\n/g, '\n').split('\n').forEach(l => {
+            const p = l.trim().split('|');
+            if (p.length >= 2 && /^https?:\/\//i.test(p[1].trim())) {
+              parsed.push({ name: p[0].trim(), url: p[1].trim(), fav: (p[2] || '').trim() === '1', genre: (p[3] || '').trim() });
+            }
+          });
+        }
+        const arr = Array.isArray(obj) ? obj : (obj && Array.isArray(obj.stations) ? obj.stations : null);
+        if (arr) {
+          arr.forEach(it => {
+            if (it && typeof it.url === 'string' && /^https?:\/\//i.test(it.url.trim())) {
+              parsed.push({ name: String(it.name || it.title || it.url).trim(), url: it.url.trim(), fav: !!(it.fav || it.favorite), genre: String(it.genre || '').trim() });
+            }
+          });
+        }
+      } catch (_) {}
+    } else if (lowName.endsWith('.pls') || /^\[playlist\]/i.test(trimmedText)) {
       const files = {}, titles = {};
       rawLines.forEach(l => {
         const mf = l.match(/^\s*File(\d+)\s*=\s*(.+)$/i);
