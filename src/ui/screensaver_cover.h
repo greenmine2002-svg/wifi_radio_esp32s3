@@ -118,6 +118,8 @@ static bool drawCoverTrackOverlay(const char* trackTitle, bool forceRedraw = tru
     canvas.setClipRect(coverX, clipTop, coverW, clipH);
     if (hasValidCoverArt && screensaverCoverSprite.width() > 0) {
       screensaverCoverSprite.pushSprite(coverX, 4);
+    } else if (brandLogoBigSprite.width() > 0) {
+      brandLogoBigSprite.pushSprite(&canvas, coverX, 4);
     } else {
       canvas.fillRect(coverX, clipTop, coverW, clipH, 0x0842);
     }
@@ -232,8 +234,11 @@ static void drawScreensaverCoverArt(float phase, float levelL, float levelR, con
       coverSprite.pushRotateZoom(&canvas,
                                  coverX + kCoverSize * 0.5f, coverY + kCoverSize * 0.5f,
                                  0.0f, sx, sy);
+    } else if (brandLogoBigSprite.width() > 0) {
+      // Фирменный логотип «Радио Wiнегрет» вместо заглушки
+      brandLogoBigSprite.pushSprite(&canvas, coverX, coverY);
     } else {
-      // Заглушка-винил, если обложка ещё не скачана
+      // Заглушка-винил, если логотип не поместился в PSRAM
       canvas.fillRect(coverX, coverY, kCoverSize, kCoverSize, 0x0842);
       const int cx = 160;
       const int cy = 120;
@@ -571,6 +576,12 @@ static void drawScreensaverFloatClockCover(const char* trackTitle) {
                                (float)icx + kFloatCovSize * 0.5f,
                                (float)icy + kFloatCovSize * 0.5f,
                                0.0f, sx, sy);
+  } else if (brandLogoBigSprite.width() > 0) {
+    const float sc = (float)kFloatCovSize / (float)brandLogoBigSprite.width();
+    brandLogoBigSprite.pushRotateZoom(&canvas,
+                                      (float)icx + kFloatCovSize * 0.5f,
+                                      (float)icy + kFloatCovSize * 0.5f,
+                                      0.0f, sc, sc);
   } else {
     // Минималистичная заглушка-винил
     canvas.fillRoundRect(icx, icy, kFloatCovSize, kFloatCovSize, kFloatCovRad, 0x0842);
@@ -641,8 +652,8 @@ static void drawScreensaverFloatClockCover(const char* trackTitle) {
   const char* rawTxt = (trackTitle && trackTitle[0]) ? trackTitle : "Wi-Fi Radio";
   const String clean = sanitizeForTft(rawTxt);
   if (clean.length() > 0) {
-    constexpr int textY = 224;
-    setRussianFont(16);
+    constexpr int textY = 222;
+    setRussianFont(20);
     const String loopStr = clean + "   •   ";
     const int textW = canvas.textWidth(clean);
     const int loopW = canvas.textWidth(loopStr);
@@ -669,7 +680,7 @@ static void drawScreensaverFloatClockCover(const char* trackTitle) {
       unsigned long dtm = now - fLastMs;
       if (dtm > 200UL) dtm = 200UL;
       fLastMs = now;
-      fOff += (float)dtm * 0.028f; // спокойная плавная скорость ~28 px/с
+      fOff += (float)dtm * 0.0224f; // плавная скорость ~22.4 px/с (-20% от 28 px/с)
       if (loopW > 0 && fOff >= (float)loopW) fOff = fmodf(fOff, (float)loopW);
 
       int x = -(int)roundf(fOff);

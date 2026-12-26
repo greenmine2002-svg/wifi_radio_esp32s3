@@ -150,16 +150,18 @@ static LGFX_Sprite vinylCoverLabelSprite(&canvas);
 
 static bool updateVinylCoverLabel(const char* trackTitle) {
   static bool cacheValid = false;
+  static bool cachedHasRealCover = false;
   static String cachedTitle;
   static String cachedUrl;
 
-  if (!hasCoverArt || coverSprite.width() <= 0 || coverSprite.height() <= 0) {
+  LGFX_Sprite* srcSpr = activeCoverSpritePtr();
+  if (!srcSpr || srcSpr->width() <= 0 || srcSpr->height() <= 0) {
     cacheValid = false;
     return false;
   }
 
   const String title = trackTitle ? String(trackTitle) : String();
-  if (cacheValid && title == cachedTitle && currentCoverUrl == cachedUrl) return true;
+  if (cacheValid && cachedHasRealCover == hasCoverArt && title == cachedTitle && currentCoverUrl == cachedUrl) return true;
 
   if (vinylCoverLabelSprite.width() == 0) {
     vinylCoverLabelSprite.setPsram(true);
@@ -171,8 +173,8 @@ static bool updateVinylCoverLabel(const char* trackTitle) {
 
   constexpr int radius = (kVinylCoverLabelSize / 2) - 1;
   const int center = kVinylCoverLabelSize / 2;
-  const int sourceWidth = coverSprite.width();
-  const int sourceHeight = coverSprite.height();
+  const int sourceWidth = srcSpr->width();
+  const int sourceHeight = srcSpr->height();
   vinylCoverLabelSprite.fillSprite(0x0001);
   for (int y = 0; y < kVinylCoverLabelSize; ++y) {
     for (int x = 0; x < kVinylCoverLabelSize; ++x) {
@@ -182,11 +184,12 @@ static bool updateVinylCoverLabel(const char* trackTitle) {
 
       const int sourceX = x * sourceWidth / kVinylCoverLabelSize;
       const int sourceY = y * sourceHeight / kVinylCoverLabelSize;
-      const uint16_t color = coverSprite.readPixel(sourceX, sourceY);
+      const uint16_t color = srcSpr->readPixel(sourceX, sourceY);
       if (color != 0x0842) vinylCoverLabelSprite.drawPixel(x, y, color);
     }
   }
 
+  cachedHasRealCover = hasCoverArt;
   cachedTitle = title;
   cachedUrl = currentCoverUrl;
   cacheValid = true;
@@ -769,12 +772,12 @@ static void drawScreensaverDualVU(float phase, float levelL, float levelR, const
     }
   }
 
-  if (hasCoverArt && coverSprite.width() > 0 && coverSprite.height() > 0) {
-    // Обложка текущего трека/альбома в среднем окне нижнего ряда (84x84 внутри 96x90)
+  if (LGFX_Sprite* covSpr = activeCoverSpritePtr()) {
+    // Обложка текущего трека/альбома (или фирменный логотип) в среднем окне нижнего ряда (84x84 внутри 96x90)
     constexpr int covSize = 84;
-    const float sx = (float)covSize / (float)coverSprite.width();
-    const float sy = (float)covSize / (float)coverSprite.height();
-    coverSprite.pushRotateZoom(&canvas, 160.0f, (float)specY + specH * 0.5f, 0.0f, sx, sy);
+    const float sx = (float)covSize / (float)covSpr->width();
+    const float sy = (float)covSize / (float)covSpr->height();
+    covSpr->pushRotateZoom(&canvas, 160.0f, (float)specY + specH * 0.5f, 0.0f, sx, sy);
     canvas.drawRoundRect(112, specY, 96, specH, 5, 0x04D9);
   } else {
     for (int c = 0; c < 16; ++c) {

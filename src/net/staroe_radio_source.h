@@ -9,6 +9,7 @@
 struct StaroeShelfItem {
   uint32_t id      = 0;
   String   title;
+  String   coverUrl;
   uint32_t bytePos = 0;
   uint32_t durSec  = 0;
 };
@@ -145,6 +146,19 @@ public:
     saveShelf();
   }
 
+  void setCoverUrl(uint32_t id, const String& url) {
+    StaroeShelfItem* it = findById(id);
+    if (!it) return;
+    String clean = url;
+    clean.replace("|", "");
+    clean.replace("\r", "");
+    clean.replace("\n", "");
+    clean.trim();
+    if (clean.length() < 10 || it->coverUrl == clean) return;
+    it->coverUrl = clean;
+    saveShelf();
+  }
+
   void loadShelf() {
     shelf.clear();
     if (!LittleFS.exists(kShelfPath)) return;
@@ -158,11 +172,18 @@ public:
       int p2 = (p1 >= 0) ? line.indexOf('|', p1 + 1) : -1;
       int p3 = (p2 >= 0) ? line.indexOf('|', p2 + 1) : -1;
       if (p1 < 0 || p2 < 0 || p3 < 0) continue;
+      int p4 = line.indexOf('|', p3 + 1);
       StaroeShelfItem it;
       it.id      = (uint32_t)line.substring(0, p1).toInt();
       it.bytePos = (uint32_t)line.substring(p1 + 1, p2).toInt();
       it.durSec  = (uint32_t)line.substring(p2 + 1, p3).toInt();
-      it.title   = line.substring(p3 + 1);
+      if (p4 >= 0) {
+        it.title    = line.substring(p3 + 1, p4);
+        it.coverUrl = line.substring(p4 + 1);
+        it.coverUrl.trim();
+      } else {
+        it.title    = line.substring(p3 + 1);
+      }
       it.title.trim();
       if (it.id > 0) {
         if (it.title.length() == 0) it.title = "Запись #" + String(it.id);
@@ -176,13 +197,26 @@ public:
     File f = LittleFS.open(kShelfPath, "w");
     if (!f) return;
     for (const auto& it : shelf) {
-      f.printf("%u|%u|%u|%s\n", (unsigned)it.id, (unsigned)it.bytePos, (unsigned)it.durSec, it.title.c_str());
+      if (it.coverUrl.length() > 10) {
+        f.printf("%u|%u|%u|%s|%s\n", (unsigned)it.id, (unsigned)it.bytePos, (unsigned)it.durSec,
+                 it.title.c_str(), it.coverUrl.c_str());
+      } else {
+        f.printf("%u|%u|%u|%s\n", (unsigned)it.id, (unsigned)it.bytePos, (unsigned)it.durSec,
+                 it.title.c_str());
+      }
     }
     f.close();
   }
 
-  // Лёгкая загрузка <title> страницы спектакля (сначала .com по HTTP, при ошибке .ru по HTTPS)
-  static String fetchTitleForId(uint32_t id) {
+  // Потоковая загрузка <title> и первой иллюстрации (staroeradio/images/pics/...)
+  // Сначала пробует https://staroeradio.ru/audio/<id> (актуальная база картинок),
+  // при ошибке или нехватке DRAM — http://staroeradio.com/audio/<id> (без TLS).
+  // Найденная картинка всегда возвращается по чистому HTTP (server.audiopedia.su / .world :8888).
+  static bool fetchMetaForId(uint32_t id, String& outTitle, String& outCoverUrl, bool useSuMirror = true) {
+    outTitle = "";
+    outCoverUrl = "";
+    if (id == 0) return false;
+
     auto parseTitle = [](const String& html) -> String {
       int a = html.indexOf("<title>");
       if (a < 0) a = html.indexOf("<TITLE>");
@@ -206,64 +240,101 @@ public:
       return t;
     };
 
-    // 1) Пробуем http://staroeradio.com/audio/<id> (без TLS!)
-    {
-      WiFiClient cli;
-      HTTPClient http;
-      http.setTimeout(5000);
-      if (http.begin(cli, String("http://staroeradio.com/audio/") + String(id))) {
-        int code = http.GET();
-        if (code == 200) {
-          WiFiClient* stream = http.getStreamPtr();
-          String head;
-          head.reserve(2048);
-          unsigned long t0 = millis();
-          while (head.length() < 2000 && (millis() - t0) < 3000UL) {
-            if (stream->available()) {
-              char c = (char)stream->read();
-              head += c;
-              if (head.endsWith("</title>") || head.endsWith("</TITLE>")) break;
-            } else if (!stream->connected()) break;
-            else delay(5);
+    auto extractPicFromLine = [useSuMirror](const String& line, String& bestPic) {
+      int pos = 0;
+      while (true) {
+        int idx = line.indexOf("staroeradio/images/pics/", pos);
+        if (idx < 0) break;
+        int end = idx + 24;
+        while (end < (int)line.length()) {
+          char c = line[end];
+          if (c == '"' || c == '\'' || c == '>' || c == '<' || c == ' ' || c == '\r' || c == '\n') break;
+          ++end;
+        }
+        String rel = line.substring(idx, end);
+        pos = end;
+        String low = rel;
+        low.toLowerCase();
+        if (low.endsWith(".jpg") || low.endsWith(".jpeg")) {
+          const char* host = useSuMirror ? "server.audiopedia.su" : "server.audiopedia.world";
+          String full = String("http://") + host + ":8888/" + rel;
+          // Предпочитаем компактное превью *s.jpg (~10-15 КБ), если ещё не нашли
+          if (bestPic.length() == 0 || low.endsWith("s.jpg") || low.endsWith("s.jpeg")) {
+            bestPic = full;
+            if (low.endsWith("s.jpg") || low.endsWith("s.jpeg")) return;
           }
-          http.end();
-          String res = parseTitle(head);
-          if (res.length() > 0) return res;
-        } else {
-          http.end();
         }
       }
-    }
-    // 2) Запасной вариант: https://staroeradio.ru/audio/<id>
-    if (ESP.getFreeHeap() >= 55000) {
+    };
+
+    auto scanStream = [&](WiFiClient* stream, String& titleOut, String& picOut) {
+      if (!stream) return;
+      unsigned long t0 = millis();
+      size_t totalRead = 0;
+      String line;
+      line.reserve(512);
+      while (totalRead < 16384 && (millis() - t0) < 4500UL) {
+        if (!stream->available()) {
+          if (!stream->connected()) break;
+          delay(5);
+          continue;
+        }
+        line = stream->readStringUntil('\n');
+        totalRead += line.length() + 1;
+        if (titleOut.length() == 0 && (line.indexOf("<title>") >= 0 || line.indexOf("<TITLE>") >= 0)) {
+          titleOut = parseTitle(line);
+        }
+        if (picOut.length() == 0 || (!picOut.endsWith("s.jpg") && !picOut.endsWith("s.jpeg"))) {
+          if (line.indexOf("staroeradio/images/pics/") >= 0) {
+            extractPicFromLine(line, picOut);
+          }
+        }
+        if (titleOut.length() > 0 && (picOut.endsWith("s.jpg") || picOut.endsWith("s.jpeg"))) {
+          break;
+        }
+      }
+    };
+
+    // 1) Основной сайт https://staroeradio.ru/audio/<id> (актуальные обложки)
+    if (ESP.getFreeHeap() >= 52000) {
       WiFiClientSecure cli;
       cli.setInsecure();
       HTTPClient http;
+      http.setConnectTimeout(4500);
       http.setTimeout(5000);
       if (http.begin(cli, String("https://staroeradio.ru/audio/") + String(id))) {
+        http.addHeader("User-Agent", "Mozilla/5.0");
         int code = http.GET();
         if (code == 200) {
-          WiFiClient* stream = http.getStreamPtr();
-          String head;
-          head.reserve(2048);
-          unsigned long t0 = millis();
-          while (head.length() < 2000 && (millis() - t0) < 3000UL) {
-            if (stream->available()) {
-              char c = (char)stream->read();
-              head += c;
-              if (head.endsWith("</title>") || head.endsWith("</TITLE>")) break;
-            } else if (!stream->connected()) break;
-            else delay(5);
-          }
-          http.end();
-          String res = parseTitle(head);
-          if (res.length() > 0) return res;
-        } else {
-          http.end();
+          scanStream(http.getStreamPtr(), outTitle, outCoverUrl);
         }
+        http.end();
       }
     }
-    return "";
+
+    // 2) Запасной вариант http://staroeradio.com/audio/<id> (без TLS)
+    if (outTitle.length() == 0 && outCoverUrl.length() == 0) {
+      WiFiClient cli;
+      HTTPClient http;
+      http.setConnectTimeout(4500);
+      http.setTimeout(5000);
+      if (http.begin(cli, String("http://staroeradio.com/audio/") + String(id))) {
+        http.addHeader("User-Agent", "Mozilla/5.0");
+        int code = http.GET();
+        if (code == 200) {
+          scanStream(http.getStreamPtr(), outTitle, outCoverUrl);
+        }
+        http.end();
+      }
+    }
+
+    return (outTitle.length() > 0 || outCoverUrl.length() > 0);
+  }
+
+  static String fetchTitleForId(uint32_t id) {
+    String t, c;
+    fetchMetaForId(id, t, c, true);
+    return t;
   }
 
   // Потоковый поиск по архиву https://staroeradio.ru/search?q=...
