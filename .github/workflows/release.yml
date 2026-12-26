@@ -1,0 +1,139 @@
+name: Auto Release — Сборка и публикация релиза
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Тег релиза (например, v39.17)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release tag
+        id: ver
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.platformio
+          key: ${{ runner.os }}-pio-${{ hashFiles('platformio.ini') }}
+          restore-keys: |
+            ${{ runner.os }}-pio-
+
+      - name: Install PlatformIO
+        run: pip install --upgrade platformio
+
+      - name: Build ST7789V (esp32s3)
+        env:
+          PLATFORMIO_BUILD_DIR: ${{ github.workspace }}/.pio/build
+        run: |
+          pio run -e esp32s3
+          mkdir -p release_pkg/ST7789V
+          cp .pio/build/esp32s3/firmware.bin release_pkg/ST7789V/wifi_radio_ST7789V_app.bin
+          cp .pio/build/esp32s3/firmware.factory.bin release_pkg/ST7789V/wifi_radio_ST7789V_factory.bin
+          cp .pio/build/esp32s3/firmware.bin "wifi_radio_${{ steps.ver.outputs.tag }}_ota.bin"
+          cp .pio/build/esp32s3/firmware.factory.bin "wifi_radio_${{ steps.ver.outputs.tag }}_factory.bin"
+
+      - name: Build ILI9341 (esp32s3_ili9341)
+        env:
+          PLATFORMIO_BUILD_DIR: ${{ github.workspace }}/.pio/build
+        run: |
+          pio run -e esp32s3_ili9341
+          mkdir -p release_pkg/ILI9341
+          cp .pio/build/esp32s3_ili9341/firmware.bin release_pkg/ILI9341/wifi_radio_ILI9341_app.bin
+          cp .pio/build/esp32s3_ili9341/firmware.factory.bin release_pkg/ILI9341/wifi_radio_ILI9341_factory.bin
+
+      - name: Generate release notes and zip archive
+        shell: python
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          import os, re, zipfile
+
+          tag = os.environ["TAG"]
+          readme = open("README.md", encoding="utf-8").read()
+          m = re.search(rf"### `{re.escape(tag)}`\s*\n(.*?)(?=\n### |\n---|\Z)", readme, re.S)
+          changelog = m.group(1).strip() if m else f"Релиз {tag}"
+
+          notes = (
+              f"## Радио Wiнегрет {tag}\n\n"
+              f"{changelog}\n\n"
+              "### Файлы релиза\n"
+              f"- `wifi_radio_{tag}.zip` — полный архив (`ST7789V/` и `ILI9341/`, в каждой `*_app.bin` для OTA и `*_factory.bin` для USB `0x0000`)\n"
+              f"- `wifi_radio_{tag}_ota.bin` — быстрая прошивка по Wi-Fi (OTA, по умолчанию `ST7789V`, любые экраны/пины настраиваются в вебе)\n"
+              f"- `wifi_radio_{tag}_factory.bin` — полная первичная прошивка по USB с адреса `0x0000` (режим `DIO`, `16MB`)\n"
+          )
+          with open("release_notes.md", "w", encoding="utf-8") as f:
+              f.write(notes)
+
+          readme_txt = (
+              f"Радио Wiнегрет (ESP32-S3-N16R8) — {tag}\n"
+              "====================================================\n\n"
+              f"{changelog}\n\n"
+              "Прошивка:\n"
+              "- OTA (Wi-Fi): Настройки -> Обновление прошивки -> *_app.bin\n"
+              "- USB (esptool, строго --flash-mode dio --flash-size 16MB):\n"
+              "    0x10000 -> *_app.bin (обновление)\n"
+              "    0x0000  -> *_factory.bin (первичная прошивка)\n"
+          )
+          readme_path = f"release_pkg/README_{tag}.txt"
+          with open(readme_path, "w", encoding="utf-8") as f:
+              f.write(readme_txt)
+
+          zip_name = f"wifi_radio_{tag}.zip"
+          with zipfile.ZipFile(zip_name, "w", zipfile.ZIP_DEFLATED) as zf:
+              for root, _, files in os.walk("release_pkg"):
+                  for fn in sorted(files):
+                      full = os.path.join(root, fn)
+                      arc = os.path.relpath(full, "release_pkg")
+                      zf.write(full, arc)
+          print(f"Created {zip_name} ({os.path.getsize(zip_name)} bytes)")
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" \
+              "wifi_radio_${TAG}.zip" \
+              "wifi_radio_${TAG}_ota.bin" \
+              "wifi_radio_${TAG}_factory.bin" \
+              --clobber
+            gh release edit "${TAG}" --title "Радио Wiнегрет ${TAG}" --notes-file release_notes.md
+          else
+            gh release create "${TAG}" \
+              "wifi_radio_${TAG}.zip" \
+              "wifi_radio_${TAG}_ota.bin" \
+              "wifi_radio_${TAG}_factory.bin" \
+              --title "Радио Wiнегрет ${TAG}" \
+              --notes-file release_notes.md
+          fi
