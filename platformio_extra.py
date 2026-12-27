@@ -91,6 +91,34 @@ if os.path.isfile(audio_cpp):
             '        m_decoder->clear();',
             '        if (m_decoder) m_decoder->clear();',
         )
+    # Автопатч хука сырого аудиопотока для записи эфира на microSD без перекодирования
+    # (покрывает processWebStream, processWebFile и processWebStreamHLS)
+    if '/*raw_rec_hook_v2*/' not in apatched:
+        # Убираем старую v1-декларацию если была
+        apatched = apatched.replace(
+            '\nextern __attribute__((weak)) void audio_raw_stream_chunk(const uint8_t* data, size_t len); /*raw_rec_hook*/',
+            '',
+        )
+        apatched = apatched.replace(
+            '#include "Audio.h"',
+            '#include "Audio.h"\nextern "C" __attribute__((weak)) void audio_raw_stream_chunk(const uint8_t* data, size_t len); /*raw_rec_hook_v2*/',
+            1,
+        )
+        # 1) processWebStream
+        old_fill = '        int32_t bytesAddedToBuffer = audioFileRead(InBuff.getWritePtr(), min(m_pwst.writeSpace, (uint32_t)UINT16_MAX));\n\n        if (bytesAddedToBuffer > 0) {'
+        new_fill = '        uint8_t* _recPtr = InBuff.getWritePtr();\n        int32_t bytesAddedToBuffer = audioFileRead(_recPtr, min(m_pwst.writeSpace, (uint32_t)UINT16_MAX));\n\n        if (bytesAddedToBuffer > 0) {\n            if (audio_raw_stream_chunk) audio_raw_stream_chunk(_recPtr, (size_t)bytesAddedToBuffer);'
+        apatched = apatched.replace(old_fill, new_fill)
+        apatched = apatched.replace(old_fill.replace('\n', '\r\n'), new_fill.replace('\n', '\r\n'))
+        # 2) processWebFile
+        old_wf = '    m_pwf.bytesAddedToBuffer = audioFileRead(InBuff.getWritePtr(), min(m_pwf.availableBytes, (uint32_t)UINT16_MAX));\n    if (m_pwf.bytesAddedToBuffer > 0) { InBuff.bytesWritten(m_pwf.bytesAddedToBuffer); }'
+        new_wf = '    uint8_t* _recWfPtr = InBuff.getWritePtr();\n    m_pwf.bytesAddedToBuffer = audioFileRead(_recWfPtr, min(m_pwf.availableBytes, (uint32_t)UINT16_MAX));\n    if (m_pwf.bytesAddedToBuffer > 0) { if (audio_raw_stream_chunk) audio_raw_stream_chunk(_recWfPtr, (size_t)m_pwf.bytesAddedToBuffer); InBuff.bytesWritten(m_pwf.bytesAddedToBuffer); }'
+        apatched = apatched.replace(old_wf, new_wf)
+        apatched = apatched.replace(old_wf.replace('\n', '\r\n'), new_wf.replace('\n', '\r\n'))
+        # 3) processWebStreamHLS
+        old_hls = '        if (InBuff.writeSpace() >= m_pwsHLS.availableBytes) {\n            //    if(availableBytes > 1024) availableBytes = 1024; // 1K throttle\n            bytesWasWritten = audioFileRead(InBuff.getWritePtr(), m_pwsHLS.availableBytes);\n        } else {\n            bytesWasWritten = audioFileRead(InBuff.getWritePtr(), InBuff.writeSpace());\n        }\n        InBuff.bytesWritten(bytesWasWritten);'
+        new_hls = '        uint8_t* _recHlsPtr = InBuff.getWritePtr();\n        if (InBuff.writeSpace() >= m_pwsHLS.availableBytes) {\n            bytesWasWritten = audioFileRead(_recHlsPtr, m_pwsHLS.availableBytes);\n        } else {\n            bytesWasWritten = audioFileRead(_recHlsPtr, InBuff.writeSpace());\n        }\n        if (bytesWasWritten > 0 && audio_raw_stream_chunk) audio_raw_stream_chunk(_recHlsPtr, bytesWasWritten);\n        InBuff.bytesWritten(bytesWasWritten);'
+        apatched = apatched.replace(old_hls, new_hls)
+        apatched = apatched.replace(old_hls.replace('\n', '\r\n'), new_hls.replace('\n', '\r\n'))
     if apatched != asrc:
         with open(audio_cpp, "w", encoding="utf-8") as f:
             f.write(apatched)

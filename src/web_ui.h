@@ -264,25 +264,30 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       background: rgba(12, 23, 41, 0.92);
       backdrop-filter: blur(8px);
       -webkit-backdrop-filter: blur(8px);
-      padding: 6px 0 10px 0;
+      padding: 4px 0 6px 0;
       margin-bottom: 2px;
     }
-    .mode-tabs { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+    .mode-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
     .mode-tabs button {
       position: relative;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 5px;
+      gap: 3px;
       background: linear-gradient(180deg, #21375a 0%, #182944 100%);
       color: #cbd5e1;
-      padding: 9px 4px;
-      min-height: 40px;
-      border-radius: 10px;
+      padding: 5px 3px;
+      min-height: 30px;
+      min-width: 0;
+      border-radius: 8px;
       border: 1px solid #2d4772;
-      box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), 0 2px 5px rgba(0,0,0,0.25);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), 0 1px 3px rgba(0,0,0,0.25);
       font-weight: 600;
-      font-size: 0.82rem;
+      font-size: 0.74rem;
+      line-height: 1.1;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
       cursor: pointer;
       touch-action: manipulation;
       transition: transform .08s, background .15s, border-color .15s;
@@ -290,11 +295,11 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     .mode-tabs button:active { transform: translateY(1px); }
     .mode-tabs button .tab-dot {
       display: none;
-      width: 7px;
-      height: 7px;
+      width: 5px;
+      height: 5px;
       border-radius: 50%;
       background: #22c55e;
-      box-shadow: 0 0 7px #22c55e;
+      box-shadow: 0 0 6px #22c55e;
       flex-shrink: 0;
     }
     .mode-tabs button.is-playing { border-color: rgba(34, 197, 94, 0.55); }
@@ -310,9 +315,9 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       background: #062814;
       box-shadow: none;
     }
-    @media (max-width: 520px) {
-      .mode-tabs { grid-template-columns: repeat(3, 1fr); gap: 6px; }
-      .mode-tabs button { font-size: 0.84rem; min-height: 42px; padding: 9px 6px; }
+    @media (max-width: 420px) {
+      .mode-tabs { grid-template-columns: repeat(4, 1fr); gap: 3px; }
+      .mode-tabs button { font-size: 0.68rem; min-height: 28px; padding: 4px 2px; gap: 2px; }
     }
 
     /* Блок «Сейчас играет»: обложка слева, метаданные справа */
@@ -509,8 +514,8 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     .vol-box {
       display: flex;
       flex-direction: column;
-      gap: 8px;
-      padding: 9px 10px;
+      gap: 7px;
+      padding: 8px 10px;
       background: #0d1a2e;
       border: 1px solid #1e3354;
       border-radius: 12px;
@@ -535,23 +540,21 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     .vol-actions {
       display: flex;
       align-items: center;
-      justify-content: center;
-      gap: 10px;
+      gap: 7px;
+      width: 100%;
     }
     .vol-actions button {
       flex: 1 1 0;
       min-width: 0;
-      max-width: 74px;
-      aspect-ratio: 1 / 1;
-      height: auto;
-      min-height: 60px;
-      padding: 0;
+      height: 36px;
+      min-height: 36px;
+      padding: 0 8px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 0;
-      border-radius: 13px;
-      font-size: 1.35rem;
+      border-radius: 9px;
+      font-size: 1.1rem;
       font-weight: 600;
       line-height: 1;
       white-space: nowrap;
@@ -559,8 +562,8 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       box-shadow: inset 0 1px 0 rgba(255,255,255,0.14), 0 2px 4px rgba(0,0,0,0.3);
     }
     .vol-actions button svg {
-      width: 28px;
-      height: 28px;
+      width: 21px;
+      height: 21px;
       fill: currentColor;
       flex-shrink: 0;
     }
@@ -1129,6 +1132,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     <h2>
       <span id="modeHeader">Сейчас играет</span>
       <span class="now-hdr-right">
+        <button id="recBtn" style="display:none; background:#1a3152; color:#cbd5e1; border:1px solid #2e5284; border-radius:999px; padding:4px 10px; min-height:28px; font-size:0.74rem; font-weight:700; cursor:pointer;" title="Запись эфира на microSD (/Records/)" onclick="toggleRadioRec()">⏺ REC</button>
         <button class="jump-active-btn" id="jumpActiveBtn" style="display:none;" onclick="jumpToActiveSource()">← К играющему</button>
         <span class="weather-pill" id="weatherBadge">--°C</span>
       </span>
@@ -1204,6 +1208,98 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
         <svg viewBox="0 0 24 24"><path d="M10.59 9.17 5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"/></svg>
       </button>
       <button id="localRescanBtn" title="Пересканировать носитель" onclick="mp3Cmd('rescan')">
+        <svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.45 11h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
+      </button>
+    </div>
+
+    <!-- Подкасты: управление -->
+    <div class="ctrl-bar" id="podControls">
+      <button title="Назад 30 сек" onclick="podCmd('rw')">
+        <svg viewBox="0 0 24 24"><path d="M11.99 5V1l-5 5 5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6h-2c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"/><text x="12" y="15.8" text-anchor="middle" font-size="6.8" font-weight="700" font-family="sans-serif" fill="currentColor">30</text></svg>
+      </button>
+      <button title="Предыдущий выпуск" onclick="podCmd('prev')">
+        <svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
+      </button>
+      <button class="ctrl-main" title="Пауза / Пуск" onclick="podCmd('pause')" id="podPlayBtn">
+        <svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+      </button>
+      <button title="Следующий выпуск" onclick="podCmd('next')">
+        <svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+      </button>
+      <button title="Вперёд 30 сек" onclick="podCmd('ff')">
+        <svg viewBox="0 0 24 24"><path d="M12.01 5V1l5 5-5 5V7c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6h2c0 4.42-3.58 8-8 8s-8-3.58-8-8 3.58-8 8-8z"/><text x="12" y="15.8" text-anchor="middle" font-size="6.8" font-weight="700" font-family="sans-serif" fill="currentColor">30</text></svg>
+      </button>
+    </div>
+
+    <!-- Книга в ухе: управление -->
+    <div class="ctrl-bar" id="bookControls">
+      <button title="Назад 30 сек" onclick="bookCmd('rw')">
+        <svg viewBox="0 0 24 24"><path d="M11.99 5V1l-5 5 5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6h-2c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"/><text x="12" y="15.8" text-anchor="middle" font-size="6.8" font-weight="700" font-family="sans-serif" fill="currentColor">30</text></svg>
+      </button>
+      <button title="Предыдущая глава" onclick="bookCmd('prev')">
+        <svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
+      </button>
+      <button class="ctrl-main" title="Пауза / Пуск" onclick="bookCmd('pause')" id="bookPlayBtn">
+        <svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+      </button>
+      <button title="Следующая глава" onclick="bookCmd('next')">
+        <svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+      </button>
+      <button title="Вперёд 30 сек" onclick="bookCmd('ff')">
+        <svg viewBox="0 0 24 24"><path d="M12.01 5V1l5 5-5 5V7c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6h2c0 4.42-3.58 8-8 8s-8-3.58-8-8 3.58-8 8-8z"/><text x="12" y="15.8" text-anchor="middle" font-size="6.8" font-weight="700" font-family="sans-serif" fill="currentColor">30</text></svg>
+      </button>
+    </div>
+
+    <!-- Аудиокниги (SD/USB): управление -->
+    <div class="ctrl-bar" id="lbookControls">
+      <button title="Назад 30 сек" onclick="lbookCmd('rw')">
+        <svg viewBox="0 0 24 24"><path d="M11.99 5V1l-5 5 5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6h-2c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"/><text x="12" y="15.8" text-anchor="middle" font-size="6.8" font-weight="700" font-family="sans-serif" fill="currentColor">30</text></svg>
+      </button>
+      <button title="Предыдущая глава" onclick="lbookCmd('prev')">
+        <svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
+      </button>
+      <button class="ctrl-main" title="Пауза / Пуск" onclick="lbookCmd('pause')" id="lbookPlayBtn">
+        <svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+      </button>
+      <button title="Следующая глава" onclick="lbookCmd('next')">
+        <svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+      </button>
+      <button title="Вперёд 30 сек" onclick="lbookCmd('ff')">
+        <svg viewBox="0 0 24 24"><path d="M12.01 5V1l5 5-5 5V7c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6h2c0 4.42-3.58 8-8 8s-8-3.58-8-8 3.58-8 8-8z"/><text x="12" y="15.8" text-anchor="middle" font-size="6.8" font-weight="700" font-family="sans-serif" fill="currentColor">30</text></svg>
+      </button>
+    </div>
+
+    <!-- Старое Радио: управление -->
+    <div class="ctrl-bar" id="staroeControls">
+      <button title="Назад 30 сек" onclick="staroeSeek(-30)">
+        <svg viewBox="0 0 24 24"><path d="M11.99 5V1l-5 5 5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6h-2c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"/><text x="12" y="15.8" text-anchor="middle" font-size="6.8" font-weight="700" font-family="sans-serif" fill="currentColor">30</text></svg>
+      </button>
+      <button title="Предыдущая запись" onclick="staroeStepShelf(-1)">
+        <svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
+      </button>
+      <button class="ctrl-main" title="Пауза / Пуск" onclick="fetch('/api/pause',{method:'POST'}).then(fetchState)" id="staroePauseBtn">
+        <svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+      </button>
+      <button title="Следующая запись" onclick="staroeStepShelf(1)">
+        <svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+      </button>
+      <button title="Вперёд 30 сек" onclick="staroeSeek(30)">
+        <svg viewBox="0 0 24 24"><path d="M12.01 5V1l5 5-5 5V7c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6h2c0 4.42-3.58 8-8 8s-8-3.58-8-8 3.58-8 8-8z"/><text x="12" y="15.8" text-anchor="middle" font-size="6.8" font-weight="700" font-family="sans-serif" fill="currentColor">30</text></svg>
+      </button>
+    </div>
+
+    <!-- Торрент (TorrServer): управление -->
+    <div class="ctrl-bar" id="torrControls">
+      <button title="Предыдущий трек" onclick="torrStepTrack(-1)">
+        <svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
+      </button>
+      <button class="ctrl-main" title="Пауза / Пуск" onclick="fetch('/api/pause',{method:'POST'}).then(fetchState)" id="torrPauseBtn">
+        <svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+      </button>
+      <button title="Следующий трек" onclick="torrStepTrack(1)">
+        <svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+      </button>
+      <button title="Обновить список раздач" onclick="torrRefreshList()">
         <svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.45 11h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
       </button>
     </div>
@@ -1321,6 +1417,50 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
               <button class="play" onclick="saveDeviceSettings()">Применить</button>
             </div>
           </div>
+        </div>
+      </details>
+    </div>
+
+    <!-- 1.7. УМНЫЙ ДОМ — MQTT + HOME ASSISTANT -->
+    <div class="card" id="mqttCard">
+      <details ontoggle="if(this.open) loadMqttForm()">
+        <summary><span>🏠 Умный дом (MQTT)</span><span class="st-url" id="mqttStatusBadge">▼</span></summary>
+        <div style="margin-top:10px; display:flex; flex-direction:column; gap:9px;">
+          <div class="setting-group" style="margin-top:0;">
+            <div class="setting-row"><span>Включить MQTT</span><label class="switch"><input id="mqttEnabled" type="checkbox"><span class="switch-track"></span></label></div>
+            <div class="setting-row"><span>Home Assistant Auto-Discovery</span><label class="switch"><input id="mqttHaDisc" type="checkbox" checked><span class="switch-track"></span></label></div>
+          </div>
+          <div class="row">
+            <input type="text" id="mqttHost" placeholder="IP / хост брокера (напр. 192.168.1.50)" style="flex:2;">
+            <input type="text" id="mqttPort" placeholder="1883" value="1883" style="flex:0.7;">
+          </div>
+          <div class="row">
+            <input type="text" id="mqttUser" placeholder="Логин (если есть)">
+            <input type="password" id="mqttPass" placeholder="Пароль (если есть)">
+          </div>
+          <input type="text" id="mqttTopic" placeholder="Базовый топик (напр. winegret)" value="winegret">
+          <div class="row">
+            <button class="ok" style="flex:1;" onclick="saveMqttForm()">💾 Сохранить и подключиться</button>
+          </div>
+          <div id="mqttFormMsg" class="card-desc">Топики: &lt;base&gt;/state (JSON), &lt;base&gt;/availability, команды &lt;base&gt;/cmd/(power|volume|brightness|mode|station|play_pause|next|prev|amp).</div>
+        </div>
+      </details>
+    </div>
+
+    <!-- 1.8. DLNA (КЛИЕНТ DMS + РЕНДЕРЕР DMR) -->
+    <div class="card" id="dlnaCard">
+      <details ontoggle="if(this.open) loadDlnaCfg()">
+        <summary><span>📡 DLNA (Медиасерверы и приём с телефона)</span><span class="st-url" id="dlnaStatusBadge">▼</span></summary>
+        <div style="margin-top:10px; display:flex; flex-direction:column; gap:9px;">
+          <div class="setting-group" style="margin-top:0;">
+            <div class="setting-row"><span>DLNA-рендерер (приём с телефона / BubbleUPnP)</span><label class="switch"><input id="dlnaDmrEn" type="checkbox" onchange="saveDlnaCfg()"><span class="switch-track"></span></label></div>
+          </div>
+          <div class="row">
+            <button class="ok" style="flex:1;" onclick="dlnaDiscover()">🔍 Найти DLNA-серверы в сети</button>
+          </div>
+          <div id="dlnaMsg" class="card-desc">Поиск роутеров (Keenetic/MiniDLNA), NAS и ПК по SSDP без TLS.</div>
+          <div id="dlnaServersBox" style="display:none;"></div>
+          <div id="dlnaEntriesBox" class="scroll-list" style="display:none; max-height:260px;"></div>
         </div>
       </details>
     </div>
@@ -1487,6 +1627,8 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
                   <option value="3">ST7796S (480×320, зум)</option>
                   <option value="4">ILI9486 (480×320, зум)</option>
                   <option value="5">ILI9342 (320×240)</option>
+                  <option value="6">ILI9481 (480×320, зум)</option>
+                  <option value="7">Без дисплея (Headless)</option>
                 </select>
               </label>
               <label class="pin-field">Частота SPI
@@ -1572,6 +1714,28 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
             </div>
           </div>
 
+          <div class="pin-sec">
+            <div class="pin-sec-title">Тачскрин (XPT2046 SPI / FT6336 / CST816 / GT911 I2C)</div>
+            <div class="pin-grid">
+              <label class="pin-field" style="grid-column:1 / -1;">Контроллер тачскрина
+                <select id="p_touchType">
+                  <option value="0">Отключён</option>
+                  <option value="1">XPT2046 (резистивный SPI2, общий SCLK/MOSI)</option>
+                  <option value="2">FT6336 (ёмкостный I2C 0x38)</option>
+                  <option value="3">CST816 (ёмкостный I2C 0x15)</option>
+                  <option value="4">GT911 (ёмкостный I2C 0x5D/0x14)</option>
+                </select>
+              </label>
+              <label class="pin-field">T_CS (XPT2046)<input type="number" id="p_touchCs" min="-1" max="48"></label>
+              <label class="pin-field">T_MISO (XPT2046)<input type="number" id="p_touchMiso" min="-1" max="48"></label>
+              <label class="pin-field">T_IRQ (-1=опрос)<input type="number" id="p_touchIrq" min="-1" max="48"></label>
+              <label class="pin-field">I2C SDA<input type="number" id="p_touchSda" min="-1" max="48"></label>
+              <label class="pin-field">I2C SCL<input type="number" id="p_touchScl" min="-1" max="48"></label>
+              <label class="pin-field">T_RST (-1=нет)<input type="number" id="p_touchRst" min="-1" max="48"></label>
+            </div>
+            <button class="sec-btn" style="width:100%; margin-top:8px;" onclick="startTouchCal()">🎯 Запустить 4-точечную калибровку XPT2046 на экране</button>
+          </div>
+
           <p class="card-desc" style="margin-top:10px;">USB Host (<b>D-=19, D+=20</b>) аппаратно фиксирован. Аварийный сброс: удерживайте <b>BOOT (GPIO 0)</b> &gt;2.5 сек при включении.</p>
           <div id="pinsStatusMsg" style="margin-top:8px; font-size:0.86rem;"></div>
           <div class="row" style="margin-top:10px; gap:8px;">
@@ -1616,7 +1780,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
 
     <div class="card">
       <details>
-        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.18</span></summary>
+        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.19</span></summary>
         <div class="form-group" style="margin-top:11px;">
           <div style="padding:10px; border-radius:10px; background:#0b172a; border:1px solid #22385c; margin-bottom:10px;">
             <div style="font-weight:600; color:#7dd3fc; margin-bottom:6px;">☁ Обновление по воздуху (GitHub)</div>
@@ -1760,14 +1924,6 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       </div>
     </div>
 
-    <div class="book-transport">
-      <button class="book-tr-btn" onclick="podCmd('rw')" title="Назад 30 сек">−30с</button>
-      <button class="book-tr-btn" onclick="podCmd('prev')" title="Предыдущий выпуск">⏮</button>
-      <button class="book-tr-btn main" onclick="podCmd('pause')" id="podPlayBtn" title="Пауза / Воспроизведение">⏯</button>
-      <button class="book-tr-btn" onclick="podCmd('next')" title="Следующий выпуск">⏭</button>
-      <button class="book-tr-btn" onclick="podCmd('ff')" title="Вперёд 30 сек">+30с</button>
-    </div>
-
     <div class="row" style="margin-top:8px;">
       <input type="text" id="podSearchInput" placeholder="Поиск подкастов в iTunes (напр. Арзамас, IT)..." onkeydown="if(event.key==='Enter')podSearch()">
       <button class="ok" onclick="podSearch()">Найти</button>
@@ -1815,8 +1971,12 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
   <div class="card" id="radioListCard">
     <h2>
       <span>Список станций (<span id="stCount">0</span>)</span>
-      <button class="activate-src-btn" id="btnActivateRadio" style="display:none;" onclick="activateSource('radio')">▶ Включить Радио</button>
+      <span style="display:flex; gap:6px; align-items:center;">
+        <button class="sec-btn" style="padding:5px 9px; min-height:32px; font-size:0.78rem;" title="Автоматически подобрать логотипы через Radio Browser" onclick="autoMatchAllLogos(this)">✨ Логотипы</button>
+        <button class="activate-src-btn" id="btnActivateRadio" style="display:none;" onclick="activateSource('radio')">▶ Включить Радио</button>
+      </span>
     </h2>
+    <input type="file" id="stationLogoFileIn" accept="image/*" style="display:none;" onchange="onStationLogoFilePicked(this)">
     <div class="row" style="margin-bottom:8px; gap:6px;">
       <input type="text" id="radioFilterInput" style="flex:1; min-width:0;" placeholder="Поиск станции..." oninput="renderRadioList()">
       <select id="radioGenreFilter" style="max-width:136px; min-height:42px; background:#0f1d33; border:1px solid #29426b; color:#e2e8f0; border-radius:8px; padding:0 8px; font-size:0.84rem;" onchange="renderRadioList(true)">
@@ -1898,13 +2058,6 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <div class="book-prog-track" style="height:10px; cursor:pointer;" title="Нажмите для перемотки" onclick="seekByBar(event, this, 'srProgFill')"><div class="book-prog-fill" id="srProgFill"></div></div>
       <div class="book-prog-time"><span id="srTimeCur">00:00</span><span id="srTimeDur">00:00</span></div>
     </div>
-    <div class="book-transport">
-      <button class="book-tr-btn" onclick="staroeSeek(-30)">-30с</button>
-      <button class="book-tr-btn" onclick="staroeStepShelf(-1)">⏮</button>
-      <button class="book-tr-btn main" onclick="fetch('/api/pause',{method:'POST'}).then(fetchState)">⏯</button>
-      <button class="book-tr-btn" onclick="staroeStepShelf(1)">⏭</button>
-      <button class="book-tr-btn" onclick="staroeSeek(30)">+30с</button>
-    </div>
     <div class="book-shelf-head"><span>🔍 Поиск по архиву (40 000+ записей)</span></div>
     <div class="book-add-row">
       <input type="text" id="srSearchIn" placeholder="Автор, спектакль, актёр (напр. Булгаков)..." onkeydown="if(event.key==='Enter')staroeSearch()">
@@ -1928,13 +2081,6 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <span>🧲 Торрент (TorrServer)</span>
       <button class="activate-src-btn" id="btnActivateTorrent" style="display:none;" onclick="activateSource('torrent')">▶ Включить</button>
     </h2>
-    <div class="book-transport">
-      <button class="book-tr-btn" onclick="torrStepTrack(-1)">⏮</button>
-      <button class="book-tr-btn main" onclick="fetch('/api/pause',{method:'POST'}).then(fetchState)">⏯</button>
-      <button class="book-tr-btn" onclick="torrStepTrack(1)">⏭</button>
-      <button class="book-tr-btn" title="Обновить список раздач" onclick="torrRefreshList()">🔄</button>
-    </div>
-
     <details id="torrCfgBox" style="margin-bottom:10px;">
       <summary style="cursor:pointer; font-size:0.88rem; color:#93c5fd; font-weight:600;">⚙ Сервер TorrServer (телефон / ПК / роутер / VPS)</summary>
       <div class="form-group" style="margin-top:8px;">
@@ -1950,10 +2096,12 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       </div>
     </details>
 
-    <div class="book-shelf-head"><span>Добавить раздачу (magnet-ссылка)</span></div>
+    <div class="book-shelf-head"><span>Добавить раздачу (magnet или .torrent)</span></div>
     <div class="book-add-row">
       <input type="text" id="torrMagnetIn" placeholder="magnet:?xt=urn:btih:..." onkeydown="if(event.key==='Enter')torrAddMagnet()">
       <button id="torrAddBtn" onclick="torrAddMagnet()">+ Добавить</button>
+      <input type="file" id="torrFileIn" accept=".torrent" style="display:none;" onchange="torrUploadFile(this)">
+      <button class="sec-btn" title="Загрузить .torrent-файл напрямую в TorrServer" onclick="$('torrFileIn').click()">📎 .torrent</button>
     </div>
     <div id="torrMsg" class="card-desc" style="margin-bottom:8px;">Запустите TorrServe на телефоне/ПК/роутере и укажите его адрес выше.</div>
 
@@ -2005,15 +2153,6 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       </div>
     </div>
 
-    <!-- Управление плеером -->
-    <div class="book-transport">
-      <button class="book-tr-btn" onclick="bookCmd('rw')" title="Назад 30 сек">−30с</button>
-      <button class="book-tr-btn" onclick="bookCmd('prev')" title="Предыдущая глава">⏮</button>
-      <button class="book-tr-btn main" onclick="bookCmd('pause')" id="bookPlayBtn" title="Пауза / Воспроизведение">⏯</button>
-      <button class="book-tr-btn" onclick="bookCmd('next')" title="Следующая глава">⏭</button>
-      <button class="book-tr-btn" onclick="bookCmd('ff')" title="Вперёд 30 сек">+30с</button>
-    </div>
-
     <!-- Добавление книги по ссылке -->
     <div class="book-add-row">
       <input type="text" id="bookUrlInput" placeholder="https://knigavuhe.org/book/..." onkeydown="if(event.key==='Enter')bookOpenUrl()">
@@ -2055,15 +2194,6 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
           </div>
         </div>
       </div>
-    </div>
-
-    <!-- Управление плеером -->
-    <div class="book-transport">
-      <button class="book-tr-btn" onclick="lbookCmd('rw')" title="Назад 30 сек">−30с</button>
-      <button class="book-tr-btn" onclick="lbookCmd('prev')" title="Предыдущая глава">⏮</button>
-      <button class="book-tr-btn main" onclick="lbookCmd('pause')" id="lbookPlayBtn" title="Пауза / Воспроизведение">⏯</button>
-      <button class="book-tr-btn" onclick="lbookCmd('next')" title="Следующая глава">⏭</button>
-      <button class="book-tr-btn" onclick="lbookCmd('ff')" title="Вперёд 30 сек">+30с</button>
     </div>
 
     <!-- Выбор папки на microSD или USB -->
@@ -2190,6 +2320,10 @@ async function loadPinsForm() {
     setChk('p_sdShared', p.sdShared);
     setVal('p_sdCs', p.sdCs); setVal('p_sdSck', p.sdSck);
     setVal('p_sdMosi', p.sdMosi); setVal('p_sdMiso', p.sdMiso);
+    setVal('p_touchType', p.touchType ?? 0);
+    setVal('p_touchCs', p.touchCs ?? -1); setVal('p_touchMiso', p.touchMiso ?? -1);
+    setVal('p_touchIrq', p.touchIrq ?? -1); setVal('p_touchSda', p.touchSda ?? -1);
+    setVal('p_touchScl', p.touchScl ?? -1); setVal('p_touchRst', p.touchRst ?? -1);
     setChk('p_enc1En', p.enc1En); setVal('p_enc1Clk', p.enc1Clk);
     setVal('p_enc1Dt', p.enc1Dt); setVal('p_enc1Sw', p.enc1Sw);
     setVal('p_enc1Steps', p.enc1Steps); setChk('p_enc1Rev', p.enc1Rev);
@@ -2212,7 +2346,8 @@ async function savePinsForm() {
   const numIds = ['tftType','tftFreqMhz','tftCs','tftDc','tftRst','tftBlk','tftSclk','tftMosi',
     'i2sBclk','i2sLrc','i2sDout','ampPin','sdCs','sdSck','sdMosi','sdMiso',
     'enc1Clk','enc1Dt','enc1Sw','enc1Steps','enc2Clk','enc2Dt','enc2Sw',
-    'btnUp','btnDown','btnOk','btnPwr','irPin','ledPin'];
+    'btnUp','btnDown','btnOk','btnPwr','irPin','ledPin',
+    'touchType','touchCs','touchMiso','touchIrq','touchSda','touchScl','touchRst'];
   const chkIds = ['tftInvert','tftRgb','ampEn','ampHigh','sdShared','enc1En','enc1Rev','enc2En','enc2Rev','irEn'];
   numIds.forEach(k => b.set(k, $('p_' + k).value));
   chkIds.forEach(k => b.set(k, $('p_' + k).checked ? '1' : '0'));
@@ -2394,7 +2529,8 @@ async function exportPinsJson() {
   const numIds = ['tftType','tftFreqMhz','tftCs','tftDc','tftRst','tftBlk','tftSclk','tftMosi',
     'i2sBclk','i2sLrc','i2sDout','ampPin','sdCs','sdSck','sdMosi','sdMiso',
     'enc1Clk','enc1Dt','enc1Sw','enc1Steps','enc2Clk','enc2Dt','enc2Sw',
-    'btnUp','btnDown','btnOk','btnPwr','irPin','ledPin'];
+    'btnUp','btnDown','btnOk','btnPwr','irPin','ledPin',
+    'touchType','touchCs','touchMiso','touchIrq','touchSda','touchScl','touchRst'];
   const chkIds = ['tftInvert','tftRgb','ampEn','ampHigh','sdShared','enc1En','enc1Rev','enc2En','enc2Rev','irEn'];
   const obj = { format: 'wifi_radio_pins_v1' };
   numIds.forEach(k => obj[k] = Number($('p_' + k).value));
@@ -2680,10 +2816,47 @@ function populateRadioGenres() {
   else sel.value = '';
 }
 
+let radioExpandedIdx = -1;
+let radioLogoMenuOpen = false;
+let radioLogoMsg = '';
+function toggleRadioMenu(ev, idx) {
+  if (ev) ev.stopPropagation();
+  if (radioExpandedIdx === idx) {
+    radioExpandedIdx = -1;
+    radioLogoMenuOpen = false;
+    radioLogoMsg = '';
+  } else {
+    radioExpandedIdx = idx;
+    radioLogoMenuOpen = false;
+    radioLogoMsg = '';
+  }
+  renderRadioList(true);
+}
+function toggleRadioLogoSub(ev) {
+  if (ev) ev.stopPropagation();
+  radioLogoMenuOpen = !radioLogoMenuOpen;
+  radioLogoMsg = '';
+  renderRadioList(true);
+}
+function moveStationKeepOpen(idx, dir) {
+  const target = idx + dir;
+  if (target < 0 || target >= radioCache.length) return;
+  radioExpandedIdx = target;
+  moveStation(idx, dir);
+}
+function confirmDelStation(idx) {
+  const st = radioCache[idx];
+  const nm = st ? st.name : ('#' + (idx + 1));
+  if (!confirm(`Удалить радиостанцию «${nm}»?`)) return;
+  radioExpandedIdx = -1;
+  radioLogoMenuOpen = false;
+  delStation(idx);
+}
+
 function renderRadioList(force) {
   const q = ($('radioFilterInput').value || '').trim().toLowerCase();
   const gf = $('radioGenreFilter') ? $('radioGenreFilter').value : '';
-  const sig = JSON.stringify([q, gf, radioStandby, activeMode === 'radio' ? radioCurrent : -1, radioCache]);
+  const sig = JSON.stringify([q, gf, radioStandby, activeMode === 'radio' ? radioCurrent : -1, radioExpandedIdx, radioLogoMenuOpen, radioLogoMsg, radioCache]);
   if (!force && sig === lastRadioSig) return;
   lastRadioSig = sig;
 
@@ -2696,25 +2869,52 @@ function renderRadioList(force) {
     if (gf && gf !== '__FAV__' && (st.genre || '').toLowerCase() !== gf.toLowerCase()) return;
     if (q && !(st.name || '').toLowerCase().includes(q) && !(st.genre || '').toLowerCase().includes(q)) return;
     shown++;
-    const active = (!radioStandby && activeMode === 'radio' && idx === radioCurrent) ? '<span class="active-badge">●</span>' : '';
+    const isPlaying = (!radioStandby && activeMode === 'radio' && idx === radioCurrent);
+    const active = isPlaying ? '<span class="active-badge">●</span>' : '';
     const isFav = !!st.fav;
-    const favMark = isFav ? '<span style="color:#facc15;margin-right:4px;">★</span>' : '';
-    const gBadge = st.genre
-      ? `<span onclick="openGenrePicker(event, ${idx})" title="Нажмите, чтобы выбрать жанр" style="cursor:pointer;display:inline-block;margin-left:6px;padding:1px 6px;border-radius:6px;background:#1e3a5f;color:#7dd3fc;font-size:0.7rem;font-weight:600;vertical-align:middle;">${escapeHtml(st.genre)} ▾</span>`
-      : `<span onclick="openGenrePicker(event, ${idx})" title="Выбрать жанр" style="cursor:pointer;display:inline-block;margin-left:6px;padding:1px 5px;border-radius:6px;border:1px dashed #334155;color:#64748b;font-size:0.68rem;vertical-align:middle;">+ жанр ▾</span>`;
+    const isOpen = (radioExpandedIdx === idx);
+    const gSub = st.genre
+      ? `<span style="display:inline-block;padding:1px 6px;border-radius:5px;background:#1a3152;color:#7dd3fc;font-size:0.7rem;font-weight:600;">${escapeHtml(st.genre)}</span>`
+      : '';
+    const logoImg = st.logo
+      ? `<img src="/api/station/logo?h=${escapeHtml(st.logo)}&v=${logoCacheBust}" alt="" style="width:32px;height:32px;border-radius:7px;object-fit:cover;flex-shrink:0;background:#0b1424;border:1px solid #22385c;" onerror="this.style.display='none'">`
+      : '';
+    const rowStyle = isPlaying
+      ? 'padding:7px 6px 7px 8px; min-height:44px; border-left:3px solid #38bdf8; background:rgba(56,189,248,0.08); border-radius:8px; margin:2px 0;'
+      : 'padding:7px 2px; min-height:44px;';
     html += `
-      <div class="station-item">
-        <div class="st-info">
-          <div class="st-name">${idx + 1}. ${favMark}${escapeHtml(st.name)}${gBadge}${active}</div>
-          <div class="st-url">${escapeHtml(st.url)}</div>
+      <div class="station-item" style="${rowStyle}${isOpen ? ' border-bottom:none;' : ''}">
+        <div onclick="playStation(${idx})" style="display:flex; align-items:center; gap:8px; flex:1; min-width:0; cursor:pointer;">
+          ${logoImg}
+          <div class="st-info">
+            <div class="st-name" style="font-size:0.9rem;">${idx + 1}. ${escapeHtml(st.name)}${active}</div>
+            ${gSub ? `<div style="margin-top:2px;">${gSub}</div>` : ''}
+          </div>
         </div>
-        <div class="st-actions">
-          ${canSort ? `<button class="sec-btn" style="padding:0 7px; min-height:38px; min-width:30px; font-size:0.75rem;" title="Выше" ${idx === 0 ? 'disabled' : ''} onclick="moveStation(${idx}, -1)">▲</button><button class="sec-btn" style="padding:0 7px; min-height:38px; min-width:30px; font-size:0.75rem;" title="Ниже" ${idx === radioCache.length - 1 ? 'disabled' : ''} onclick="moveStation(${idx}, 1)">▼</button>` : ''}
-          <button class="fav ${isFav ? 'on' : ''}" title="${isFav ? 'Убрать из избранного' : 'В избранное'}" onclick="toggleFavStation(${idx}, ${isFav ? 0 : 1})">${isFav ? '★' : '☆'}</button>
-          <button class="play" onclick="playStation(${idx})">▶</button>
-          <button class="del" onclick="delStation(${idx})">✕</button>
+        <div class="st-actions" style="gap:5px;">
+          <button class="fav ${isFav ? 'on' : ''}" style="padding:0; width:34px; min-height:34px; font-size:0.9rem;" title="${isFav ? 'Убрать из избранного' : 'В избранное'}" onclick="toggleFavStation(${idx}, ${isFav ? 0 : 1})">${isFav ? '★' : '☆'}</button>
+          <button class="sec-btn" style="padding:0; width:34px; min-height:34px; font-size:1.05rem; ${isOpen ? 'background:#274470;color:#7dd3fc;' : ''}" title="Действия со станцией" onclick="toggleRadioMenu(event, ${idx})">⋮</button>
         </div>
       </div>`;
+    if (isOpen) {
+      html += `
+      <div style="padding:6px 8px 8px; margin-bottom:5px; background:#0d1a2e; border:1px solid #22385c; border-radius:9px;">
+        <div class="st-url" style="margin-bottom:6px; font-size:0.73rem;">${escapeHtml(st.url)}</div>
+        <div style="display:flex; gap:5px; flex-wrap:nowrap; align-items:center;">
+          ${canSort ? `<button class="sec-btn" style="padding:0; width:36px; min-height:32px; font-size:0.82rem; flex-shrink:0;" title="Переместить выше" ${idx === 0 ? 'disabled' : ''} onclick="moveStationKeepOpen(${idx}, -1)">▲</button><button class="sec-btn" style="padding:0; width:36px; min-height:32px; font-size:0.82rem; flex-shrink:0;" title="Переместить ниже" ${idx === radioCache.length - 1 ? 'disabled' : ''} onclick="moveStationKeepOpen(${idx}, 1)">▼</button>` : ''}
+          <button class="sec-btn" style="flex:1; min-width:0; padding:4px 6px; min-height:32px; font-size:0.77rem; white-space:nowrap;" onclick="openGenrePicker(event, ${idx})">🏷 Жанр</button>
+          <button class="sec-btn" style="flex:1; min-width:0; padding:4px 6px; min-height:32px; font-size:0.77rem; white-space:nowrap; ${radioLogoMenuOpen ? 'background:#274470;color:#7dd3fc;' : ''}" onclick="toggleRadioLogoSub(event)">🖼 Лого</button>
+          <button class="del" style="padding:0; width:36px; min-height:32px; font-size:0.86rem; flex-shrink:0;" title="Удалить станцию" onclick="confirmDelStation(${idx})">✕</button>
+        </div>
+        ${radioLogoMenuOpen ? `
+        <div style="display:flex; gap:5px; margin-top:6px; padding-top:6px; border-top:1px solid #1d3252;">
+          <button class="sec-btn" style="flex:1; padding:5px 6px; min-height:32px; font-size:0.76rem; white-space:nowrap;" onclick="pickStationLogoFile(${idx})">📂 Файл</button>
+          <button class="ok" style="flex:1; padding:5px 6px; min-height:32px; font-size:0.76rem; white-space:nowrap;" onclick="searchStationLogoBtn(${idx})">🔍 Найти</button>
+          <button class="del" style="padding:5px 9px; min-height:32px; font-size:0.76rem; white-space:nowrap;" ${st.logo ? '' : 'disabled'} onclick="deleteStationLogoBtn(${idx})">🗑 Убрать</button>
+        </div>` : ''}
+        ${radioLogoMsg ? `<div style="margin-top:5px; font-size:0.76rem; color:#bae6fd;">${escapeHtml(radioLogoMsg)}</div>` : ''}
+      </div>`;
+    }
   });
   $('stCount').textContent = (gf || q) ? `${shown} / ${radioCache.length}` : radioCache.length;
   list.innerHTML = html || '<div class="st-url">Станции не найдены</div>';
@@ -3126,6 +3326,31 @@ async function fetchState() {
     }
     if ($('alarmRingBanner')) $('alarmRingBanner').style.display = data.alarmRinging ? 'flex' : 'none';
     if ($('nextAlarmBadge')) $('nextAlarmBadge').textContent = data.nextAlarm ? `${data.nextAlarm} ▼` : '▼';
+    if ($('mqttStatusBadge')) {
+      const mText = !data.mqttEnabled ? 'выкл' : (data.mqttConnected ? '● онлайн' : '○ нет связи');
+      $('mqttStatusBadge').textContent = `${mText} ▼`;
+      $('mqttStatusBadge').style.color = !data.mqttEnabled ? '' : (data.mqttConnected ? '#4ade80' : '#fbbf24');
+    }
+    if ($('recBtn')) {
+      const canRec = !data.standby && activeMode === 'radio' && !!data.sdMounted;
+      $('recBtn').style.display = canRec ? 'inline-flex' : 'none';
+      if (canRec) {
+        if (data.recActive) {
+          const mb = (data.recKB >= 1024) ? ((data.recKB / 1024).toFixed(1) + ' МБ') : (data.recKB + ' КБ');
+          $('recBtn').textContent = `⏹ ${fmtSec(data.recSec || 0)} · ${mb}`;
+          $('recBtn').style.background = '#dc2626';
+          $('recBtn').style.borderColor = '#f87171';
+          $('recBtn').style.color = '#ffffff';
+          $('recBtn').title = 'Остановить запись: /Records/' + (data.recFile || '');
+        } else {
+          $('recBtn').textContent = '⏺ REC';
+          $('recBtn').style.background = '#1a3152';
+          $('recBtn').style.borderColor = '#2e5284';
+          $('recBtn').style.color = '#cbd5e1';
+          $('recBtn').title = 'Записать эфир на microSD в /Records/';
+        }
+      }
+    }
     if ($('sysChipTemp') && data.chipTemp !== undefined) $('sysChipTemp').textContent = `${Number(data.chipTemp).toFixed(1)} °C`;
     if ($('sysCpuLoad') && data.cpu0 !== undefined) $('sysCpuLoad').textContent = `Core0: ${data.cpu0}% · Core1: ${data.cpu1}%`;
     if ($('sysDram') && data.freeDram !== undefined) {
@@ -3187,12 +3412,22 @@ async function fetchState() {
       ampBtn.style.display = 'none';
     }
 
-    const aYandex = (activeMode === 'yandex');
-    const aMailru = (activeMode === 'mailru');
-    const aLocal  = (activeMode === 'mp3');
-    $('ymControls').className  = (!specialView && !data.standby && aYandex) ? 'ctrl-bar show' : 'ctrl-bar';
-    $('mrControls').className  = (!specialView && !data.standby && aMailru) ? 'ctrl-bar show' : 'ctrl-bar';
-    $('mp3Controls').className = (!specialView && !data.standby && aLocal)  ? 'ctrl-bar show' : 'ctrl-bar';
+    const aYandex  = (activeMode === 'yandex');
+    const aMailru  = (activeMode === 'mailru');
+    const aLocal   = (activeMode === 'mp3');
+    const aPodcast = (activeMode === 'podcast');
+    const aBook    = (activeMode === 'book');
+    const aLbook   = (activeMode === 'lbook');
+    const aStaroe  = (activeMode === 'staroe');
+    const aTorrent = (activeMode === 'torrent');
+    $('ymControls').className     = (!specialView && !data.standby && aYandex)  ? 'ctrl-bar show' : 'ctrl-bar';
+    $('mrControls').className     = (!specialView && !data.standby && aMailru)  ? 'ctrl-bar show' : 'ctrl-bar';
+    $('mp3Controls').className    = (!specialView && !data.standby && aLocal)   ? 'ctrl-bar show' : 'ctrl-bar';
+    $('podControls').className    = (!specialView && !data.standby && aPodcast) ? 'ctrl-bar show' : 'ctrl-bar';
+    $('bookControls').className   = (!specialView && !data.standby && aBook)    ? 'ctrl-bar show' : 'ctrl-bar';
+    $('lbookControls').className  = (!specialView && !data.standby && aLbook)   ? 'ctrl-bar show' : 'ctrl-bar';
+    $('staroeControls').className = (!specialView && !data.standby && aStaroe)  ? 'ctrl-bar show' : 'ctrl-bar';
+    $('torrControls').className   = (!specialView && !data.standby && aTorrent) ? 'ctrl-bar show' : 'ctrl-bar';
 
     $('localRescanBtn').title = localIsUsb ? 'Пересканировать USB' : 'Пересканировать microSD';
     $('localRescanBtn').innerHTML =
@@ -3201,6 +3436,11 @@ async function fetchState() {
     setPauseBtnState('ymPauseBtn', data.paused);
     setPauseBtnState('mrPauseBtn', data.paused);
     setPauseBtnState('mp3PauseBtn', data.paused);
+    setPauseBtnState('podPlayBtn', data.paused);
+    setPauseBtnState('bookPlayBtn', data.paused);
+    setPauseBtnState('lbookPlayBtn', data.paused);
+    setPauseBtnState('staroePauseBtn', data.paused);
+    setPauseBtnState('torrPauseBtn', data.paused);
     $('mrShufBtn').className  = 'ctrl-shuf' + (data.mrShuffle ? ' on' : '');
     $('mp3ShufBtn').className = 'ctrl-shuf' + (data.sdShuffle ? ' on-wa' : '');
 
@@ -3247,11 +3487,12 @@ async function fetchState() {
     if (vStaroe && !specialView) {
       if (!staroeListLoaded) loadStaroeList();
       const pw = $('srProgWrap');
-      if (pw) pw.style.display = (activeMode === 'staroe' && data.staroeIsArch && data.staroeDuration > 0) ? 'block' : 'none';
-      if (data.staroeDuration > 0 && $('srProgFill')) {
-        $('srProgFill').style.width = Math.min(100, Math.round((data.staroeElapsed * 100) / data.staroeDuration)) + '%';
-        $('srTimeCur').textContent = fmtSec(data.staroeElapsed);
-        $('srTimeDur').textContent = fmtSec(data.staroeDuration);
+      const showSrProg = (activeMode === 'staroe' && data.staroeIsArch && (data.staroeDuration > 0 || data.staroeElapsed > 0));
+      if (pw) pw.style.display = showSrProg ? 'block' : 'none';
+      if (showSrProg) {
+        if ($('srProgFill')) $('srProgFill').style.width = (data.staroeDuration > 0 ? Math.min(100, Math.round((data.staroeElapsed * 100) / data.staroeDuration)) : 0) + '%';
+        if ($('srTimeCur')) $('srTimeCur').textContent = fmtSec(data.staroeElapsed || 0);
+        if ($('srTimeDur')) $('srTimeDur').textContent = data.staroeDuration > 0 ? fmtSec(data.staroeDuration) : '--:--';
       }
     }
     const actLocBtn = $('btnActivateLocal');
@@ -3941,15 +4182,18 @@ async function searchRadioBrowser(forcedTag) {
     url: (s.url_resolved || s.url || '').trim(),
     cc: s.countrycode || '',
     codec: s.codec || '',
-    br: s.bitrate || 0
+    br: s.bitrate || 0,
+    favicon: (s.favicon || '').trim()
   }));
   if (stEl) stEl.textContent = rbItems.length
-    ? `Найдено: ${rbItems.length} (▶ — послушать сразу, ＋ — добавить в список)`
+    ? `Найдено: ${rbItems.length} (▶ — послушать сразу, ＋ — добавить в список с логотипом)`
     : 'Ничего не найдено. Попробуйте другой запрос или «Все страны».';
   if (resEl) {
     resEl.innerHTML = rbItems.map((it, i) => {
       const meta = [it.cc, it.codec, it.br ? (it.br + 'k') : ''].filter(Boolean).join(' · ');
+      const favImg = it.favicon ? `<img src="${escapeHtml(it.favicon)}" alt="" style="width:30px;height:30px;border-radius:6px;object-fit:cover;flex-shrink:0;background:#0b1424;" onerror="this.style.display='none'">` : '';
       return `<div class="st-item" style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+        ${favImg}
         <div style="min-width:0;flex:1;overflow:hidden;">
           <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(it.name)}</div>
           <div class="st-url" style="font-size:0.75rem;">${escapeHtml(meta || it.url)}</div>
@@ -3974,9 +4218,143 @@ async function addRadioBrowser(i, btn) {
   const it = rbItems[i];
   if (!it) return;
   await fetch(`/api/add?name=${encodeURIComponent(it.name)}&url=${encodeURIComponent(it.url)}`, { method: 'POST' });
+  if (it.favicon) {
+    uploadLogoFromUrlToEsp(it.favicon, 'url=' + encodeURIComponent(it.url)).catch(() => {});
+  }
   if (btn) { btn.textContent = '✓'; btn.disabled = true; }
+  logoCacheBust = Date.now();
   lastRadioSig = '';
   fetchState();
+}
+
+let logoCacheBust = 1;
+let logoPickStationIdx = -1;
+function resizeImageToJpegBlob(imgOrFile) {
+  return new Promise((resolve, reject) => {
+    const draw = (img) => {
+      try {
+        const c = document.createElement('canvas');
+        c.width = 128; c.height = 128;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#0d0d0f';
+        ctx.fillRect(0, 0, 128, 128);
+        const scale = Math.min(128 / img.width, 128 / img.height);
+        const w = img.width * scale, h = img.height * scale;
+        ctx.drawImage(img, (128 - w) / 2, (128 - h) / 2, w, h);
+        c.toBlob((blob) => blob ? resolve(blob) : reject(new Error('toBlob failed')), 'image/jpeg', 0.82);
+      } catch (e) { reject(e); }
+    };
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => draw(img);
+    img.onerror = () => reject(new Error('Image load failed'));
+    if (typeof imgOrFile === 'string') img.src = imgOrFile;
+    else img.src = URL.createObjectURL(imgOrFile);
+  });
+}
+async function uploadLogoBlobToEsp(blob, queryStr) {
+  if (!blob || blob.size > 32768) throw new Error('Too big');
+  const fd = new FormData();
+  fd.append('file', blob, 'logo.jpg');
+  const r = await fetch('/api/station/logo?' + queryStr, { method: 'POST', body: fd });
+  return r.ok;
+}
+async function uploadLogoFromUrlToEsp(imgUrl, queryStr) {
+  let blob = null;
+  try {
+    blob = await resizeImageToJpegBlob('/api/logo/proxy?url=' + encodeURIComponent(imgUrl));
+  } catch (_) {
+    blob = await resizeImageToJpegBlob(imgUrl);
+  }
+  return await uploadLogoBlobToEsp(blob, queryStr);
+}
+function pickStationLogoFile(idx) {
+  logoPickStationIdx = idx;
+  $('stationLogoFileIn').click();
+}
+async function searchStationLogoBtn(idx) {
+  radioLogoMsg = 'Ищу логотип в Radio Browser...';
+  renderRadioList(true);
+  const ok = await findAndUploadLogoForStation(idx);
+  radioLogoMsg = ok ? '✅ Логотип найден и сохранён!' : '❌ Не найден в Radio Browser — загрузите через «📂 Файл».';
+  renderRadioList(true);
+}
+async function deleteStationLogoBtn(idx) {
+  await fetch('/api/station/logo/del?id=' + idx, { method: 'POST' });
+  logoCacheBust = Date.now();
+  radioLogoMsg = 'Логотип удалён.';
+  lastStationsVer = -1;
+  lastRadioSig = '';
+  fetchState();
+}
+async function onStationLogoFilePicked(inp) {
+  const f = inp && inp.files && inp.files[0];
+  inp.value = '';
+  if (!f || logoPickStationIdx < 0) return;
+  radioLogoMsg = 'Сжимаю и сохраняю логотип...';
+  renderRadioList(true);
+  try {
+    const blob = await resizeImageToJpegBlob(f);
+    const ok = await uploadLogoBlobToEsp(blob, 'id=' + logoPickStationIdx);
+    radioLogoMsg = ok ? '✅ Логотип сохранён!' : '❌ Ошибка сохранения логотипа на ESP32';
+    if (ok) { logoCacheBust = Date.now(); lastStationsVer = -1; lastRadioSig = ''; fetchState(); }
+    else renderRadioList(true);
+  } catch (e) {
+    radioLogoMsg = '❌ Не удалось обработать картинку';
+    renderRadioList(true);
+  }
+}
+async function findAndUploadLogoForStation(idx) {
+  const st = radioCache[idx];
+  if (!st) return false;
+  const mirrors = [
+    'https://de1.api.radio-browser.info',
+    'https://fi1.api.radio-browser.info',
+    'https://at1.api.radio-browser.info'
+  ];
+  const clean = (st.name || '').replace(/\([^)]*\)/g, ' ').replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
+  const words = clean.split(' ').filter(Boolean);
+  const queries = [clean];
+  if (words.length > 2) queries.push(words.slice(0, 2).join(' '));
+  if (words.length > 1) queries.push(words[0]);
+
+  for (const qText of queries) {
+    if (!qText) continue;
+    let arr = null;
+    for (const host of mirrors) {
+      try {
+        const r = await fetch(`${host}/json/stations/search?name=${encodeURIComponent(qText)}&limit=8&hidebroken=true&order=clickcount&reverse=true`);
+        if (r.ok) { arr = await r.json(); break; }
+      } catch (_) {}
+    }
+    if (!Array.isArray(arr) || !arr.length) continue;
+    for (const it of arr) {
+      if (it.favicon && it.favicon.startsWith('http')) {
+        try {
+          if (await uploadLogoFromUrlToEsp(it.favicon, 'id=' + idx)) {
+            logoCacheBust = Date.now();
+            lastStationsVer = -1;
+            lastRadioSig = '';
+            fetchState();
+            return true;
+          }
+        } catch (_) {}
+      }
+    }
+  }
+  return false;
+}
+async function autoMatchAllLogos(btn) {
+  if (!radioCache.length) return;
+  if (!confirm(`Подобрать логотипы через Radio Browser для всех станций (${radioCache.length} шт.)?`)) return;
+  const orig = btn ? btn.textContent : '';
+  let okCnt = 0;
+  for (let i = 0; i < radioCache.length; i++) {
+    if (btn) btn.textContent = `✨ ${i + 1}/${radioCache.length}`;
+    if (await findAndUploadLogoForStation(i)) okCnt++;
+  }
+  if (btn) btn.textContent = orig;
+  alert(`Готово! Загружено логотипов: ${okCnt} из ${radioCache.length}`);
 }
 async function setStationGenre(idx, g) {
   const st = radioCache[idx];
@@ -5092,6 +5470,32 @@ async function torrAddMagnet() {
     if ($('torrMsg')) $('torrMsg').textContent = d.err ? ('❌ ' + d.err) : '✅ Раздача добавлена!';
   });
 }
+async function torrUploadFile(inp) {
+  const f = inp && inp.files && inp.files[0];
+  if (!f) return;
+  if (f.size > 262144) {
+    if ($('torrMsg')) $('torrMsg').textContent = '❌ Файл .torrent слишком большой (>256 КБ)';
+    inp.value = '';
+    return;
+  }
+  if ($('torrMsg')) $('torrMsg').textContent = 'Отправляю ' + f.name + ' в TorrServer...';
+  const fd = new FormData();
+  fd.append('file', f, f.name);
+  try {
+    const r = await fetch('/api/torr/upload', { method: 'POST', body: fd });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      if ($('torrMsg')) $('torrMsg').textContent = '❌ ' + (d.err || 'Ошибка загрузки .torrent');
+    } else {
+      torrPollResult((res) => {
+        if ($('torrMsg')) $('torrMsg').textContent = res.err ? ('❌ ' + res.err) : '✅ .torrent загружен и открыт!';
+      });
+    }
+  } catch (_) {
+    if ($('torrMsg')) $('torrMsg').textContent = '❌ Сетевая ошибка при отправке .torrent';
+  }
+  inp.value = '';
+}
 async function torrOpen(hash, playIdx) {
   if ($('torrMsg')) $('torrMsg').textContent = 'Получаю список треков раздачи...';
   const r = await fetch('/api/torr/open', { method: 'POST', body: new URLSearchParams({ hash, playIdx: String(playIdx) }) });
@@ -5176,6 +5580,142 @@ async function triggerPwaInstall() {
     hint.innerHTML = '<b>ПК (Chrome / Edge):</b> нажмите меню <b>«⋮»</b> → <b>«Сохранить и поделиться»</b> → <b>«Установить страницу как приложение»</b> (или «Создать ярлык» с галочкой «Открывать в отдельном окне»).';
   }
   hint.style.display = (hint.style.display === 'block') ? 'none' : 'block';
+}
+
+let mqttFormLoaded = false;
+async function loadMqttForm() {
+  try {
+    const r = await fetch('/api/mqtt', { cache: 'no-store' });
+    if (!r.ok) return;
+    const d = await r.json();
+    if ($('mqttEnabled')) $('mqttEnabled').checked = !!d.enabled;
+    if ($('mqttHaDisc')) $('mqttHaDisc').checked = (d.haDiscovery !== false);
+    if ($('mqttHost')) $('mqttHost').value = d.host || '';
+    if ($('mqttPort')) $('mqttPort').value = String(d.port || 1883);
+    if ($('mqttUser')) $('mqttUser').value = d.user || '';
+    if ($('mqttPass')) {
+      $('mqttPass').value = '';
+      $('mqttPass').placeholder = d.hasPass ? '•••••••• (оставьте пустым чтобы не менять)' : 'Пароль (если есть)';
+    }
+    if ($('mqttTopic')) $('mqttTopic').value = d.topic || 'winegret';
+    if ($('mqttFormMsg')) $('mqttFormMsg').textContent = 'Статус: ' + (d.status || (d.connected ? 'Подключён' : 'Отключён'));
+    mqttFormLoaded = true;
+  } catch (_) {}
+}
+async function saveMqttForm() {
+  const b = new URLSearchParams();
+  b.set('enabled', ($('mqttEnabled') && $('mqttEnabled').checked) ? '1' : '0');
+  b.set('haDiscovery', ($('mqttHaDisc') && $('mqttHaDisc').checked) ? '1' : '0');
+  b.set('host', ($('mqttHost')?.value || '').trim());
+  b.set('port', ($('mqttPort')?.value || '1883').trim());
+  b.set('user', ($('mqttUser')?.value || '').trim());
+  const p = $('mqttPass')?.value || '';
+  b.set('pass', p.length ? p : '__keep__');
+  b.set('topic', ($('mqttTopic')?.value || 'winegret').trim() || 'winegret');
+  if ($('mqttFormMsg')) $('mqttFormMsg').textContent = 'Сохранение...';
+  try {
+    const r = await fetch('/api/mqtt', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: b.toString() });
+    if (r.ok) {
+      if ($('mqttFormMsg')) $('mqttFormMsg').textContent = 'Сохранено! Обновляю статус подключения...';
+      setTimeout(() => { loadMqttForm(); fetchState(); }, 1200);
+    }
+  } catch (_) {
+    if ($('mqttFormMsg')) $('mqttFormMsg').textContent = 'Ошибка сохранения MQTT';
+  }
+}
+
+let dlnaCurSrv = -1;
+let dlnaPollT = null;
+async function loadDlnaCfg() {
+  try {
+    const r = await fetch('/api/dlna/cfg', { cache: 'no-store' });
+    if (!r.ok) return;
+    const d = await r.json();
+    if ($('dlnaDmrEn')) $('dlnaDmrEn').checked = !!d.dmrEnabled;
+    if ($('dlnaStatusBadge')) $('dlnaStatusBadge').textContent = d.dmrEnabled ? 'DMR вкл ▼' : '▼';
+  } catch (_) {}
+}
+async function saveDlnaCfg() {
+  const en = $('dlnaDmrEn') && $('dlnaDmrEn').checked ? '1' : '0';
+  await fetch('/api/dlna/cfg', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'dmrEnabled=' + en });
+  if ($('dlnaStatusBadge')) $('dlnaStatusBadge').textContent = en === '1' ? 'DMR вкл ▼' : '▼';
+  if ($('dlnaMsg')) $('dlnaMsg').textContent = en === '1' ? 'DLNA-рендерер включён! Ищите «Радио Wiнегрет» в BubbleUPnP / Hi-Fi Cast.' : 'DLNA-рендерер выключен.';
+}
+function dlnaPoll(onDone) {
+  if (dlnaPollT) clearTimeout(dlnaPollT);
+  let tries = 0;
+  const tick = async () => {
+    tries++;
+    try {
+      const r = await fetch('/api/dlna/res', { cache: 'no-store' });
+      if (r.ok) {
+        const d = await r.json();
+        if (d.done && !d.busy) { onDone(d); return; }
+      }
+    } catch (_) {}
+    if (tries < 30) dlnaPollT = setTimeout(tick, 400);
+  };
+  dlnaPollT = setTimeout(tick, 400);
+}
+async function dlnaDiscover() {
+  if ($('dlnaMsg')) $('dlnaMsg').textContent = 'Ищу DLNA-серверы в локальной сети (2–3 сек)...';
+  await fetch('/api/dlna/discover', { method: 'POST' });
+  dlnaPoll((d) => {
+    const arr = d.servers || [];
+    if ($('dlnaMsg')) $('dlnaMsg').textContent = arr.length ? `Найдено серверов: ${arr.length}` : (d.err || 'DLNA-серверы не найдены');
+    const sb = $('dlnaServersBox');
+    if (sb) {
+      sb.style.display = arr.length ? 'block' : 'none';
+      sb.innerHTML = arr.map(s => `<div class="station-item"><div class="st-info"><div class="st-name">🖥 ${escapeHtml(s.name)}</div></div><button class="play" onclick="dlnaBrowse(${s.idx},'0')">Открыть</button></div>`).join('');
+    }
+  });
+}
+async function dlnaBrowse(srvIdx, objId) {
+  dlnaCurSrv = srvIdx;
+  if ($('dlnaMsg')) $('dlnaMsg').textContent = 'Загружаю папку DLNA...';
+  await fetch('/api/dlna/browse', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: `srv=${srvIdx}&id=${encodeURIComponent(objId)}` });
+  dlnaPoll((d) => {
+    const arr = d.entries || [];
+    if ($('dlnaMsg')) $('dlnaMsg').textContent = d.err ? ('❌ ' + d.err) : `Элементов: ${arr.length}`;
+    const eb = $('dlnaEntriesBox');
+    if (eb) {
+      eb.style.display = 'block';
+      let html = objId !== '0' ? `<div class="station-item"><div class="st-info"><div class="st-name">⬆ В корень сервера</div></div><button class="sec-btn" onclick="dlnaBrowse(${srvIdx},'0')">Корень</button></div>` : '';
+      html += arr.map(e => e.folder
+        ? `<div class="station-item"><div class="st-info"><div class="st-name">📁 ${escapeHtml(e.title)}</div></div><button class="sec-btn" onclick="dlnaBrowse(${srvIdx},'${escapeHtml(e.id)}')">Открыть</button></div>`
+        : `<div class="station-item"><div class="st-info"><div class="st-name">🎵 ${escapeHtml(e.title)}</div></div><button class="play" onclick="dlnaPlay('${escapeHtml(e.url)}','${escapeHtml(e.title)}','${escapeHtml(e.cover || '')}')">▶</button></div>`
+      ).join('');
+      eb.innerHTML = html || '<div class="card-desc">Папка пуста</div>';
+    }
+  });
+}
+async function dlnaPlay(url, title, cover) {
+  const b = new URLSearchParams({ url, title, cover });
+  await fetch('/api/dlna/play', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: b.toString() });
+  setTimeout(fetchState, 400);
+}
+
+async function startTouchCal() {
+  const r = await fetch('/api/touch/cal', { method: 'POST' });
+  alert(r.ok ? 'Калибровка запущена на экране радио! Нажмите на 4 крестика по очереди.' : 'Тачскрин XPT2046 не активен (сначала выберите XPT2046 и сохраните пины).');
+}
+
+function fmtSec(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sc = s % 60;
+  return h > 0
+    ? `${h}:${String(m).padStart(2, '0')}:${String(sc).padStart(2, '0')}`
+    : `${String(m).padStart(2, '0')}:${String(sc).padStart(2, '0')}`;
+}
+async function toggleRadioRec() {
+  try {
+    const r = await fetch('/api/rec/toggle', { method: 'POST' });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok && d.err) alert(d.err);
+    fetchState();
+  } catch (_) {}
 }
 
 fetchState();

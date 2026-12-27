@@ -203,11 +203,11 @@
 #ifndef BTN_PWR
 #define BTN_PWR               4     // Отдельная кнопка: Ждущий режим (часы + погода) <-> Вкл
 #endif
-#define BTN_DEBOUNCE_MS       35    // Антидребезг кнопок (мс)
+#define BTN_DEBOUNCE_MS       28    // Антидребезг кнопок (мс)
 #define BTN_REPEAT_DELAY_MS   380   // Пауза до автоповтора (мс)
 #define BTN_REPEAT_RATE_MS    140   // Интервал автоповтора в меню (мс)
 #define TRACK_LONG_PRESS_MS   550   // Долгое нажатие Prev/Next для смены трека или станции (мс)
-#define DOUBLE_TAP_MS         320   // Интервал двойного тапа Ввод (Меню) для добавления/удаления избранного (мс)
+#define DOUBLE_TAP_MS         480   // Интервал двойного тапа Ввод (Меню) для записи / избранного (мс)
 #define CONTEXT_LONG_PRESS_MS 650   // Долгое нажатие Ввод в плейлисте для контекстного меню (мс)
 #define RADIO_ACTION_LONG_MS  CONTEXT_LONG_PRESS_MS
 

@@ -560,6 +560,78 @@ public:
     return true;
   }
 
+  bool uploadTorrentFile(const uint8_t* data, size_t dataLen, const String& fileName, String& outHash) {
+    outHash = "";
+    if (!data || dataLen < 16) { lastError = "Пустой .torrent-файл"; return false; }
+    if (!ensureDetected()) return false;
+
+    String safeName = fileName.length() ? fileName : "upload.torrent";
+    safeName.replace("\"", "_");
+    safeName.replace("\r", "");
+    safeName.replace("\n", "");
+
+    const String boundary = "----WinegretTorrBoundary7MA4YWxk";
+    String head;
+    head += "--" + boundary + "\r\n";
+    head += "Content-Disposition: form-data; name=\"save\"\r\n\r\ntrue\r\n";
+    head += "--" + boundary + "\r\n";
+    head += "Content-Disposition: form-data; name=\"file\"; filename=\"" + safeName + "\"\r\n";
+    head += "Content-Type: application/x-bittorrent\r\n\r\n";
+    String tail = "\r\n--" + boundary + "--\r\n";
+
+    size_t totalLen = head.length() + dataLen + tail.length();
+    uint8_t* body = (uint8_t*)ps_malloc(totalLen);
+    if (!body) { lastError = "Недостаточно PSRAM для загрузки .torrent"; return false; }
+    memcpy(body, head.c_str(), head.length());
+    memcpy(body + head.length(), data, dataLen);
+    memcpy(body + head.length() + dataLen, tail.c_str(), tail.length());
+
+    const char* ep = isSilo ? "/api/torrents/upload" : "/torrent/upload";
+    String url = serverUrl + ep;
+    WiFiClient cli;
+    HTTPClient http;
+    http.setConnectTimeout(5000);
+    http.setTimeout(15000);
+    if (!http.begin(cli, url)) {
+      free(body);
+      lastError = "Неверный URL TorrServer";
+      return false;
+    }
+    String auth = buildAuthHeader();
+    if (auth.length() > 0) http.addHeader("Authorization", auth);
+    http.addHeader("Content-Type", "multipart/form-data; boundary=" + boundary);
+    int code = http.POST(body, totalLen);
+    String resp = (code >= 200 && code < 300) ? http.getString() : "";
+    http.end();
+
+    // Фоллбек на /torrent/upload, если Silo не поддерживает /api/torrents/upload
+    if ((code < 200 || code >= 300) && isSilo) {
+      WiFiClient cli2;
+      HTTPClient http2;
+      http2.setConnectTimeout(5000);
+      http2.setTimeout(15000);
+      if (http2.begin(cli2, serverUrl + "/torrent/upload")) {
+        if (auth.length() > 0) http2.addHeader("Authorization", auth);
+        http2.addHeader("Content-Type", "multipart/form-data; boundary=" + boundary);
+        code = http2.POST(body, totalLen);
+        if (code >= 200 && code < 300) resp = http2.getString();
+        http2.end();
+      }
+    }
+    free(body);
+
+    if (code < 200 || code >= 300) {
+      lastError = (code > 0) ? ("Ошибка загрузки .torrent: HTTP " + String(code)) : "TorrServer не отвечает";
+      return false;
+    }
+    outHash = extractFieldStr(resp.c_str(), resp.c_str() + resp.length(), "hash");
+    if (outHash.length() < 8) {
+      lastError = "TorrServer не вернул хэш после загрузки .torrent";
+      return false;
+    }
+    return true;
+  }
+
   bool removeTorrent(const String& hash) {
     if (hash.length() < 8) return false;
     if (!ensureDetected()) return false;
