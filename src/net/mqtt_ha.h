@@ -7,7 +7,7 @@
 #include <vector>
 
 // =========================================================================
-// Лёгкий MQTT 3.1.1 клиент + Home Assistant Auto-Discovery для Радио Wiнегрет
+// Лёгкий MQTT 3.1.1 клиент + Home Assistant Auto-Discovery для Радио Wинегрет
 // - Без внешних библиотек (работает на штатном WiFiClient, порт 1883 без TLS)
 // - 0 байт DRAM и 0 нагрузки на CPU, когда MQTT выключен
 // - Работает в фоновой задаче netBackgroundTask; команды выполняются в loop()
@@ -489,7 +489,7 @@ private:
 
     String dev;
     dev.reserve(220);
-    dev += "{\"ids\":[\"" + id + "\"],\"name\":\"Радио Wiнегрет\",\"mf\":\"DIY ESP32-S3\",\"mdl\":\"Wi-Fi Radio\"";
+    dev += "{\"ids\":[\"" + id + "\"],\"name\":\"Радио Wинегрет\",\"mf\":\"DIY ESP32-S3\",\"mdl\":\"Wi-Fi Radio\"";
     if (s.fwVersion.length()) dev += ",\"sw\":\"" + escJson_(s.fwVersion) + "\"";
     if (s.ipAddr.length()) dev += ",\"cu\":\"http://" + s.ipAddr + "/\"";
     dev += "}";

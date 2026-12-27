@@ -144,7 +144,7 @@ public:
       xml += "<specVersion><major>1</major><minor>0</minor></specVersion>";
       xml += "<device>";
       xml += "<deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType>";
-      xml += "<friendlyName>Радио Wiнегрет</friendlyName>";
+      xml += "<friendlyName>Радио Wинегрет</friendlyName>";
       xml += "<manufacturer>DIY ESP32-S3</manufacturer>";
       xml += "<modelName>Wi-Fi Radio Winegret</modelName>";
       xml += "<UDN>uuid:" + uuid_ + "</UDN>";

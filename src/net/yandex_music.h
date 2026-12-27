@@ -132,11 +132,21 @@ public:
   void saveToken(const String& newToken) {
     String normalized = newToken;
     normalized.trim();
-    // Если пользователь случайно вставил префикс "OAuth " или "access_token="
+    // Убираем обрамляющие кавычки/угловые скобки, если скопировали из чата/инструкции
+    while (normalized.length() >= 2 &&
+           ((normalized.startsWith("\"") && normalized.endsWith("\"")) ||
+            (normalized.startsWith("'") && normalized.endsWith("'")))) {
+      normalized = normalized.substring(1, normalized.length() - 1);
+      normalized.trim();
+    }
+    // Если пользователь вставил всю адресную строку вида https://music.yandex.ru/#access_token=y0_...&token_type=bearer
+    int tokPos = normalized.indexOf("access_token=");
+    if (tokPos >= 0) normalized = normalized.substring(tokPos + 13);
     if (normalized.startsWith("OAuth ")) normalized = normalized.substring(6);
-    if (normalized.startsWith("access_token=")) normalized = normalized.substring(13);
     int amp = normalized.indexOf('&');
     if (amp > 0) normalized = normalized.substring(0, amp);
+    int hash = normalized.indexOf('#');
+    if (hash > 0) normalized = normalized.substring(0, hash);
     normalized.trim();
 
     lockData();

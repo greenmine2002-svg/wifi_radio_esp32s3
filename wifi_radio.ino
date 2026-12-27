@@ -84,6 +84,7 @@ static void serviceSystemMonitor() {
 #include "src/ui/boot_xp.h"
 #include "src/ui/brand_logo_jpg.h"
 #include "src/skins/player_skins.h"
+#include "src/skins/custom_skin.h"
 
 // MbedTLS defaults to internal RAM; prefer PSRAM for TLS buffers to save 40-80 KB of internal DRAM.
 static void* tlsMbedtlsCalloc(size_t count, size_t size) {
@@ -131,7 +132,7 @@ MODE_LBOOK   = 6,
 MODE_STAROE  = 7,   // Старое Радио (staroeradio.ru / staroeradio.com: 3 эфира + архив 40 000+)
 MODE_TORRENT = 8    // Торрент-раздачи через TorrServer (HTTP стриминг + загрузка на SD)
 };
-static constexpr const char* FW_VERSION = "v39.19";
+static constexpr const char* FW_VERSION = "v39.20";
 static constexpr const char* GH_OTA_REPO = "greenmine2002-svg/wifi_radio_esp32s3";
 constexpr uint8_t SOURCE_SKIN_CURRENT = 255;
 enum UIState {
@@ -562,6 +563,11 @@ void drawToggleSwitch(int x, int y, bool enabled, bool selected);
 void loadEqualizerSettings();
 void saveEqualizerSettings();
 void applyEqualizerSettings();
+extern uint8_t radioPrebufPct;
+void loadAudioPrefs();
+void saveRadioPrebufPct();
+void flushVolumeSave();
+void serviceVolumeSave();
 void drawWifiApSettingsScreen();
 void drawStartupModeScreen();
 void drawAutoOffScreen();
@@ -756,13 +762,13 @@ static void setDefaultPinConfig(PinConfig &c) {
   c.irEn      = (ENABLE_IR_REMOTE != 0);
   c.irPin     = IR_RECEIVE_PIN;
   c.ledPin    = STANDBY_LED_PIN;
-  c.touchType = TOUCH_TYPE_NONE;
-  c.touchCs   = -1;
-  c.touchMiso = -1;
-  c.touchIrq  = -1;
-  c.touchSda  = -1;
-  c.touchScl  = -1;
-  c.touchRst  = -1;
+  c.touchType = (uint8_t)TOUCH_TYPE;
+  c.touchCs   = TOUCH_CS;
+  c.touchMiso = TOUCH_MISO;
+  c.touchIrq  = TOUCH_IRQ;
+  c.touchSda  = TOUCH_SDA;
+  c.touchScl  = TOUCH_SCL;
+  c.touchRst  = TOUCH_RST;
 }
 
 static void savePinConfig(const PinConfig &c) {
@@ -1957,6 +1963,7 @@ size_t        coverJpgLen      = 0;
 bool          coverJpgReady    = false;
 bool          hasCoverArt      = false;
 bool          coverRequestInFlight = false;
+volatile bool coverRestoreStationLogo = false;
 unsigned long radioCoverFallbackAtMs = 0;
 String        currentCoverUrl  = "";
 String        pendingCoverUrl  = "";
@@ -2778,9 +2785,13 @@ coverReqGen++;
 coverReqPending  = true;
 coverJpgReady    = false;
 coverRequestInFlight = false;
-hasCoverArt      = false;
-updateScreensaverCoverFromJpg(nullptr, 0);
-currentCoverUrl  = "";
+coverRestoreStationLogo = false;
+// В режиме Радио не стираем уже загруженный логотип станции, пока ищется обложка трека!
+if (!(activeMode == MODE_RADIO && currentCoverUrl.startsWith("/api/station/logo"))) {
+  hasCoverArt      = false;
+  updateScreensaverCoverFromJpg(nullptr, 0);
+  currentCoverUrl  = "";
+}
 coverNotBeforeMs = millis() + ((activeMode == MODE_MP3) ? 450UL : 1100UL);
 xSemaphoreGive(netMutex);
 }
@@ -4594,6 +4605,7 @@ xSemaphoreTake(netMutex, portMAX_DELAY);
 if (gen == coverReqGen) {
 coverLastQuery = "";
 coverRequestInFlight = false;
+if (activeMode == MODE_RADIO) coverRestoreStationLogo = true;
 }
 xSemaphoreGive(netMutex);
 }
@@ -4602,6 +4614,7 @@ xSemaphoreTake(netMutex, portMAX_DELAY);
 if (gen == coverReqGen) {
 coverLastQuery = "";
 coverRequestInFlight = false;
+if (activeMode == MODE_RADIO) coverRestoreStationLogo = true;
 }
 xSemaphoreGive(netMutex);
 }
@@ -5759,7 +5772,11 @@ if (activeMode == MODE_BOOK) {
     BookSkin::renderBookSkin(canvas, bs);
   }
 } else {
-  renderPlayerSkin(canvas, state);
+  if (state.skinId >= 100 && state.skinId < 100 + CustomSkin::MAX_SLOTS) {
+    CustomSkin::render(canvas, state);
+  } else {
+    renderPlayerSkin(canvas, state);
+  }
 }
 canvas.endWrite();
 drawRecBadgeOverlay();
@@ -8787,6 +8804,7 @@ if(next==(int)activeMode) return;
 switchMode((AppMode)next);
 }
 void enterStandby() {
+flushVolumeSave();
 if (radioRec.active) radioRec.stop();
 standbyWasPlaying = !audioPaused && (audio.isRunning() || activeMode == MODE_RADIO || (activeMode == MODE_BOOK && bookBusy) || (activeMode == MODE_YANDEX && ymBusy) || (activeMode == MODE_MAILRU && mrBusy));
 if (activeMode == MODE_BOOK && audio.isRunning() && bookSource.hasChapters()) {
@@ -8952,7 +8970,18 @@ needFullRedraw = true;
 }
 // --- Декодирование скачанной обложки ---
 void processReadyCover() {
-if (!netMutex || !coverJpgReady) return;
+if (!netMutex) return;
+if (coverRestoreStationLogo) {
+  coverRestoreStationLogo = false;
+  if (activeMode == MODE_RADIO && currentStation >= 0 && currentStation < (int)stations.size() &&
+      !currentCoverUrl.startsWith("/api/station/logo")) {
+    if (!loadStationLogoToCover(stations[currentStation].url) && !hasCoverArt) {
+      updateScreensaverCoverFromJpg(nullptr, 0);
+      currentCoverUrl = "";
+    }
+  }
+}
+if (!coverJpgReady) return;
 bool decoded = false;
 bool decodeAttempted = false;
 bool wasBookReq = false;
@@ -9061,7 +9090,7 @@ webServerStarted = true;
 server.on("/manifest.json", HTTP_GET, []() {
 server.sendHeader("Cache-Control", "public, max-age=86400");
 server.send(200, "application/manifest+json; charset=utf-8",
-  "{\"name\":\"Радио Wiнегрет\",\"short_name\":\"Wiнегрет\",\"start_url\":\"/\",\"scope\":\"/\","
+  "{\"name\":\"Радио Wинегрет\",\"short_name\":\"Wинегрет\",\"start_url\":\"/\",\"scope\":\"/\","
   "\"display\":\"standalone\",\"background_color\":\"#0c1729\",\"theme_color\":\"#0c1729\","
   "\"icons\":[{\"src\":\"/icon.png\",\"sizes\":\"192x192\",\"type\":\"image/png\",\"purpose\":\"any\"}]}");
 });
@@ -9286,6 +9315,7 @@ json += "\"sdCurFolder\":\"" + jsonEscape(sdCurTrackFolder) + "\",";
 json += "\"sdShuffle\":" + String(sdShuffle ? "true" : "false") + ",";
 json += "\"advFolder\":" + String(sdAutoAdvanceFolder ? "true" : "false") + ",";
 json += "\"volume\":" + String(volume) + ",";
+json += "\"prebufPct\":" + String((int)radioPrebufPct) + ",";
 json += "\"eqBass\":" + String(equalizerBassDb) + ",";
 json += "\"eqTreble\":" + String(equalizerTrebleDb) + ",";
 json += "\"eqLoud\":" + String(equalizerLoudness) + ",";
@@ -10918,7 +10948,7 @@ server.on("/api/station/logo", HTTP_GET, []() {
   }
   File f = LittleFS.open(path.c_str(), "r");
   if (!f) { server.send(500, "text/plain", "Open failed"); return; }
-  server.sendHeader("Cache-Control", "public, max-age=86400");
+  server.sendHeader("Cache-Control", "no-cache, must-revalidate");
   server.streamFile(f, "image/jpeg");
   f.close();
 });
@@ -10983,6 +11013,101 @@ server.on("/api/station/logo/del", HTTP_POST, []() {
       LittleFS.remove(path.c_str());
       stationsVer++;
     }
+  }
+  server.send(200, "application/json", "{\"ok\":true}");
+});
+// --- Кастомные скины (.wskin: /skins/s0..s4.json + .jpg) ---
+server.on("/api/skins/list", HTTP_OPTIONS, []() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  server.send(204);
+});
+server.on("/api/skins/list", HTTP_GET, []() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  String j = "[";
+  for (int i = 0; i < CustomSkin::MAX_SLOTS; ++i) {
+    if (i) j += ",";
+    bool ex = CustomSkin::slotExists(i);
+    String nm = ex ? CustomSkin::getSlotName(i) : "";
+    bool bg = LittleFS.exists(CustomSkin::bgPath(i));
+    j += "{\"slot\":" + String(i) + ",\"id\":" + String(100 + i) +
+         ",\"exists\":" + String(ex ? "true" : "false") +
+         ",\"hasBg\":" + String(bg ? "true" : "false") +
+         ",\"name\":\"" + jsonEscape(nm) + "\"}";
+  }
+  j += "]";
+  server.send(200, "application/json", j);
+});
+server.on("/api/skins/upload", HTTP_OPTIONS, []() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.sendHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+  server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+  server.send(204);
+});
+static File skinUpFile;
+static int  skinUpSlot = -1;
+static bool skinUpGotJson = false;
+static bool skinUpGotBg   = false;
+static bool skinUpErr     = false;
+server.on("/api/skins/upload", HTTP_POST, []() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  if (skinUpFile) skinUpFile.close();
+  if (skinUpSlot < 0 || skinUpSlot >= CustomSkin::MAX_SLOTS || !skinUpGotJson || skinUpErr) {
+    server.send(400, "text/plain; charset=utf-8", "Ошибка загрузки скина (проверьте JSON / размер)");
+    return;
+  }
+  if (!skinUpGotBg) {
+    String bp = CustomSkin::bgPath(skinUpSlot);
+    if (LittleFS.exists(bp)) LittleFS.remove(bp);
+  }
+  CustomSkin::invalidate(skinUpSlot);
+  needFullRedraw = true;
+  server.send(200, "application/json", "{\"ok\":true,\"slot\":" + String(skinUpSlot) + "}");
+}, []() {
+  HTTPUpload& up = server.upload();
+  if (up.status == UPLOAD_FILE_START) {
+    if (skinUpFile) skinUpFile.close();
+    if (up.name == "json" || up.filename.endsWith(".json")) {
+      skinUpSlot = server.hasArg("slot") ? server.arg("slot").toInt() : 0;
+      skinUpGotJson = false; skinUpGotBg = false; skinUpErr = false;
+      if (skinUpSlot >= 0 && skinUpSlot < CustomSkin::MAX_SLOTS) {
+        if (!LittleFS.exists("/skins")) LittleFS.mkdir("/skins");
+        skinUpFile = LittleFS.open(CustomSkin::jsonPath(skinUpSlot), "w");
+        if (!skinUpFile) skinUpErr = true;
+      } else {
+        skinUpErr = true;
+      }
+    } else if (up.name == "bg" || up.filename.endsWith(".jpg")) {
+      if (skinUpSlot >= 0 && skinUpSlot < CustomSkin::MAX_SLOTS) {
+        if (!LittleFS.exists("/skins")) LittleFS.mkdir("/skins");
+        skinUpFile = LittleFS.open(CustomSkin::bgPath(skinUpSlot), "w");
+        if (!skinUpFile) skinUpErr = true;
+      }
+    }
+  } else if (up.status == UPLOAD_FILE_WRITE) {
+    if (skinUpFile && !skinUpErr) {
+      if (up.totalSize > 98304) { skinUpErr = true; }
+      else if (skinUpFile.write(up.buf, up.currentSize) != up.currentSize) { skinUpErr = true; }
+    }
+  } else if (up.status == UPLOAD_FILE_END) {
+    if (skinUpFile) {
+      skinUpFile.close();
+      if (up.name == "json" || up.filename.endsWith(".json")) skinUpGotJson = true;
+      else if (up.name == "bg" || up.filename.endsWith(".jpg")) skinUpGotBg = true;
+    }
+  } else if (up.status == UPLOAD_FILE_ABORTED) {
+    if (skinUpFile) skinUpFile.close();
+    skinUpErr = true;
+  }
+});
+server.on("/api/skins/del", HTTP_POST, []() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  int slot = server.hasArg("slot") ? server.arg("slot").toInt() : -1;
+  if (slot >= 0 && slot < CustomSkin::MAX_SLOTS) {
+    LittleFS.remove(CustomSkin::jsonPath(slot));
+    LittleFS.remove(CustomSkin::bgPath(slot));
+    CustomSkin::invalidate(slot);
+    needFullRedraw = true;
   }
   server.send(200, "application/json", "{\"ok\":true}");
 });
@@ -11363,6 +11488,12 @@ if (server.hasArg("autoEnabled")) autoOffEnabled = (server.arg("autoEnabled") ==
 if (server.hasArg("autoMinutes")) autoOffMinutes = constrain(server.arg("autoMinutes").toInt(), 10, 180);
 if (server.hasArg("advFolder")) { sdAutoAdvanceFolder = (server.arg("advFolder") == "1"); saveSourceSettings(); }
 if (server.hasArg("autoOta")) { ghAutoUpdate = (server.arg("autoOta") == "1"); saveSourceSettings(); }
+if (server.hasArg("prebufPct")) {
+  int pb = server.arg("prebufPct").toInt();
+  if (pb != 0 && pb != 30 && pb != 50 && pb != 70) pb = 0;
+  radioPrebufPct = (uint8_t)pb;
+  saveRadioPrebufPct();
+}
 saveScreenDimSettings(); saveAutoOffSettings();
 noteUserActivity(); needFullRedraw = true;
 server.send(200, "text/plain", "OK");
@@ -11608,6 +11739,7 @@ server.on("/api/pins/reset", HTTP_POST, []() {
   ESP.restart();
 });
 server.on("/api/reboot", HTTP_POST, []() {
+flushVolumeSave();
 if (activeMode == MODE_LBOOK) {
   saveCurrentLbookProgressSafe();
 } else if (activeMode == MODE_PODCAST) {
@@ -12875,6 +13007,63 @@ prefs.putChar("bal", (int8_t)equalizerBalance);
 prefs.putBool("norm", equalizerAutoNorm);
 prefs.end();
 }
+// Сохранение громкости в NVS (debounce 3с для бережного ресурса Flash) и предбуферизация радио
+uint8_t radioPrebufPct = 0;
+static int savedVolumeNvs = DEFAULT_VOLUME;
+static int lastTrackedVolume = DEFAULT_VOLUME;
+static bool volumeSavePending = false;
+static unsigned long volumeSaveDueMs = 0;
+
+extern "C" uint8_t audio_get_radio_prebuf_pct() {
+  return (activeMode == MODE_RADIO) ? radioPrebufPct : 0;
+}
+
+void loadAudioPrefs() {
+  prefs.begin("audio", true);
+  int v = prefs.getUChar("vol", (uint8_t)DEFAULT_VOLUME);
+  uint8_t pb = prefs.getUChar("prebuf", 0);
+  prefs.end();
+  volume = constrain(v, 0, 21);
+  savedVolumeNvs = volume;
+  lastTrackedVolume = volume;
+  volumeSavePending = false;
+  if (pb != 0 && pb != 30 && pb != 50 && pb != 70) pb = 0;
+  radioPrebufPct = pb;
+}
+
+void saveRadioPrebufPct() {
+  prefs.begin("audio", false);
+  prefs.putUChar("prebuf", radioPrebufPct);
+  prefs.end();
+}
+
+void flushVolumeSave() {
+  if (!volumeSavePending) return;
+  volumeSavePending = false;
+  if (volume == savedVolumeNvs) return;
+  if (volume == 0 && irMuteSavedVol > 0) return;
+  prefs.begin("audio", false);
+  prefs.putUChar("vol", (uint8_t)constrain(volume, 0, 21));
+  prefs.end();
+  savedVolumeNvs = volume;
+}
+
+void serviceVolumeSave() {
+  if (!alarmRinging && !bootSoundActive) {
+    if (volume != lastTrackedVolume) {
+      lastTrackedVolume = volume;
+      if (!(volume == 0 && irMuteSavedVol > 0)) {
+        volumeSavePending = true;
+        volumeSaveDueMs = millis() + 3000UL;
+      }
+    }
+  } else {
+    lastTrackedVolume = volume;
+  }
+  if (volumeSavePending && (long)(millis() - volumeSaveDueMs) >= 0) {
+    flushVolumeSave();
+  }
+}
 // Мягкая автонормализация громкости (Core 0, до IIR и регулятора громкости).
 // При переключении потока стартует с -6 дБ (защита от резкого скачка громкости),
 // замеряет реальный уровень (игнорируя паузы тишины) и плавно выравнивает к норме.
@@ -12947,7 +13136,8 @@ static void syncAudioDspSettings() {
     } else if (uiState == STATE_RADIO || uiState == STATE_YANDEX ||
                uiState == STATE_MAILRU || uiState == STATE_MP3 || uiState == STATE_STAROE || uiState == STATE_TORRENT) {
       const uint8_t sk = activeSourceSkin();
-      needSpectrum = (sk == 1 || sk == 11 || sk == 12);
+      needSpectrum = (sk == 1 || sk == 11 || sk == 12) ||
+                     (sk >= 100 && sk < 100 + CustomSkin::MAX_SLOTS && CustomSkin::needsSpectrum());
     }
   }
   if (audio.settings.SPECTRUM != needSpectrum) {
@@ -14253,7 +14443,8 @@ return skinId == 0 || skinId == 1 || skinId == 11 ||
        skinId == 12 || skinId == 20 || skinId == 21 ||
        skinId == 22 || skinId == 23 || skinId == 24 ||
        skinId == 25 || skinId == 30 || skinId == 31 ||
-       skinId == 32 || skinId == SOURCE_SKIN_CURRENT;
+       skinId == 32 || skinId == SOURCE_SKIN_CURRENT ||
+       (skinId >= 100 && skinId < 100 + CustomSkin::MAX_SLOTS);
 }
 // Скины 21/22 (ретро-радио) — только для Радио; 23/24/25 (Балтика/ВЭФ/Звезда) — для всех;
 // 30/31/32 (Подкаст/Студия) — для Подкастов и Аудиокниг.
@@ -15698,6 +15889,7 @@ mqttHa.begin();
 loadMqttSettings();
 loadDlnaSettings();
 loadEqualizerSettings();
+loadAudioPrefs();
 loadStandbySettings();
 noteUserActivity();
 if (startupMode == 0 && lastPlaybackValid) {
@@ -17782,6 +17974,7 @@ updateLiveElements();
 if (audio.isRunning() && uiState != STATE_STANDBY) audio.loop();
 }
 // Всегда уступаем CPU, когда сокет пуст или буфер >= 32 КБ (убирает 100% спин-луп и шквал IPC в lwIP)
+serviceVolumeSave();
 if (!audio.isRunning() || audioPaused || uiState == STATE_STANDBY || !gotNewAudioBytes || audio.inBufferFilled() >= 32768) {
   vTaskDelay(1);
 }

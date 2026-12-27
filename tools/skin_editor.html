@@ -1,0 +1,928 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Редактор скинов — Радио Wинегрет (320×240)</title>
+<style>
+:root{
+  --bg:#0b1120;--panel:#111827;--panel2:#1a2438;--border:#24324a;
+  --text:#e2e8f0;--muted:#94a3b8;--accent:#38bdf8;--accent2:#6366f1;
+  --ok:#22c55e;--warn:#f59e0b;--danger:#ef4444;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+  background:var(--bg);color:var(--text);height:100vh;display:flex;flex-direction:column;overflow:hidden;
+  user-select:none;
+}
+header{
+  height:52px;background:var(--panel);border-bottom:1px solid var(--border);
+  display:flex;align-items:center;justify-content:space-between;padding:0 14px;gap:10px;flex-shrink:0;
+}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:15px;white-space:nowrap}
+.brand span{color:var(--accent)}
+.toolbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+button,select,input{
+  font-family:inherit;font-size:12px;color:var(--text);background:var(--panel2);
+  border:1px solid var(--border);border-radius:7px;padding:6px 10px;outline:none;
+}
+button{cursor:pointer;display:inline-flex;align-items:center;gap:5px;transition:.15s}
+button:hover{border-color:var(--accent);background:#1f2e47}
+button.primary{background:linear-gradient(135deg,#0284c7,#2563eb);border-color:#38bdf8;font-weight:600}
+button.primary:hover{filter:brightness(1.1)}
+button.ok{background:#15803d;border-color:#22c55e;font-weight:600}
+button.danger{background:#7f1d1d;border-color:#ef4444}
+button.small{padding:4px 8px;font-size:11px}
+
+.workspace{flex:1;display:grid;grid-template-columns:250px 1fr 290px;min-height:0}
+aside{
+  background:var(--panel);border-right:1px solid var(--border);
+  display:flex;flex-direction:column;min-height:0;overflow:hidden;
+}
+aside.right{border-right:none;border-left:1px solid var(--border)}
+.sec-title{
+  padding:10px 12px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;
+  color:var(--muted);border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;
+}
+.scroll{overflow-y:auto;padding:10px;flex:1}
+.scroll::-webkit-scrollbar{width:6px}
+.scroll::-webkit-scrollbar-thumb{background:#2c3b57;border-radius:3px}
+
+.widget-palette{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:12px}
+.w-btn{
+  justify-content:flex-start;padding:7px 8px;font-size:11px;background:#162033;
+  border:1px solid #26344d;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.w-btn:hover{border-color:var(--accent);color:#fff}
+
+.layer-list{display:flex;flex-direction:column;gap:4px}
+.layer-item{
+  display:flex;align-items:center;justify-content:space-between;gap:6px;
+  padding:6px 8px;border-radius:6px;background:#162033;border:1px solid transparent;cursor:pointer;font-size:12px;
+}
+.layer-item:hover{border-color:#33486b}
+.layer-item.active{background:#1e3a5f;border-color:var(--accent)}
+.layer-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.layer-acts{display:flex;gap:3px}
+.layer-acts button{padding:2px 5px;font-size:10px;border-radius:4px}
+
+.center{
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  background:radial-gradient(circle at 50% 40%, #152238 0%, #090e1a 75%);
+  padding:16px;overflow:auto;position:relative;gap:12px;
+}
+.stage-bar{
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center;
+  background:rgba(17,24,39,.88);border:1px solid var(--border);border-radius:10px;padding:6px 12px;font-size:12px;
+}
+.stage-bar label{display:inline-flex;align-items:center;gap:5px;color:var(--muted);cursor:pointer}
+.stage-wrap{
+  position:relative;padding:14px;background:#050810;border-radius:16px;
+  border:2px solid #26354f;box-shadow:0 20px 50px rgba(0,0,0,.65);
+}
+#previewCanvas{
+  display:block;width:640px;height:480px;image-rendering:pixelated;border-radius:4px;cursor:default;
+}
+.coords-badge{
+  font-family:Consolas,monospace;font-size:11px;color:var(--accent);
+  background:rgba(11,17,32,.85);padding:3px 8px;border-radius:6px;border:1px solid var(--border);
+}
+
+.prop-group{margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid #1e293b}
+.prop-group:last-child{border-bottom:none}
+.prop-row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
+.prop-row.one{grid-template-columns:1fr}
+.field{display:flex;flex-direction:column;gap:4px}
+.field label{font-size:11px;color:var(--muted)}
+.field input[type="number"],.field input[type="text"],.field select{width:100%}
+.color-wrap{display:flex;align-items:center;gap:6px}
+.color-wrap input[type="color"]{width:34px;height:28px;padding:2px;cursor:pointer;flex-shrink:0}
+.color-wrap input[type="text"]{flex:1;font-family:Consolas,monospace;font-size:11px}
+
+.modal-bg{
+  position:fixed;inset:0;background:rgba(0,0,0,.7);display:none;align-items:center;justify-content:center;z-index:50;
+}
+.modal-bg.open{display:flex}
+.modal{
+  width:420px;max-width:94vw;background:var(--panel);border:1px solid var(--border);
+  border-radius:12px;padding:16px;box-shadow:0 20px 60px rgba(0,0,0,.7);
+}
+.modal h3{font-size:15px;margin-bottom:10px;color:var(--accent)}
+.modal p{font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.45}
+.modal-acts{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+.status-msg{font-size:12px;margin-top:8px;min-height:18px}
+.hint{font-size:11px;color:var(--muted);line-height:1.4}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">🎨 <span>Радио Wинегрет</span> — Редактор скинов 320×240</div>
+  <div class="toolbar">
+    <select id="presetSelect" title="Готовые шаблоны">
+      <option value="">✨ Шаблон...</option>
+      <option value="hifi">Hi-Fi Blue (как на фото)</option>
+      <option value="dark">Dark Studio + Спектр</option>
+      <option value="retro">Retro VU + Часы</option>
+      <option value="cover">Большая обложка</option>
+      <option value="empty">Пустой холст</option>
+    </select>
+    <button onclick="document.getElementById('bgFile').click()" title="Загрузить фоновую картинку">🖼 Фон</button>
+    <input id="bgFile" type="file" accept="image/*" style="display:none" onchange="loadBgImage(this)">
+    <button onclick="clearBg()" title="Убрать фоновую картинку">✖ Фон</button>
+    <button onclick="document.getElementById('importFile').click()">📂 Открыть .wskin</button>
+    <input id="importFile" type="file" accept=".wskin,.json" style="display:none" onchange="importSkin(this)">
+    <button class="ok" onclick="exportSkin()">💾 Сохранить .wskin</button>
+    <button class="primary" onclick="openUploadModal()">🚀 На радио</button>
+  </div>
+</header>
+
+<div class="workspace">
+  <!-- LEFT: Widgets + Layers -->
+  <aside>
+    <div class="sec-title">Добавить виджет</div>
+    <div class="scroll" style="flex:0 0 auto;max-height:46%;border-bottom:1px solid var(--border)">
+      <div class="widget-palette" id="palette"></div>
+    </div>
+    <div class="sec-title">
+      <span>Слои (<span id="layerCount">0</span>)</span>
+      <button class="small danger" onclick="deleteSelected()" title="Удалить выбранный (Del)">🗑</button>
+    </div>
+    <div class="scroll">
+      <div class="layer-list" id="layerList"></div>
+    </div>
+  </aside>
+
+  <!-- CENTER: 320x240 Canvas -->
+  <main class="center">
+    <div class="stage-bar">
+      <label><input type="checkbox" id="chkAnim" checked> ▶ Анимация</label>
+      <label><input type="checkbox" id="chkGrid" checked> # Сетка 4px</label>
+      <label><input type="checkbox" id="chkSnap" checked> 🧲 Привязка</label>
+      <label><input type="checkbox" id="chkBoxes"> □ Рамки виджетов</label>
+      <select id="zoomSelect" onchange="setZoom(this.value)">
+        <option value="1">1× (320×240)</option>
+        <option value="2" selected>2× (640×480)</option>
+        <option value="2.5">2.5× (800×600)</option>
+      </select>
+      <span class="coords-badge" id="coordsBadge">320×240</span>
+    </div>
+
+    <div class="stage-wrap">
+      <canvas id="previewCanvas" width="320" height="240"></canvas>
+    </div>
+
+    <div class="hint">
+      Мышь: перетаскивание и изменение размера за синий угол • Стрелки: ±1px (Shift ±4px) • Del: удалить • Ctrl+D: дублировать
+    </div>
+  </main>
+
+  <!-- RIGHT: Properties -->
+  <aside class="right">
+    <div class="sec-title">Свойства скина</div>
+    <div class="scroll">
+      <div class="prop-group">
+        <div class="prop-row one">
+          <div class="field">
+            <label>Название скина</label>
+            <input type="text" id="skinName" value="Hi-Fi Blue" oninput="skin.name=this.value">
+          </div>
+        </div>
+        <div class="prop-row">
+          <div class="field">
+            <label>Цвет фона</label>
+            <div class="color-wrap">
+              <input type="color" id="skinBgColor" value="#081a54" oninput="skin.bgColor=this.value;document.getElementById('skinBgHex').value=this.value">
+              <input type="text" id="skinBgHex" value="#081a54" onchange="skin.bgColor=this.value;document.getElementById('skinBgColor').value=this.value">
+            </div>
+          </div>
+          <div class="field">
+            <label>Фон JPEG</label>
+            <div id="bgInfo" style="font-size:11px;color:var(--muted);padding-top:6px">Нет (цвет)</div>
+          </div>
+        </div>
+      </div>
+
+      <div id="widgetProps">
+        <div class="hint" style="text-align:center;padding:24px 8px">
+          Кликните по любому элементу на экране или в списке слоёв, чтобы настроить его координаты, шрифт и цвета.
+        </div>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<!-- Upload Modal -->
+<div class="modal-bg" id="uploadModal">
+  <div class="modal">
+    <h3>🚀 Загрузка скина на ESP32</h3>
+    <p>Укажите адрес вашего радио в локальной сети и выберите слот (1–5). После загрузки скин сразу появится в списке «Скины плееров» в веб-интерфейсе радио.</p>
+    <div class="prop-row one">
+      <div class="field">
+        <label>Адрес радио (IP или radio.local)</label>
+        <input type="text" id="espHost" value="http://radio.local" placeholder="http://192.168.1.50">
+      </div>
+    </div>
+    <div class="prop-row one">
+      <div class="field">
+        <label>Слот на радио (ID скина 100–104)</label>
+        <select id="espSlot">
+          <option value="0">Слот 1 (Кастомный #1)</option>
+          <option value="1">Слот 2 (Кастомный #2)</option>
+          <option value="2">Слот 3 (Кастомный #3)</option>
+          <option value="3">Слот 4 (Кастомный #4)</option>
+          <option value="4">Слот 5 (Кастомный #5)</option>
+        </select>
+      </div>
+    </div>
+    <div class="status-msg" id="uploadStatus"></div>
+    <div class="modal-acts">
+      <button onclick="closeUploadModal()">Закрыть</button>
+      <button class="primary" onclick="uploadToEsp()">⬆ Загрузить</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const W = 320, H = 240;
+const WIDGET_DEFS = [
+  { type:'cover',      label:'🖼 Обложка',      w:104, h:104, color:'#38bdf8', r:4 },
+  { type:'station',    label:'📻 Станция',      w:190, h:18,  size:12, color:'#facc15', align:'L' },
+  { type:'title',      label:'🎵 Название',     w:190, h:24,  size:20, color:'#ffffff', align:'L' },
+  { type:'artist',     label:'🎤 Исполнитель',  w:190, h:18,  size:16, color:'#cbd5e1', align:'L' },
+  { type:'codec',      label:'🎧 Кодек/Битрейт',w:190, h:16,  size:12, color:'#7dd3fc', align:'L' },
+  { type:'clock',      label:'🕒 Часы',         w:80,  h:20,  size:16, color:'#ffffff', align:'C' },
+  { type:'date',       label:'📅 Дата',         w:84,  h:16,  size:12, color:'#94a3b8', align:'C' },
+  { type:'weather',    label:'⛅ Погода',       w:80,  h:18,  size:12, color:'#ffffff', align:'L' },
+  { type:'wifi',       label:'📶 Wi-Fi',        w:72,  h:18,  size:12, color:'#7dd3fc', align:'R' },
+  { type:'vu_bars',    label:'📊 LED VU L/R',   w:304, h:28,  color:'#4ade80', color2:'#facc15', color3:'#ef4444', bg:'#102a6b' },
+  { type:'vu_needle',  label:'🎚 Стрелка VU',   w:140, h:68,  color:'#ef4444', color2:'#e2e8f0', bg:'#0f172a', r:6 },
+  { type:'spectrum',   label:'📈 Спектр 16x',   w:304, h:46,  color:'#38bdf8', color2:'#f472b6', bg:'#0f172a' },
+  { type:'progress',   label:'▬ Прогресс',      w:304, h:6,   color:'#facc15', bg:'#1d4ed8', r:3 },
+  { type:'time',       label:'⏱ Время трека',   w:110, h:16,  size:12, color:'#93c5fd', align:'L' },
+  { type:'volume_bar', label:'🔊 Шкала громк.', w:76,  h:10,  color:'#bae6fd', bg:'#1d4ed8', r:3 },
+  { type:'volume_txt', label:'🔢 Громкость',    w:34,  h:16,  size:12, color:'#e2e8f0', align:'R' },
+  { type:'rect',       label:'▭ Панель/Рамка',  w:120, h:40,  bg:'#111b33', color:'#2563eb', r:6 },
+  { type:'line',       label:'━ Линия',         w:304, h:2,   color:'#3b82f6' },
+  { type:'label',      label:'🔤 Текст',        w:120, h:18,  size:12, color:'#94a3b8', align:'L', text:'Wинегрет' }
+];
+
+const PRESETS = {
+  hifi: {
+    ver: 1, name: 'Hi-Fi Blue', bgColor: '#071b68', bgJpg: null,
+    widgets: [
+      { type:'weather', x:8, y:4, w:72, h:18, size:16, color:'#e2e8f0', align:'L' },
+      { type:'clock', x:116, y:4, w:88, h:18, size:16, color:'#ffffff', align:'C' },
+      { type:'wifi', x:236, y:4, w:76, h:18, size:12, color:'#93c5fd', align:'R' },
+      { type:'line', x:6, y:26, w:308, h:1, color:'#3b82f6' },
+      { type:'cover', x:8, y:32, w:108, h:108, color:'#60a5fa', r:4 },
+      { type:'station', x:124, y:34, w:188, h:18, size:16, color:'#fef08a', align:'L' },
+      { type:'title', x:124, y:62, w:188, h:26, size:20, color:'#ffffff', align:'L' },
+      { type:'artist', x:124, y:92, w:188, h:20, size:16, color:'#bfdbfe', align:'L' },
+      { type:'codec', x:124, y:118, w:188, h:16, size:12, color:'#93c5fd', align:'L' },
+      { type:'line', x:6, y:148, w:308, h:1, color:'#3b82f6' },
+      { type:'vu_bars', x:8, y:156, w:304, h:28, color:'#4ade80', color2:'#facc15', color3:'#ef4444', bg:'#15328a' },
+      { type:'line', x:6, y:192, w:308, h:1, color:'#2563eb' },
+      { type:'progress', x:8, y:200, w:304, h:6, color:'#facc15', bg:'#1d4ed8', r:3 },
+      { type:'time', x:8, y:214, w:120, h:18, size:16, color:'#93c5fd', align:'L' },
+      { type:'volume_bar', x:196, y:218, w:80, h:10, color:'#bae6fd', bg:'#1d4ed8', r:3 },
+      { type:'volume_txt', x:280, y:214, w:32, h:18, size:16, color:'#e2e8f0', align:'R' }
+    ]
+  },
+  dark: {
+    ver: 1, name: 'Dark Studio', bgColor: '#0b0f19', bgJpg: null,
+    widgets: [
+      { type:'rect', x:0, y:0, w:320, h:24, bg:'#111827', color:'#1e293b', r:0 },
+      { type:'weather', x:8, y:4, w:76, h:16, size:12, color:'#38bdf8', align:'L' },
+      { type:'clock', x:120, y:3, w:80, h:18, size:16, color:'#f8fafc', align:'C' },
+      { type:'wifi', x:240, y:4, w:72, h:16, size:12, color:'#4ade80', align:'R' },
+      { type:'cover', x:10, y:32, w:108, h:108, color:'#334155', r:10 },
+      { type:'station', x:128, y:34, w:182, h:16, size:12, color:'#38bdf8', align:'L' },
+      { type:'title', x:128, y:56, w:182, h:24, size:20, color:'#ffffff', align:'L' },
+      { type:'artist', x:128, y:86, w:182, h:20, size:16, color:'#94a3b8', align:'L' },
+      { type:'codec', x:128, y:116, w:182, h:16, size:12, color:'#64748b', align:'L' },
+      { type:'spectrum', x:10, y:150, w:300, h:54, color:'#38bdf8', color2:'#f472b6', bg:'#111827' },
+      { type:'progress', x:10, y:212, w:196, h:6, color:'#38bdf8', bg:'#1e293b', r:3 },
+      { type:'time', x:10, y:222, w:110, h:14, size:12, color:'#64748b', align:'L' },
+      { type:'volume_bar', x:216, y:214, w:64, h:8, color:'#22c55e', bg:'#1e293b', r:3 },
+      { type:'volume_txt', x:282, y:210, w:30, h:16, size:12, color:'#e2e8f0', align:'R' }
+    ]
+  },
+  retro: {
+    ver: 1, name: 'Retro VU', bgColor: '#1a120b', bgJpg: null,
+    widgets: [
+      { type:'rect', x:6, y:6, w:308, h:228, bg:'#241911', color:'#b45309', r:10 },
+      { type:'station', x:16, y:14, w:200, h:18, size:16, color:'#fbbf24', align:'L' },
+      { type:'clock', x:224, y:14, w:80, h:18, size:16, color:'#fef3c7', align:'R' },
+      { type:'line', x:14, y:36, w:292, h:1, color:'#92400e' },
+      { type:'title', x:16, y:44, w:288, h:24, size:20, color:'#fffbeb', align:'C' },
+      { type:'artist', x:16, y:72, w:288, h:18, size:16, color:'#fcd34d', align:'C' },
+      { type:'vu_needle', x:16, y:98, w:138, h:82, color:'#dc2626', color2:'#fef3c7', bg:'#1c140d', r:6 },
+      { type:'vu_needle', x:166, y:98, w:138, h:82, color:'#dc2626', color2:'#fef3c7', bg:'#1c140d', r:6 },
+      { type:'codec', x:16, y:190, w:160, h:16, size:12, color:'#d97706', align:'L' },
+      { type:'weather', x:180, y:190, w:60, h:16, size:12, color:'#fde68a', align:'R' },
+      { type:'wifi', x:244, y:190, w:60, h:16, size:12, color:'#fbbf24', align:'R' },
+      { type:'volume_bar', x:16, y:214, w:246, h:8, color:'#f59e0b', bg:'#451a03', r:4 },
+      { type:'volume_txt', x:268, y:210, w:36, h:16, size:12, color:'#fef3c7', align:'R' }
+    ]
+  },
+  cover: {
+    ver: 1, name: 'Большая обложка', bgColor: '#050811', bgJpg: null,
+    widgets: [
+      { type:'cover', x:10, y:10, w:172, h:172, color:'#38bdf8', r:10 },
+      { type:'clock', x:190, y:14, w:122, h:24, size:20, color:'#ffffff', align:'C' },
+      { type:'date', x:190, y:42, w:122, h:16, size:12, color:'#94a3b8', align:'C' },
+      { type:'weather', x:190, y:66, w:122, h:18, size:16, color:'#38bdf8', align:'C' },
+      { type:'wifi', x:190, y:92, w:122, h:16, size:12, color:'#4ade80', align:'C' },
+      { type:'codec', x:190, y:116, w:122, h:16, size:12, color:'#facc15', align:'C' },
+      { type:'volume_bar', x:194, y:148, w:114, h:10, color:'#38bdf8', bg:'#1e293b', r:4 },
+      { type:'volume_txt', x:194, y:162, w:114, h:16, size:12, color:'#cbd5e1', align:'C' },
+      { type:'title', x:10, y:190, w:300, h:24, size:20, color:'#ffffff', align:'L' },
+      { type:'artist', x:10, y:216, w:300, h:18, size:16, color:'#94a3b8', align:'L' }
+    ]
+  },
+  empty: { ver: 1, name: 'Новый скин', bgColor: '#0b1020', bgJpg: null, widgets: [] }
+};
+
+let skin = JSON.parse(JSON.stringify(PRESETS.hifi));
+let bgImageObj = null;
+let selectedIdx = 4; // cover by default
+let dragMode = null; // 'move' | 'resize'
+let dragStart = { mx:0, my:0, x:0, y:0, w:0, h:0 };
+let zoom = 2;
+let animT = 0;
+
+const canvas = document.getElementById('previewCanvas');
+const ctx = canvas.getContext('2d');
+
+// Init palette
+const palEl = document.getElementById('palette');
+WIDGET_DEFS.forEach(def => {
+  const b = document.createElement('button');
+  b.className = 'w-btn';
+  b.textContent = def.label;
+  b.onclick = () => addWidget(def);
+  palEl.appendChild(b);
+});
+
+document.getElementById('presetSelect').addEventListener('change', e => {
+  const k = e.target.value;
+  if (!k || !PRESETS[k]) return;
+  skin = JSON.parse(JSON.stringify(PRESETS[k]));
+  bgImageObj = null;
+  selectedIdx = skin.widgets.length ? 0 : -1;
+  syncSkinFields();
+  renderLayers();
+  renderProps();
+  e.target.value = '';
+});
+
+function setZoom(z) {
+  zoom = parseFloat(z);
+  canvas.style.width = (W * zoom) + 'px';
+  canvas.style.height = (H * zoom) + 'px';
+}
+
+function syncSkinFields() {
+  document.getElementById('skinName').value = skin.name || '';
+  document.getElementById('skinBgColor').value = skin.bgColor || '#000000';
+  document.getElementById('skinBgHex').value = skin.bgColor || '#000000';
+  if (skin.bgJpg) {
+    const kb = Math.round((skin.bgJpg.length * 3 / 4) / 1024);
+    document.getElementById('bgInfo').textContent = `320×240 (~${kb} КБ)`;
+  } else {
+    document.getElementById('bgInfo').textContent = 'Нет (цвет)';
+  }
+}
+
+function addWidget(def) {
+  const w = JSON.parse(JSON.stringify(def));
+  delete w.label;
+  w.x = Math.max(0, Math.round((W - w.w) / 2));
+  w.y = Math.max(0, Math.round((H - w.h) / 2));
+  skin.widgets.push(w);
+  selectedIdx = skin.widgets.length - 1;
+  renderLayers();
+  renderProps();
+}
+
+function deleteSelected() {
+  if (selectedIdx < 0 || selectedIdx >= skin.widgets.length) return;
+  skin.widgets.splice(selectedIdx, 1);
+  selectedIdx = Math.min(selectedIdx, skin.widgets.length - 1);
+  renderLayers();
+  renderProps();
+}
+
+function moveLayer(idx, dir) {
+  const ni = idx + dir;
+  if (ni < 0 || ni >= skin.widgets.length) return;
+  const t = skin.widgets[idx];
+  skin.widgets[idx] = skin.widgets[ni];
+  skin.widgets[ni] = t;
+  selectedIdx = ni;
+  renderLayers();
+}
+
+function defLabel(type) {
+  const d = WIDGET_DEFS.find(x => x.type === type);
+  return d ? d.label : type;
+}
+
+function renderLayers() {
+  const list = document.getElementById('layerList');
+  document.getElementById('layerCount').textContent = skin.widgets.length;
+  list.innerHTML = '';
+  skin.widgets.forEach((w, i) => {
+    const el = document.createElement('div');
+    el.className = 'layer-item' + (i === selectedIdx ? ' active' : '');
+    el.onclick = () => { selectedIdx = i; renderLayers(); renderProps(); };
+    el.innerHTML = `
+      <span class="layer-name">${defLabel(w.type)} <span style="color:var(--muted);font-size:10px">(${w.x},${w.y})</span></span>
+      <span class="layer-acts">
+        <button onclick="event.stopPropagation();moveLayer(${i},-1)" title="Ниже">▲</button>
+        <button onclick="event.stopPropagation();moveLayer(${i},1)" title="Выше">▼</button>
+      </span>`;
+    list.appendChild(el);
+  });
+}
+
+function colorField(label, key, val) {
+  const v = val || '#ffffff';
+  return `<div class="field"><label>${label}</label><div class="color-wrap">
+    <input type="color" value="${v}" oninput="setProp('${key}',this.value,true)">
+    <input type="text" value="${v}" onchange="setProp('${key}',this.value,true)">
+  </div></div>`;
+}
+
+function setProp(key, val, refreshInputs) {
+  if (selectedIdx < 0) return;
+  const w = skin.widgets[selectedIdx];
+  if (['x','y','w','h','size','r'].includes(key)) val = parseInt(val, 10) || 0;
+  w[key] = val;
+  if (refreshInputs) renderProps();
+  renderLayers();
+}
+
+function renderProps() {
+  const box = document.getElementById('widgetProps');
+  if (selectedIdx < 0 || !skin.widgets[selectedIdx]) {
+    box.innerHTML = '<div class="hint" style="text-align:center;padding:24px 8px">Выберите виджет на холсте или в списке слоёв.</div>';
+    return;
+  }
+  const w = skin.widgets[selectedIdx];
+  const isText = ['station','title','artist','codec','clock','date','weather','wifi','time','volume_txt','label'].includes(w.type);
+  let html = `<div class="prop-group">
+    <div style="font-weight:700;margin-bottom:8px;color:var(--accent)">${defLabel(w.type)}</div>
+    <div class="prop-row">
+      <div class="field"><label>X (0..319)</label><input type="number" value="${w.x}" oninput="setProp('x',this.value)"></div>
+      <div class="field"><label>Y (0..239)</label><input type="number" value="${w.y}" oninput="setProp('y',this.value)"></div>
+    </div>
+    <div class="prop-row">
+      <div class="field"><label>Ширина (W)</label><input type="number" value="${w.w}" min="1" oninput="setProp('w',this.value)"></div>
+      <div class="field"><label>Высота (H)</label><input type="number" value="${w.h}" min="1" oninput="setProp('h',this.value)"></div>
+    </div>`;
+
+  if (w.type === 'label') {
+    html += `<div class="prop-row one"><div class="field"><label>Текст</label>
+      <input type="text" value="${(w.text||'').replace(/"/g,'&quot;')}" oninput="setProp('text',this.value)"></div></div>`;
+  }
+  if (isText) {
+    html += `<div class="prop-row">
+      <div class="field"><label>Шрифт (px)</label><select onchange="setProp('size',this.value)">
+        ${[12,16,20].map(s => `<option value="${s}" ${(w.size||12)==s?'selected':''}>${s} px</option>`).join('')}
+      </select></div>
+      <div class="field"><label>Выравнивание</label><select onchange="setProp('align',this.value)">
+        <option value="L" ${(w.align||'L')=='L'?'selected':''}>Слева</option>
+        <option value="C" ${w.align=='C'?'selected':''}>По центру</option>
+        <option value="R" ${w.align=='R'?'selected':''}>Справа</option>
+      </select></div>
+    </div>`;
+  }
+  if (['cover','rect','progress','volume_bar','vu_needle'].includes(w.type)) {
+    html += `<div class="prop-row one"><div class="field"><label>Скругление углов (r)</label>
+      <input type="number" value="${w.r||0}" min="0" max="40" oninput="setProp('r',this.value)"></div></div>`;
+  }
+  html += `<div class="prop-row one">${colorField(w.type==='rect'?'Цвет рамки':'Основной цвет', 'color', w.color)}</div>`;
+  if (['rect','progress','volume_bar','vu_bars','vu_needle','spectrum'].includes(w.type)) {
+    html += `<div class="prop-row one">${colorField('Цвет фона виджета', 'bg', w.bg || '#111827')}</div>`;
+  }
+  if (['vu_bars','vu_needle','spectrum'].includes(w.type)) {
+    html += `<div class="prop-row one">${colorField(w.type==='spectrum'?'Цвет пиков':'Второй цвет (жёлтый/шкала)', 'color2', w.color2 || '#facc15')}</div>`;
+  }
+  if (w.type === 'vu_bars') {
+    html += `<div class="prop-row one">${colorField('Пиковый цвет (красный)', 'color3', w.color3 || '#ef4444')}</div>`;
+  }
+  html += `<div style="display:flex;gap:6px;margin-top:10px">
+    <button class="small" style="flex:1;justify-content:center" onclick="duplicateSelected()">📋 Дублировать</button>
+    <button class="small danger" style="flex:1;justify-content:center" onclick="deleteSelected()">🗑 Удалить</button>
+  </div></div>`;
+  box.innerHTML = html;
+}
+
+function duplicateSelected() {
+  if (selectedIdx < 0) return;
+  const copy = JSON.parse(JSON.stringify(skin.widgets[selectedIdx]));
+  copy.x = Math.min(W - copy.w, copy.x + 8);
+  copy.y = Math.min(H - copy.h, copy.y + 8);
+  skin.widgets.push(copy);
+  selectedIdx = skin.widgets.length - 1;
+  renderLayers();
+  renderProps();
+}
+
+// Background image loader -> resize/crop 320x240 JPEG
+function loadBgImage(inp) {
+  const file = inp.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      const oc = document.createElement('canvas');
+      oc.width = W; oc.height = H;
+      const octx = oc.getContext('2d');
+      // Cover fit
+      const scale = Math.max(W / img.width, H / img.height);
+      const sw = W / scale, sh = H / scale;
+      const sx = (img.width - sw) / 2, sy = (img.height - sh) / 2;
+      octx.drawImage(img, sx, sy, sw, sh, 0, 0, W, H);
+      skin.bgJpg = oc.toDataURL('image/jpeg', 0.82);
+      bgImageObj = new Image();
+      bgImageObj.src = skin.bgJpg;
+      syncSkinFields();
+    };
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(file);
+  inp.value = '';
+}
+
+function clearBg() {
+  skin.bgJpg = null;
+  bgImageObj = null;
+  syncSkinFields();
+}
+
+// Canvas mouse interaction
+function getMousePos(e) {
+  const r = canvas.getBoundingClientRect();
+  return {
+    x: Math.round((e.clientX - r.left) * (W / r.width)),
+    y: Math.round((e.clientY - r.top) * (H / r.height))
+  };
+}
+
+canvas.addEventListener('mousedown', e => {
+  const p = getMousePos(e);
+  // Check resize handle of selected widget first
+  if (selectedIdx >= 0) {
+    const w = skin.widgets[selectedIdx];
+    if (Math.abs(p.x - (w.x + w.w)) <= 7 && Math.abs(p.y - (w.y + w.h)) <= 7) {
+      dragMode = 'resize';
+      dragStart = { mx:p.x, my:p.y, x:w.x, y:w.y, w:w.w, h:w.h };
+      return;
+    }
+  }
+  // Hit test topmost widget
+  let hit = -1;
+  for (let i = skin.widgets.length - 1; i >= 0; i--) {
+    const w = skin.widgets[i];
+    if (p.x >= w.x && p.x <= w.x + w.w && p.y >= w.y && p.y <= w.y + Math.max(w.h, 8)) {
+      hit = i; break;
+    }
+  }
+  selectedIdx = hit;
+  renderLayers();
+  renderProps();
+  if (hit >= 0) {
+    const w = skin.widgets[hit];
+    dragMode = 'move';
+    dragStart = { mx:p.x, my:p.y, x:w.x, y:w.y, w:w.w, h:w.h };
+  }
+});
+
+window.addEventListener('mousemove', e => {
+  const p = getMousePos(e);
+  if (p.x >= 0 && p.x <= W && p.y >= 0 && p.y <= H) {
+    document.getElementById('coordsBadge').textContent = `X:${p.x} Y:${p.y}`;
+  }
+  if (!dragMode || selectedIdx < 0) return;
+  const w = skin.widgets[selectedIdx];
+  const snap = document.getElementById('chkSnap').checked ? 4 : 1;
+  const dx = p.x - dragStart.mx;
+  const dy = p.y - dragStart.my;
+  if (dragMode === 'move') {
+    w.x = Math.max(0, Math.min(W - 4, Math.round((dragStart.x + dx) / snap) * snap));
+    w.y = Math.max(0, Math.min(H - 4, Math.round((dragStart.y + dy) / snap) * snap));
+  } else if (dragMode === 'resize') {
+    w.w = Math.max(8, Math.min(W - w.x, Math.round((dragStart.w + dx) / snap) * snap));
+    w.h = Math.max(w.type === 'line' ? 1 : 6, Math.min(H - w.y, Math.round((dragStart.h + dy) / snap) * snap));
+  }
+  renderProps();
+});
+
+window.addEventListener('mouseup', () => {
+  if (dragMode) { dragMode = null; renderLayers(); }
+});
+
+window.addEventListener('keydown', e => {
+  if (['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName)) return;
+  if (selectedIdx < 0) return;
+  const w = skin.widgets[selectedIdx];
+  const step = e.shiftKey ? 4 : 1;
+  if (e.key === 'Delete') { deleteSelected(); e.preventDefault(); }
+  else if (e.key === 'ArrowLeft')  { w.x = Math.max(0, w.x - step); renderProps(); e.preventDefault(); }
+  else if (e.key === 'ArrowRight') { w.x = Math.min(W - 4, w.x + step); renderProps(); e.preventDefault(); }
+  else if (e.key === 'ArrowUp')    { w.y = Math.max(0, w.y - step); renderProps(); e.preventDefault(); }
+  else if (e.key === 'ArrowDown')  { w.y = Math.min(H - 4, w.y + step); renderProps(); e.preventDefault(); }
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') { duplicateSelected(); e.preventDefault(); }
+});
+
+// Drawing helpers
+function roundRectPath(c, x, y, w, h, r) {
+  r = Math.min(r || 0, w / 2, h / 2);
+  c.beginPath();
+  c.moveTo(x + r, y);
+  c.arcTo(x + w, y, x + w, y + h, r);
+  c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r);
+  c.arcTo(x, y, x + w, y, r);
+  c.closePath();
+}
+
+function drawTextWidget(w, text) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(w.x, w.y, w.w, w.h);
+  ctx.clip();
+  const sz = w.size || 12;
+  ctx.font = `${sz >= 18 ? '600 ' : ''}${sz}px "Segoe UI", sans-serif`;
+  ctx.fillStyle = w.color || '#ffffff';
+  ctx.textBaseline = 'middle';
+  let tx = w.x;
+  if (w.align === 'C') { ctx.textAlign = 'center'; tx = w.x + w.w / 2; }
+  else if (w.align === 'R') { ctx.textAlign = 'right'; tx = w.x + w.w; }
+  else { ctx.textAlign = 'left'; }
+  ctx.fillText(text, tx, w.y + w.h / 2 + 1);
+  ctx.restore();
+}
+
+function drawFakeCover(w) {
+  ctx.save();
+  roundRectPath(ctx, w.x, w.y, w.w, w.h, w.r || 0);
+  const g = ctx.createLinearGradient(w.x, w.y, w.x + w.w, w.y + w.h);
+  g.addColorStop(0, '#1e3a8a');
+  g.addColorStop(0.5, '#0f172a');
+  g.addColorStop(1, '#312e81');
+  ctx.fillStyle = g;
+  ctx.fill();
+  ctx.clip();
+  // Vinyl disc
+  const cx = w.x + w.w * 0.56, cy = w.y + w.h * 0.48, rad = Math.min(w.w, w.h) * 0.36;
+  ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+  ctx.fillStyle = '#090d16'; ctx.fill();
+  ctx.strokeStyle = '#334155'; ctx.lineWidth = 1; ctx.stroke();
+  ctx.beginPath(); ctx.arc(cx, cy, rad * 0.34, 0, Math.PI * 2);
+  ctx.fillStyle = '#ef4444'; ctx.fill();
+  ctx.beginPath(); ctx.arc(cx, cy, rad * 0.09, 0, Math.PI * 2);
+  ctx.fillStyle = '#e2e8f0'; ctx.fill();
+  ctx.restore();
+  if (w.color) {
+    roundRectPath(ctx, w.x + 0.5, w.y + 0.5, w.w - 1, w.h - 1, w.r || 0);
+    ctx.strokeStyle = w.color; ctx.lineWidth = 1; ctx.stroke();
+  }
+}
+
+function drawPreview() {
+  if (document.getElementById('chkAnim').checked) animT += 0.06;
+
+  // Background
+  ctx.fillStyle = skin.bgColor || '#000000';
+  ctx.fillRect(0, 0, W, H);
+  if (bgImageObj && bgImageObj.complete) {
+    ctx.drawImage(bgImageObj, 0, 0, W, H);
+  }
+
+  // Optional subtle grid
+  if (document.getElementById('chkGrid').checked) {
+    ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+    ctx.lineWidth = 1;
+    for (let x = 0; x < W; x += 16) { ctx.beginPath(); ctx.moveTo(x+0.5,0); ctx.lineTo(x+0.5,H); ctx.stroke(); }
+    for (let y = 0; y < H; y += 16) { ctx.beginPath(); ctx.moveTo(0,y+0.5); ctx.lineTo(W,y+0.5); ctx.stroke(); }
+  }
+
+  const vuL = 0.52 + 0.38 * Math.sin(animT * 1.7) * Math.cos(animT * 0.6);
+  const vuR = 0.48 + 0.40 * Math.cos(animT * 1.4) * Math.sin(animT * 0.9);
+  const showBoxes = document.getElementById('chkBoxes').checked;
+
+  skin.widgets.forEach((w, i) => {
+    switch (w.type) {
+      case 'rect':
+        roundRectPath(ctx, w.x, w.y, w.w, w.h, w.r || 0);
+        if (w.bg) { ctx.fillStyle = w.bg; ctx.fill(); }
+        if (w.color) { ctx.strokeStyle = w.color; ctx.lineWidth = 1; ctx.stroke(); }
+        break;
+      case 'line':
+        ctx.fillStyle = w.color || '#3b82f6';
+        ctx.fillRect(w.x, w.y, w.w, Math.max(1, w.h));
+        break;
+      case 'cover':
+        drawFakeCover(w);
+        break;
+      case 'station': drawTextWidget(w, 'Sings The Blues • Радио'); break;
+      case 'title':   drawTextWidget(w, 'A2 Friendless Blues'); break;
+      case 'artist':  drawTextWidget(w, 'Nat King Cole'); break;
+      case 'codec':   drawTextWidget(w, 'FLAC | 1411 kbps | 44.1kHz'); break;
+      case 'clock':   drawTextWidget(w, '12:42'); break;
+      case 'date':    drawTextWidget(w, '28.12 Вс'); break;
+      case 'weather': drawTextWidget(w, '☁ +13°'); break;
+      case 'wifi':    drawTextWidget(w, '▂▄▆ -62'); break;
+      case 'time':    drawTextWidget(w, '01:08 / 03:18'); break;
+      case 'volume_txt': drawTextWidget(w, '72%'); break;
+      case 'label':   drawTextWidget(w, w.text || 'Текст'); break;
+      case 'progress':
+      case 'volume_bar': {
+        const pct = w.type === 'progress' ? ((animT * 0.03) % 1) : 0.72;
+        roundRectPath(ctx, w.x, w.y, w.w, w.h, w.r || 0);
+        ctx.fillStyle = w.bg || '#1e293b'; ctx.fill();
+        const fw = Math.max(2, Math.round(w.w * pct));
+        roundRectPath(ctx, w.x, w.y, fw, w.h, w.r || 0);
+        ctx.fillStyle = w.color || '#38bdf8'; ctx.fill();
+        break;
+      }
+      case 'vu_bars': {
+        const segs = Math.max(8, Math.min(24, Math.floor(w.w / 14)));
+        const gap = 3;
+        const sw = Math.max(4, Math.floor((w.w - (segs - 1) * gap) / segs));
+        const rh = Math.max(4, Math.floor((w.h - 4) / 2));
+        [vuL, vuR].forEach((val, row) => {
+          const ry = w.y + row * (rh + 4);
+          const lit = Math.round(val * segs);
+          for (let s = 0; s < segs; s++) {
+            const sx = w.x + s * (sw + gap);
+            let col = w.bg || '#152544';
+            if (s < lit) {
+              const frac = s / segs;
+              col = frac > 0.8 ? (w.color3 || '#ef4444') : (frac > 0.6 ? (w.color2 || '#facc15') : (w.color || '#4ade80'));
+            }
+            ctx.fillStyle = col;
+            ctx.fillRect(sx, ry, sw, rh);
+          }
+        });
+        break;
+      }
+      case 'vu_needle': {
+        roundRectPath(ctx, w.x, w.y, w.w, w.h, w.r || 4);
+        ctx.fillStyle = w.bg || '#0f172a'; ctx.fill();
+        ctx.strokeStyle = '#475569'; ctx.lineWidth = 1; ctx.stroke();
+        const cx = w.x + w.w / 2, cy = w.y + w.h - 6;
+        const rad = Math.min(w.w * 0.44, w.h - 14);
+        ctx.beginPath(); ctx.arc(cx, cy, rad, Math.PI * 1.18, Math.PI * 1.82);
+        ctx.strokeStyle = w.color2 || '#e2e8f0'; ctx.lineWidth = 1.5; ctx.stroke();
+        const ang = Math.PI * (1.2 + 0.6 * vuL);
+        ctx.beginPath(); ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + Math.cos(ang) * (rad - 2), cy + Math.sin(ang) * (rad - 2));
+        ctx.strokeStyle = w.color || '#ef4444'; ctx.lineWidth = 2; ctx.stroke();
+        ctx.beginPath(); ctx.arc(cx, cy, 3, 0, Math.PI * 2);
+        ctx.fillStyle = w.color2 || '#e2e8f0'; ctx.fill();
+        break;
+      }
+      case 'spectrum': {
+        ctx.fillStyle = w.bg || '#0f172a';
+        ctx.fillRect(w.x, w.y, w.w, w.h);
+        const bars = 16, gap = 2;
+        const bw = Math.max(2, Math.floor((w.w - (bars - 1) * gap) / bars));
+        for (let b = 0; b < bars; b++) {
+          const v = 0.25 + 0.65 * Math.abs(Math.sin(animT * 1.3 + b * 0.55));
+          const bh = Math.max(2, Math.round(v * (w.h - 4)));
+          const bx = w.x + b * (bw + gap);
+          ctx.fillStyle = w.color || '#38bdf8';
+          ctx.fillRect(bx, w.y + w.h - bh, bw, bh);
+          ctx.fillStyle = w.color2 || '#f472b6';
+          ctx.fillRect(bx, Math.max(w.y, w.y + w.h - bh - 3), bw, 2);
+        }
+        break;
+      }
+    }
+
+    if (showBoxes && i !== selectedIdx) {
+      ctx.strokeStyle = 'rgba(148,163,184,0.35)';
+      ctx.setLineDash([2, 2]);
+      ctx.strokeRect(w.x + 0.5, w.y + 0.5, w.w - 1, Math.max(w.h, 2) - 1);
+      ctx.setLineDash([]);
+    }
+  });
+
+  // Selection outline + resize handle
+  if (selectedIdx >= 0 && skin.widgets[selectedIdx]) {
+    const w = skin.widgets[selectedIdx];
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 2]);
+    ctx.strokeRect(w.x - 0.5, w.y - 0.5, w.w + 1, Math.max(w.h, 2) + 1);
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(w.x + w.w - 4, w.y + Math.max(w.h, 2) - 4, 7, 7);
+  }
+
+  requestAnimationFrame(drawPreview);
+}
+
+// Export / Import .wskin
+function exportSkin() {
+  const clean = JSON.parse(JSON.stringify(skin));
+  const blob = new Blob([JSON.stringify(clean, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  const fname = (skin.name || 'custom_skin').replace(/[^a-zA-Z0-9а-яА-ЯёЁ_-]+/g, '_') + '.wskin';
+  a.href = URL.createObjectURL(blob);
+  a.download = fname;
+  a.click();
+}
+
+function importSkin(inp) {
+  const file = inp.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const obj = JSON.parse(reader.result);
+      if (!Array.isArray(obj.widgets)) throw new Error('Нет массива widgets');
+      skin = obj;
+      if (skin.bgJpg) {
+        bgImageObj = new Image();
+        bgImageObj.src = skin.bgJpg;
+      } else {
+        bgImageObj = null;
+      }
+      selectedIdx = skin.widgets.length ? 0 : -1;
+      syncSkinFields();
+      renderLayers();
+      renderProps();
+    } catch (err) {
+      alert('Ошибка чтения .wskin: ' + err.message);
+    }
+  };
+  reader.readAsText(file);
+  inp.value = '';
+}
+
+// Direct upload to ESP32
+function openUploadModal() {
+  const saved = localStorage.getItem('winegret_esp_host');
+  if (saved) document.getElementById('espHost').value = saved;
+  document.getElementById('uploadStatus').textContent = '';
+  document.getElementById('uploadModal').classList.add('open');
+}
+function closeUploadModal() {
+  document.getElementById('uploadModal').classList.remove('open');
+}
+
+function dataUrlToBlob(dataUrl) {
+  const parts = dataUrl.split(',');
+  const bin = atob(parts[1]);
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return new Blob([arr], { type: 'image/jpeg' });
+}
+
+async function uploadToEsp() {
+  let host = document.getElementById('espHost').value.trim().replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(host)) host = 'http://' + host;
+  localStorage.setItem('winegret_esp_host', host);
+  const slot = document.getElementById('espSlot').value;
+  const st = document.getElementById('uploadStatus');
+  st.style.color = '#38bdf8';
+  st.textContent = '⏳ Отправка скина на радио...';
+
+  try {
+    const fd = new FormData();
+    fd.append('slot', slot);
+    const meta = JSON.parse(JSON.stringify(skin));
+    const bgData = meta.bgJpg || null;
+    delete meta.bgJpg;
+    meta.hasBg = !!bgData;
+    fd.append('json', new Blob([JSON.stringify(meta)], { type: 'application/json' }), 'skin.json');
+    if (bgData) {
+      fd.append('bg', dataUrlToBlob(bgData), 'bg.jpg');
+    }
+    const resp = await fetch(host + '/api/skins/upload?slot=' + slot, { method: 'POST', body: fd });
+    const txt = await resp.text();
+    if (!resp.ok) throw new Error(txt || ('HTTP ' + resp.status));
+    st.style.color = '#22c55e';
+    st.textContent = '✅ Скин загружен в Слот ' + (parseInt(slot, 10) + 1) + '! Выберите его в вебе радио.';
+  } catch (err) {
+    st.style.color = '#ef4444';
+    st.textContent = '❌ Ошибка: ' + err.message + ' (проверьте IP и что на радио стоит v39.20+)';
+  }
+}
+
+// Start
+syncSkinFields();
+renderLayers();
+renderProps();
+requestAnimationFrame(drawPreview);
+</script>
+</body>
+</html>

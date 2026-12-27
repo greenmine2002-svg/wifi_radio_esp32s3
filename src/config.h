@@ -220,6 +220,30 @@
 #endif
 #define STANDBY_LED_BREATH_PERIOD_MS 2400UL
 
+// --- Тачскрин (0=выкл, 1=XPT2046 SPI, 2=FT6336 I2C, 3=CST816 I2C, 4=GT911 I2C) ---
+// Можно задать здесь для своей сборки или перенастроить в вебе (Настройки -> Пины и дисплей)
+#ifndef TOUCH_TYPE
+#define TOUCH_TYPE            0
+#endif
+#ifndef TOUCH_CS
+#define TOUCH_CS              -1    // XPT2046 CS (обычно на общей шине SPI2 с дисплеем)
+#endif
+#ifndef TOUCH_MISO
+#define TOUCH_MISO            -1    // XPT2046 T_DO / MISO (если не подключён MISO дисплея)
+#endif
+#ifndef TOUCH_IRQ
+#define TOUCH_IRQ             -1    // Прерывание касания (-1 = опрос без IRQ)
+#endif
+#ifndef TOUCH_SDA
+#define TOUCH_SDA             -1    // I2C SDA для FT6336 / CST816 / GT911
+#endif
+#ifndef TOUCH_SCL
+#define TOUCH_SCL             -1    // I2C SCL для FT6336 / CST816 / GT911
+#endif
+#ifndef TOUCH_RST
+#define TOUCH_RST             -1    // Сброс контроллера тачскрина (-1 = не используется)
+#endif
+
 // --- Параметры радио и обложек ---
 #define DEFAULT_VOLUME        10    // Начальная громкость (0..21)
 #define STANDBY_BRIGHT        25    // Яркость экрана в ждущем режиме (0..255)

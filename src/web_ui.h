@@ -11,7 +11,7 @@ const char AP_PORTAL_HTML[] PROGMEM = R"rawliteral(
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#0c1729">
-  <title>Радио Wiнегрет — Настройка Wi-Fi</title>
+  <title>Радио Wинегрет — Настройка Wi-Fi</title>
   <style>
     *, *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     :root { --bg: #0c1729; --card: #152540; --accent: #38bdf8; --ok: #10b981; --danger: #ef4444; --text: #f1f5f9; --muted: #94a3b8; }
@@ -202,10 +202,10 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="Wiнегрет">
+  <meta name="apple-mobile-web-app-title" content="Wинегрет">
   <link rel="manifest" href="/manifest.json">
   <link rel="apple-touch-icon" href="/icon.png">
-  <title>Радио Wiнегрет</title>
+  <title>Радио Wинегрет</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='3' y='3' width='58' height='58' rx='13' fill='%230d0d0f' stroke='%23f59e24' stroke-width='4'/%3E%3Cpath d='M36 16a10 10 0 0 1 14 0M32 12a16 16 0 0 1 22 0M40 20a5 5 0 0 1 6 0' fill='none' stroke='%23f59e24' stroke-width='2.6' stroke-linecap='round'/%3E%3Ctext x='20' y='44' text-anchor='middle' font-family='sans-serif' font-weight='900' font-size='26' fill='%23f8f5ec'%3EW%3C/text%3E%3Cpath d='M38 24v9c0 3 2 5 4 6v11h4V39c2-1 4-3 4-6v-9h-2v8h-1.5v-8h-2v8H43v-8h-2v8h-1.5v-8z' fill='%23f8f5ec'/%3E%3C/svg%3E">
   <style>
     *, *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -1140,7 +1140,11 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
 
     <div id="ghUpdateBanner" style="display:none; background:linear-gradient(135deg,#0f2d1e,#123828); border:1px solid #22c55e; border-radius:12px; padding:10px 12px; margin-bottom:10px; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
       <span id="ghUpdateBannerText" style="font-weight:700; color:#bbf7d0; font-size:0.88rem;">🚀 Доступна новая прошивка!</span>
-      <button class="ok" style="padding:6px 12px; min-height:36px;" onclick="startCloudOta()">⬇ Обновить</button>
+      <div style="display:flex; gap:6px; flex-wrap:wrap;">
+        <button class="sec-btn" style="padding:6px 10px; min-height:36px;" onclick="showOtaChangelog()">📋 Что нового?</button>
+        <button class="ok" style="padding:6px 12px; min-height:36px;" onclick="startCloudOta()">⬇ Обновить</button>
+      </div>
+      <div id="ghBannerChangelog" style="display:none; width:100%; margin-top:6px; padding:8px 10px; border-radius:8px; background:#091a12; border:1px solid #166534; font-size:0.78rem; color:#d1fae5; white-space:pre-wrap; max-height:220px; overflow:auto; line-height:1.4;"></div>
     </div>
     <div id="alarmRingBanner" style="display:none; background:#7c2d12; border:1px solid #f59e0b; border-radius:12px; padding:10px 12px; margin-bottom:10px; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
       <span style="font-weight:700; color:#fef3c7;">⏰ БУДИЛЬНИК ЗВОНИТ!</span>
@@ -1491,16 +1495,27 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <details>
         <summary><span>Скины источников и меню</span><span class="st-url">▼</span></summary>
         <div class="setting-list" style="margin-top:10px;">
-          <div class="setting-row"><span>Радио</span><select id="skinRadio" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="21">Ретро-радио (зелёный)</option><option value="22">Ретро-радио (янтарный)</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Текущий вид</option></select></div>
-          <div class="setting-row"><span>Яндекс Музыка</span><select id="skinYandex" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Текущий вид</option></select></div>
-          <div class="setting-row"><span>Облако Mail.ru</span><select id="skinMailru" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Текущий вид</option></select></div>
-          <div class="setting-row"><span>Музыка (SD / USB)</span><select id="skinSd" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Текущий вид</option></select></div>
+          <div class="setting-row"><span>Радио</span><select id="skinRadio" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="21">Ретро-радио (зелёный)</option><option value="22">Ретро-радио (янтарный)</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Как в JRadio</option></select></div>
+          <div class="setting-row"><span>Яндекс Музыка</span><select id="skinYandex" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Как в JRadio</option></select></div>
+          <div class="setting-row"><span>Облако Mail.ru</span><select id="skinMailru" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Как в JRadio</option></select></div>
+          <div class="setting-row"><span>Музыка (SD / USB)</span><select id="skinSd" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Winamp original</option></select></div>
           <div class="setting-row"><span>Подкасты</span><select id="skinUsb" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="30">On-Air Studio</option><option value="31">Broadcast Console</option><option value="32">Minimal Dark</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Книжный скин</option></select></div>
           <div class="setting-row"><span>Книга в ухе</span><select id="skinBook" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Книжный скин</option><option value="30">On-Air Studio</option><option value="31">Broadcast Console</option><option value="32">Minimal Dark</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option></select></div>
           <div class="setting-row"><span>Аудиокниги (SD/USB)</span><select id="skinLbook" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Книжный скин</option><option value="30">On-Air Studio</option><option value="31">Broadcast Console</option><option value="32">Minimal Dark</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option></select></div>
           <div class="setting-row"><span>Старое Радио</span><select id="skinStaroe" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option></select></div>
           <div class="setting-row"><span>Торрент (TorrServer)</span><select id="skinTorrent" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option></select></div>
           <div class="setting-row"><span>Меню выбора источника</span><select id="menuStyle" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Классический (старый)</option><option value="1">Hi-Fi Карусель</option><option value="2">Glass Neon 3×3</option><option value="3">Banner + Dock</option></select></div>
+        </div>
+        <div style="margin-top:12px; padding-top:10px; border-top:1px solid #22385c;">
+          <div style="font-weight:600; color:#7dd3fc; font-size:0.88rem; margin-bottom:6px;">🎨 Свои скины (.wskin из редактора)</div>
+          <div class="row" style="gap:6px; margin-bottom:6px;">
+            <select id="wskinSlot" style="width:auto; flex:0 0 115px;">
+              <option value="0">Слот #1</option><option value="1">Слот #2</option><option value="2">Слот #3</option><option value="3">Слот #4</option><option value="4">Слот #5</option>
+            </select>
+            <input type="file" id="wskinFile" accept=".wskin,.json" style="flex:1; min-width:0;">
+            <button class="ok" style="white-space:nowrap;" onclick="uploadWskinFile()">⬆ Загрузить</button>
+          </div>
+          <div id="customSkinsList" class="card-desc"></div>
         </div>
       </details>
     </div>
@@ -1532,12 +1547,13 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       </details>
     </div>
 
-    <!-- 3.5. ВОСПРОИЗВЕДЕНИЕ ПАПОК (SD/USB) -->
+    <!-- 3.5. ВОСПРОИЗВЕДЕНИЕ ПАПОК И ПРЕДБУФЕРИЗАЦИЯ РАДИО -->
     <div class="card">
-      <h2>Воспроизведение папок</h2>
+      <h2>Воспроизведение и буфер</h2>
       <div class="setting-list">
+        <div class="setting-row"><span>Предбуферизация радио</span><select id="prebufPct" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Быстро (стандарт)</option><option value="30">30% буфера (~1 с)</option><option value="50">50% буфера (~2 с)</option><option value="70">70% буфера (макс. запас)</option></select></div>
         <div class="setting-row"><span>Автопереход к следующей папке</span><label class="switch"><input id="advFolder" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
-        <p class="card-desc" style="margin:8px 12px 4px;">Выкл — треки текущей папки повторяются по кругу. Вкл — по окончании папки автоматически запускается следующая соседняя папка.</p>
+        <p class="card-desc" style="margin:8px 12px 4px;">Предбуферизация копит запас потока перед стартом радио (спасает от затыков при нестабильном Wi-Fi). Автопереход включает следующую папку SD/USB по окончании текущей.</p>
       </div>
     </div>
 
@@ -1552,9 +1568,13 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
               <span class="ym-badge" id="ymAccBadge">—</span>
             </div>
             <div class="row">
-              <input type="password" id="ymTokenInput" placeholder="Вставьте OAuth-токен (y0_...)">
+              <input type="password" id="ymTokenInput" placeholder="Вставьте токен (y0_...) или всю ссылку">
               <button class="ym-btn" onclick="saveYmToken()">Сохранить</button>
               <button class="del" onclick="clearYmToken()" title="Удалить токен">✕</button>
+            </div>
+            <div style="margin-top:8px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <a href="https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d" target="_blank" rel="noopener" style="display:inline-flex; align-items:center; gap:6px; padding:7px 12px; border-radius:8px; background:#2b2310; border:1px solid #f59e0b; color:#fde68a; text-decoration:none; font-size:0.82rem; font-weight:600;">🔑 Получить токен на oauth.yandex.ru</a>
+              <span class="card-desc" style="margin:0;">Войдите, скопируйте всю адресную строку после редиректа и вставьте выше.</span>
             </div>
             <div id="ymStatusMsg" class="card-desc" style="margin-top:6px;">Хранится локально в LittleFS на ESP32</div>
           </div>
@@ -1780,18 +1800,23 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
 
     <div class="card">
       <details>
-        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.19</span></summary>
+        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.20</span></summary>
         <div class="form-group" style="margin-top:11px;">
           <div style="padding:10px; border-radius:10px; background:#0b172a; border:1px solid #22385c; margin-bottom:10px;">
             <div style="font-weight:600; color:#7dd3fc; margin-bottom:6px;">☁ Обновление по воздуху (GitHub)</div>
+            <div style="padding:7px 9px; border-radius:8px; background:#3b1414; border:1px solid #ef4444; color:#fecaca; font-size:0.78rem; line-height:1.4; margin-bottom:8px;">
+              ⚠ <b>Внимание:</b> с GitHub скачивается универсальная прошивка со <b>стандартной распиновкой</b>. Если вы настроили свои пины/дисплей в вебе («Пины и дисплей»), они сохранятся автоматически. Если собирали прошивку с правкой <code>config.h</code> или через Web Builder — сначала нажмите «Сохранить» в разделе «Пины и дисплей»!
+            </div>
             <div id="ghOtaStatus" class="card-desc" style="margin-bottom:8px;">Нажмите «Проверить», чтобы узнать последнюю версию.</div>
             <div class="book-prog-wrap" id="ghOtaProgWrap" style="display:none; margin:6px 0;">
               <div class="book-prog-track"><div class="book-prog-fill" id="ghOtaProgFill"></div></div>
             </div>
-            <div class="row" style="gap:8px; margin-bottom:8px;">
+            <div class="row" style="gap:8px; margin-bottom:8px; flex-wrap:wrap;">
               <button class="sec-btn" style="flex:1;" onclick="checkCloudOta()">🔍 Проверить</button>
+              <button class="sec-btn" style="flex:1;" onclick="showOtaChangelog('ghOtaChangelog')">📋 Что нового?</button>
               <button id="ghOtaInstallBtn" class="ok" style="flex:1; display:none;" onclick="startCloudOta()">⬇ Установить</button>
             </div>
+            <div id="ghOtaChangelog" style="display:none; margin:6px 0 8px; padding:8px 10px; border-radius:8px; background:#071020; border:1px solid #29426b; font-size:0.78rem; color:#e2e8f0; white-space:pre-wrap; max-height:240px; overflow:auto; line-height:1.4;"></div>
             <div class="setting-row" style="border-bottom:none; padding:2px 0;">
               <span style="font-size:0.84rem;">Автообновление в режиме Standby (Сон)</span>
               <label class="switch"><input id="autoOtaChk" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label>
@@ -1813,7 +1838,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <div class="setting-row" style="border-bottom:none; padding:2px 0;">
         <div>
           <div style="font-weight:600;">Установить как приложение</div>
-          <div class="card-desc">Ярлык «Радио Wiнегрет» на главном экране без адресной строки</div>
+          <div class="card-desc">Ярлык «Радио Wинегрет» на главном экране без адресной строки</div>
         </div>
         <button id="pwaInstallBtn" class="sec-btn" style="white-space:nowrap;" onclick="triggerPwaInstall()">📲 Установить</button>
       </div>
@@ -2877,7 +2902,7 @@ function renderRadioList(force) {
       ? `<span style="display:inline-block;padding:1px 6px;border-radius:5px;background:#1a3152;color:#7dd3fc;font-size:0.7rem;font-weight:600;">${escapeHtml(st.genre)}</span>`
       : '';
     const logoImg = st.logo
-      ? `<img src="/api/station/logo?h=${escapeHtml(st.logo)}&v=${logoCacheBust}" alt="" style="width:32px;height:32px;border-radius:7px;object-fit:cover;flex-shrink:0;background:#0b1424;border:1px solid #22385c;" onerror="this.style.display='none'">`
+      ? `<img src="/api/station/logo?h=${escapeHtml(st.logo)}&v=${lastStationsVer}_${logoCacheBust}" alt="" style="width:32px;height:32px;border-radius:7px;object-fit:cover;flex-shrink:0;background:#0b1424;border:1px solid #22385c;" onerror="this.style.display='none'">`
       : '';
     const rowStyle = isPlaying
       ? 'padding:7px 6px 7px 8px; min-height:44px; border-left:3px solid #38bdf8; background:rgba(56,189,248,0.08); border-radius:8px; margin:2px 0;'
@@ -3242,6 +3267,9 @@ async function fetchState() {
     }
     if ($('autoOtaChk') && document.activeElement !== $('autoOtaChk') && data.ghAutoUpdate !== undefined) {
       $('autoOtaChk').checked = !!data.ghAutoUpdate;
+    }
+    if ($('prebufPct') && document.activeElement !== $('prebufPct') && data.prebufPct !== undefined) {
+      $('prebufPct').value = String(data.prebufPct);
     }
 
     $('jumpActiveBtn').style.display = (!data.standby && (specialView || viewMode !== activeMode)) ? 'inline-block' : 'none';
@@ -3762,6 +3790,7 @@ async function saveDeviceSettings() {
   if ($('tftRotate180')) body.set('tftRotate180', $('tftRotate180').checked ? '1' : '0');
   if ($('tftInvert')) body.set('tftInvert', $('tftInvert').checked ? '1' : '0');
   if ($('autoOtaChk')) body.set('autoOta', $('autoOtaChk').checked ? '1' : '0');
+  if ($('prebufPct')) body.set('prebufPct', $('prebufPct').value);
   const globalSs = $('ssGlobal').value;
   ['ssRadio','ssYandex','ssMailru','ssSd','ssUsb','ssBook','ssLbook','ssStaroe','ssTorrent'].forEach(key => body.set(key, globalSs));
   body.set('ssGlobal', globalSs);
@@ -5639,7 +5668,7 @@ async function saveDlnaCfg() {
   const en = $('dlnaDmrEn') && $('dlnaDmrEn').checked ? '1' : '0';
   await fetch('/api/dlna/cfg', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'dmrEnabled=' + en });
   if ($('dlnaStatusBadge')) $('dlnaStatusBadge').textContent = en === '1' ? 'DMR вкл ▼' : '▼';
-  if ($('dlnaMsg')) $('dlnaMsg').textContent = en === '1' ? 'DLNA-рендерер включён! Ищите «Радио Wiнегрет» в BubbleUPnP / Hi-Fi Cast.' : 'DLNA-рендерер выключен.';
+  if ($('dlnaMsg')) $('dlnaMsg').textContent = en === '1' ? 'DLNA-рендерер включён! Ищите «Радио Wинегрет» в BubbleUPnP / Hi-Fi Cast.' : 'DLNA-рендерер выключен.';
 }
 function dlnaPoll(onDone) {
   if (dlnaPollT) clearTimeout(dlnaPollT);
@@ -5718,7 +5747,101 @@ async function toggleRadioRec() {
   } catch (_) {}
 }
 
+async function showOtaChangelog(targetId = 'ghBannerChangelog') {
+  const box = $(targetId);
+  if (!box) return;
+  if (box.style.display === 'block' && box.dataset.loaded === '1') {
+    box.style.display = 'none';
+    return;
+  }
+  box.style.display = 'block';
+  box.textContent = '⏳ Загрузка списка изменений с GitHub...';
+  try {
+    const r = await fetch('https://api.github.com/repos/greenmine2002-svg/wifi_radio_esp32s3/releases/latest');
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const rel = await r.json();
+    box.textContent = (rel.tag_name || '') + ' — ' + (rel.name || '') + '\n\n' + (rel.body || 'Описание релиза не указано.');
+    box.dataset.loaded = '1';
+  } catch (e) {
+    box.textContent = '❌ Не удалось загрузить с GitHub: ' + e.message;
+  }
+}
+
+async function loadCustomSkins() {
+  try {
+    const r = await fetch('/api/skins/list');
+    if (!r.ok) return;
+    const arr = await r.json();
+    const selIds = ['skinRadio','skinYandex','skinMailru','skinSd','skinUsb','skinBook','skinLbook','skinStaroe','skinTorrent'];
+    selIds.forEach(id => {
+      const sel = $(id);
+      if (!sel) return;
+      const prevVal = sel.value;
+      Array.from(sel.querySelectorAll('option[data-custom="1"]')).forEach(o => o.remove());
+      arr.forEach(s => {
+        if (!s.exists) return;
+        const opt = document.createElement('option');
+        opt.value = String(s.id);
+        opt.dataset.custom = '1';
+        opt.textContent = '🎨 ' + (s.name || ('Скин #' + (s.slot + 1)));
+        sel.appendChild(opt);
+      });
+      if (prevVal) sel.value = prevVal;
+    });
+    const listEl = $('customSkinsList');
+    if (listEl) {
+      const filled = arr.filter(s => s.exists);
+      if (!filled.length) {
+        listEl.innerHTML = 'Загруженных .wskin пока нет. Создайте скин в <code>tools/skin_editor.html</code> и загрузите сюда.';
+      } else {
+        listEl.innerHTML = filled.map(s =>
+          `<div style="display:flex;align-items:center;justify-content:space-between;padding:4px 6px;margin-top:4px;background:#0b172a;border:1px solid #22385c;border-radius:7px;">` +
+          `<span>Слот #${s.slot + 1}: <b>${escapeHtml(s.name || 'Скин')}</b>${s.hasBg ? ' 🖼' : ''}</span>` +
+          `<button class="del" style="padding:2px 8px;min-height:26px;" onclick="deleteCustomSkin(${s.slot})">🗑</button></div>`
+        ).join('');
+      }
+    }
+  } catch (_) {}
+}
+
+async function uploadWskinFile() {
+  const inp = $('wskinFile');
+  const slot = $('wskinSlot') ? $('wskinSlot').value : '0';
+  if (!inp || !inp.files || !inp.files[0]) { alert('Выберите файл .wskin'); return; }
+  try {
+    const txt = await inp.files[0].text();
+    const obj = JSON.parse(txt);
+    if (!Array.isArray(obj.widgets)) throw new Error('Неверный формат .wskin');
+    const bgData = obj.bgJpg || null;
+    delete obj.bgJpg;
+    obj.hasBg = !!bgData;
+    const fd = new FormData();
+    fd.append('slot', slot);
+    fd.append('json', new Blob([JSON.stringify(obj)], { type: 'application/json' }), 'skin.json');
+    if (bgData && bgData.indexOf(',') > 0) {
+      const bin = atob(bgData.split(',')[1]);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      fd.append('bg', new Blob([arr], { type: 'image/jpeg' }), 'bg.jpg');
+    }
+    const r = await fetch('/api/skins/upload?slot=' + slot, { method: 'POST', body: fd });
+    if (!r.ok) throw new Error(await r.text());
+    inp.value = '';
+    await loadCustomSkins();
+    alert('Скин загружен в Слот #' + (parseInt(slot, 10) + 1) + '! Теперь выберите его в списке выше.');
+  } catch (e) {
+    alert('Ошибка загрузки скина: ' + e.message);
+  }
+}
+
+async function deleteCustomSkin(slot) {
+  if (!confirm('Удалить скин из Слота #' + (slot + 1) + '?')) return;
+  await fetch('/api/skins/del?slot=' + slot, { method: 'POST' });
+  loadCustomSkins();
+}
+
 fetchState();
+loadCustomSkins();
 </script>
 </body>
 </html>

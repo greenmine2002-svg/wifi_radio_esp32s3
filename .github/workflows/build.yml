@@ -15,6 +15,8 @@ on:
           - ST7796_480x320
           - ILI9486_480x320
           - ILI9342_320x240
+          - ILI9481_480x320
+          - NONE_Headless
       tft_pins:
         description: "TFT пины (CS DC RST BLK SCLK MOSI INVERT RGB)"
         required: true
@@ -45,6 +47,11 @@ on:
         required: true
         type: string
         default: "UP=46 DOWN=3 OK=8 PWR=4 IR_EN=1 IR_PIN=2 LED=47"
+      touch_pins:
+        description: "Тачскрин (TYPE: 0=выкл 1=XPT2046 2=FT6336 3=CST816 4=GT911; CS MISO IRQ SDA SCL RST)"
+        required: true
+        type: string
+        default: "TYPE=0 CS=-1 MISO=-1 IRQ=-1 SDA=-1 SCL=-1 RST=-1"
 
 jobs:
   build:
@@ -84,6 +91,7 @@ jobs:
           IN_ENC1: ${{ inputs.enc1_pins }}
           IN_ENC2: ${{ inputs.enc2_pins }}
           IN_BTN: ${{ inputs.btn_ir_pins }}
+          IN_TOUCH: ${{ inputs.touch_pins }}
         run: |
           import os, re
 
@@ -152,6 +160,15 @@ jobs:
           add("IR_RECEIVE_PIN", bt.get("IR_PIN"))
           add("STANDBY_LED_PIN", bt.get("LED"))
 
+          tc = parse_kv(os.environ.get("IN_TOUCH", ""))
+          add("TOUCH_TYPE", tc.get("TYPE"))
+          add("TOUCH_CS", tc.get("CS"))
+          add("TOUCH_MISO", tc.get("MISO"))
+          add("TOUCH_IRQ", tc.get("IRQ"))
+          add("TOUCH_SDA", tc.get("SDA"))
+          add("TOUCH_SCL", tc.get("SCL"))
+          add("TOUCH_RST", tc.get("RST"))
+
           env_map = {
               "ST7789V": "esp32s3",
               "ILI9341": "esp32s3_ili9341",
@@ -159,12 +176,18 @@ jobs:
               "ST7796_480x320": "esp32s3_st7796",
               "ILI9486_480x320": "esp32s3",
               "ILI9342_320x240": "esp32s3",
+              "ILI9481_480x320": "esp32s3",
+              "NONE_Headless": "esp32s3",
           }
           pio_env = env_map.get(os.environ["IN_DISPLAY"], "esp32s3")
           if os.environ["IN_DISPLAY"] == "ILI9486_480x320":
               flags.append("-DTFT_CONTROLLER_ILI9486=1")
           elif os.environ["IN_DISPLAY"] == "ILI9342_320x240":
               flags.append("-DTFT_CONTROLLER_ILI9342=1")
+          elif os.environ["IN_DISPLAY"] == "ILI9481_480x320":
+              flags.append("-DTFT_CONTROLLER_ILI9481=1")
+          elif os.environ["IN_DISPLAY"] == "NONE_Headless":
+              flags.append("-DTFT_CONTROLLER_NONE=1")
           flags_str = " ".join(flags)
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:

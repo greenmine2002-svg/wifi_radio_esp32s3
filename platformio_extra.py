@@ -119,12 +119,38 @@ if os.path.isfile(audio_cpp):
         new_hls = '        uint8_t* _recHlsPtr = InBuff.getWritePtr();\n        if (InBuff.writeSpace() >= m_pwsHLS.availableBytes) {\n            bytesWasWritten = audioFileRead(_recHlsPtr, m_pwsHLS.availableBytes);\n        } else {\n            bytesWasWritten = audioFileRead(_recHlsPtr, InBuff.writeSpace());\n        }\n        if (bytesWasWritten > 0 && audio_raw_stream_chunk) audio_raw_stream_chunk(_recHlsPtr, bytesWasWritten);\n        InBuff.bytesWritten(bytesWasWritten);'
         apatched = apatched.replace(old_hls, new_hls)
         apatched = apatched.replace(old_hls.replace('\n', '\r\n'), new_hls.replace('\n', '\r\n'))
+    # Автопатч предбуферизации интернет-радио (настройка в вебе: 0 / 30 / 50 / 70%)
+    if '/*prebuf_patch*/' not in apatched:
+        apatched = apatched.replace(
+            '#include "Audio.h"',
+            '#include "Audio.h"\nextern "C" __attribute__((weak)) uint8_t audio_get_radio_prebuf_pct(); /*prebuf_patch*/',
+            1,
+        )
+        old_pb = '    if (((InBuff.bufferFilled() > m_pwst.maxFrameSize) || (m_f_allDataReceived)) && !m_f_stream) { // waiting for buffer filled'
+        new_pb = (
+            '    /*prebuf_patch*/ static uint32_t _pbWaitStart = 0;\n'
+            '    if (m_f_stream) { _pbWaitStart = 0; }\n'
+            '    uint32_t _pbNeed = m_pwst.maxFrameSize;\n'
+            '    if (!m_f_stream && !m_f_allDataReceived && audio_get_radio_prebuf_pct) {\n'
+            '        uint8_t _pbPct = audio_get_radio_prebuf_pct();\n'
+            '        if (_pbPct >= 10 && _pbPct <= 85) {\n'
+            '            if (_pbWaitStart == 0) _pbWaitStart = millis();\n'
+            '            uint32_t _pbCap = InBuff.bufferFilled() + InBuff.writeSpace();\n'
+            '            uint32_t _pbGoal = (uint32_t)(((uint64_t)_pbCap * _pbPct) / 100ULL);\n'
+            '            if (_pbGoal > 200000U) _pbGoal = 200000U;\n'
+            '            if ((millis() - _pbWaitStart) < 4500UL && _pbGoal > _pbNeed) _pbNeed = _pbGoal;\n'
+            '        } else { _pbWaitStart = 0; }\n'
+            '    }\n'
+            '    if (((InBuff.bufferFilled() > _pbNeed) || (m_f_allDataReceived)) && !m_f_stream) { // waiting for buffer filled'
+        )
+        apatched = apatched.replace(old_pb, new_pb)
+        apatched = apatched.replace(old_pb.replace('\n', '\r\n'), new_pb.replace('\n', '\r\n'))
     if apatched != asrc:
         with open(audio_cpp, "w", encoding="utf-8") as f:
             f.write(apatched)
-        print("[platformio_extra] Patched ESP32-audioI2S Audio.cpp (.m4b + safe HTTPS seek)")
+        print("[platformio_extra] Patched ESP32-audioI2S Audio.cpp (.m4b + safe HTTPS seek + raw_rec + prebuf)")
     else:
-        print("[platformio_extra] ESP32-audioI2S Audio.cpp already patched (.m4b + safe HTTPS seek)")
+        print("[platformio_extra] ESP32-audioI2S Audio.cpp already patched")
 
 
 include_dirs = [
