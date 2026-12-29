@@ -123,17 +123,12 @@ jobs:
           TAG: ${{ steps.ver.outputs.tag }}
         run: |
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" \
-              "wifi_radio_${TAG}.zip" \
-              "wifi_radio_${TAG}_ota.bin" \
-              "wifi_radio_${TAG}_factory.bin" \
-              --clobber
-            gh release edit "${TAG}" --title "Радио Wiнегрет ${TAG}" --notes-file release_notes.md
+            echo "Release ${TAG} already exists — skipping overwrite to preserve manually published binaries and release notes."
           else
             gh release create "${TAG}" \
               "wifi_radio_${TAG}.zip" \
               "wifi_radio_${TAG}_ota.bin" \
               "wifi_radio_${TAG}_factory.bin" \
-              --title "Радио Wiнегрет ${TAG}" \
+              --title "Радио Wинегрет ${TAG}" \
               --notes-file release_notes.md
           fi
