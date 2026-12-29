@@ -25,3 +25,7 @@ tools/book_tts/__pycache__/
 wifi_radio_v*_factory.bin
 wifi_radio_v*_ota.bin
 README_v*.txt
+
+# Локальные архивы релизов и старые бэкапы
+releases/
+archive_local/

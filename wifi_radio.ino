@@ -74,11 +74,13 @@ static void serviceSystemMonitor() {
 #include "src/net/podcast_source.h"
 #include "src/net/staroe_radio_source.h"
 #include "src/net/torrserver_source.h"
+#include "src/net/mds_source.h"
 #include "src/net/mqtt_ha.h"
 #include "src/net/dlna_client.h"
 #include "src/net/radio_recorder.h"
 #include "src/ui/touch_input.h"
 #include "src/skins/book_skin.h"
+#include "src/skins/mds_skin.h"
 #include "src/skins/podcast_skin.h"
 #include "src/ui/default_stations.h"
 #include "src/ui/boot_xp.h"
@@ -130,9 +132,10 @@ MODE_PODCAST = 4,   // Подкасты (RSS + поиск iTunes)
 MODE_BOOK    = 5,
 MODE_LBOOK   = 6,
 MODE_STAROE  = 7,   // Старое Радио (staroeradio.ru / staroeradio.com: 3 эфира + архив 40 000+)
-MODE_TORRENT = 8    // Торрент-раздачи через TorrServer (HTTP стриминг + загрузка на SD)
+MODE_TORRENT = 8,   // Торрент-раздачи через TorrServer (HTTP стриминг + загрузка на SD)
+MODE_MDS     = 9    // МДС — Модель для сборки (x-c.su/mds/ каталог + mds-station.com эфир)
 };
-static constexpr const char* FW_VERSION = "v39.20";
+static constexpr const char* FW_VERSION = "v39.21";
 static constexpr const char* GH_OTA_REPO = "greenmine2002-svg/wifi_radio_esp32s3";
 constexpr uint8_t SOURCE_SKIN_CURRENT = 255;
 enum UIState {
@@ -163,6 +166,9 @@ STATE_STAROE,
 STATE_STAROE_SHELF,
 STATE_TORRENT,
 STATE_TORRENT_LIST,
+STATE_MDS,
+STATE_MDS_MENU,
+STATE_MDS_ACTION,
 STATE_SOURCE_MENU,
 STATE_SETTINGS,
 STATE_AUTO_OFF,
@@ -491,6 +497,18 @@ void queuePodcastCmd(int cmd, const String& argStr, int epIdx = -1);
 void servicePodcastResult();
 void drawPodcastListScreen();
 void drawStaroeShelfScreen();
+void drawMdsMenuScreen();
+void drawMdsActionScreen();
+void mdsRequestDownloadFile(const String& key, const String& title, bool toUsb);
+void mdsRequestDownloadFolder(const String& path, bool toUsb);
+bool mdsDeleteFileFromDisk(const String& title, bool delSd, bool delUsb);
+void mdsCaptureFolderQueue(const String& activeKey);
+void mdsStepTrack(int delta);
+void enterMdsMode();
+void mdsPlayLive();
+void mdsRequestPlayKey(const String& key, const String& title);
+void mdsRequestBrowse(const String& path);
+void mdsRequestRandom();
 static int spokenProgressiveSeek(int dir);
 
 int  nextEnabledSource(int from, int direction);
@@ -1547,8 +1565,8 @@ bool usbShuffle = false;
 String usbCurTrackFolder = "";
 uint32_t usbBrowseVer = 0;
 Preferences prefs;
-bool sourceEnabled[9] = {SOURCE_RADIO_DEFAULT, SOURCE_YANDEX_DEFAULT, SOURCE_MAILRU_DEFAULT, SOURCE_SD_DEFAULT, SOURCE_USB_DEFAULT, SOURCE_BOOK_DEFAULT, SOURCE_LBOOK_DEFAULT, true, true};
-uint8_t sourceSkinId[9] = {0, 0, 0, 0, 0, 0, 0, 23, 0};
+bool sourceEnabled[10] = {SOURCE_RADIO_DEFAULT, SOURCE_YANDEX_DEFAULT, SOURCE_MAILRU_DEFAULT, SOURCE_SD_DEFAULT, SOURCE_USB_DEFAULT, SOURCE_BOOK_DEFAULT, SOURCE_LBOOK_DEFAULT, true, true, true};
+uint8_t sourceSkinId[10] = {0, 0, 0, 0, 0, 0, 0, 23, 0, 26};
 uint8_t sourceMenuStyle = 0; // 0=Классика, 1=Hi-Fi Карусель, 2=Glass Neon 3x3, 3=Banner + Dock
 bool tftRotate180 = false;
 bool tftInvert    = TFT_INVERT;
@@ -1564,10 +1582,11 @@ static inline void applyTftRotation() {
 // Буфер имён 7 станций текущего окна для передачи в радио-скины (PlayerState).
 String radioSkinStationNames[7];
 int radioSkinStationCount = 0;
-uint8_t sourceScreensaverMode[9] = {
+uint8_t sourceScreensaverMode[10] = {
   SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART,
   SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART,
-  SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART
+  SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART, SCREEN_DIM_COVER_ART,
+  SCREEN_DIM_COVER_ART
 };
 int sourceMenuCursor = 0;
 int settingsCursor = 0;
@@ -1649,6 +1668,7 @@ BtnEvent irInjectOkEv      = BTN_NONE;
 USBMSCFSClass USBMSCFS;
 #if ENABLE_IR_REMOTE
 struct IrKeyBinding { uint16_t address=0; uint16_t command=0; uint16_t protocol=0; bool valid=false; };
+extern const char* irActionNames[];
 // Порядок соответствует списку обучения. При изменении порядка поднимите IR_BINDINGS_VER.
 enum IrAction {
 IR_UP, IR_DOWN, IR_OK, IR_BACK, IR_SOURCE_MENU, IR_PLAYLIST,
@@ -1732,6 +1752,60 @@ volatile bool     staroeSearchDone     = false;
 String            staroeSearchQuery    = "";
 String            staroeSearchJson     = "[]";
 String            staroeSearchErr      = "";
+// --- МДС — Модель для сборки (MODE_MDS) ---
+enum MdsCmdType {
+  MDS_CMD_NONE = 0,
+  MDS_CMD_BROWSE,
+  MDS_CMD_SEARCH,
+  MDS_CMD_PLAY,
+  MDS_CMD_RANDOM,
+  MDS_CMD_DL_FILE,
+  MDS_CMD_DL_FOLDER
+};
+MdsSource         mdsSource;
+volatile MdsCmdType mdsPendingCmd      = MDS_CMD_NONE;
+volatile bool     mdsBusy              = false;
+volatile bool     mdsBrowseDone        = false;
+volatile bool     mdsSearchDone        = false;
+volatile bool     mdsPlayReady         = false;
+volatile bool     mdsEofPending        = false;
+String            mdsCmdArg1           = "";
+String            mdsCmdArg2           = "";
+String            mdsBrowsePath        = "";
+std::vector<MdsCatalogItem> mdsBrowseItems;
+std::vector<MdsCatalogItem> mdsPlayQueue;
+int               mdsPlayIdx           = -1;
+String            mdsBrowseJson        = "[]";
+String            mdsBrowseErr         = "";
+String            mdsSearchJson        = "[]";
+String            mdsSearchErr         = "";
+String            mdsReadyKey          = "";
+String            mdsReadyTitle        = "";
+String            mdsReadyUrl          = "";
+uint32_t          mdsResumePos         = 0;
+unsigned long     mdsResumeWaitStartMs = 0;
+unsigned long     mdsLastSaveMs        = 0;
+uint32_t          mdsWatchPos          = 0;
+uint32_t          mdsLastFileSize      = 0;
+uint32_t          mdsRestorePos        = 0;
+unsigned long     mdsRestoreStartMs    = 0;
+unsigned long     mdsWatchLastMs       = 0;
+unsigned long     mdsProgressAtMs      = 0;
+unsigned long     mdsLastReconnectMs   = 0;
+uint8_t           mdsReconnectRetries  = 0;
+uint32_t          mdsLastRetryPos      = 0;
+int               mdsMenuCursor        = 0;
+bool              mdsMenuInCatalog     = false;
+int               mdsActionKind        = 0; // 0=файл каталога, 1=папка каталога, 2=полка
+int               mdsActionCursor      = 0;
+String            mdsActionKey         = "";
+String            mdsActionTitle       = "";
+String            mdsActionPath        = "";
+volatile bool     mdsDlActive          = false;
+volatile bool     mdsDlCancel          = false;
+volatile uint8_t  mdsDlPct             = 0;
+bool              mdsDlToUsb           = false;
+String            mdsDlMsg             = "";
 // --- Торрент-раздачи через TorrServer (MODE_TORRENT) ---
 enum TorrCmdType {
   TORR_CMD_NONE = 0,
@@ -3084,6 +3158,37 @@ cov.replace("\\/", "/");
 if (cov.startsWith("https://")) cov = "http://" + cov.substring(8);
 return cov;
 }
+// Фоллбек-каталог футуристических / космических / киберпанк обложек для МДС (чистый HTTP, 0 TLS)
+String searchMdsFuturisticArtworkUrl(const String& seedText) {
+static const char* const kSciFiThemes[] = {
+  "space ambient", "cyberpunk synthwave", "psybient", "sci-fi ambient",
+  "deep space", "darksynth", "retrowave neon", "interstellar ambient",
+  "cosmic electronic", "futuristic ambient"
+};
+static constexpr int kThemeCount = (int)(sizeof(kSciFiThemes) / sizeof(kSciFiThemes[0]));
+uint32_t h = 2166136261UL;
+for (size_t i = 0; i < seedText.length(); ++i) {
+  h ^= (uint8_t)seedText[i];
+  h *= 16777619UL;
+}
+if (seedText.length() < 2) h ^= millis();
+int tIdx = (int)(h % (uint32_t)kThemeCount);
+int offset = (int)((h >> 8) % 12U);
+String url = "http://api.deezer.com/search/album?q=" + urlEncodeUtf8(kSciFiThemes[tIdx]) +
+             "&index=" + String(offset) + "&limit=1";
+String body = httpGetShort(url, 2048, "\"cover_big\"");
+String cov = extractJsonString(body, "cover_medium");
+if (cov.length() < 10) cov = extractJsonString(body, "cover_big");
+if (cov.length() < 10 && offset > 0) {
+  url = "http://api.deezer.com/search/album?q=" + urlEncodeUtf8(kSciFiThemes[tIdx]) + "&limit=1";
+  body = httpGetShort(url, 2048, "\"cover_big\"");
+  cov = extractJsonString(body, "cover_medium");
+}
+if (cov.length() < 10) return "";
+cov.replace("\\/", "/");
+if (cov.startsWith("https://")) cov = "http://" + cov.substring(8);
+return cov;
+}
 String searchItunesArtworkUrl(const String& query, const char* country = nullptr) {
 if (query.length() < 2 || ESP.getFreeHeap() < 55000) return "";
 bool hasCyr = false;
@@ -3882,6 +3987,221 @@ if (staroeSearchPending) {
     staroeSearchDone = true;
   }
 }
+// 0.45. Команды МДС — Модель для сборки (MODE_MDS)
+if (mdsPendingCmd != MDS_CMD_NONE) {
+  MdsCmdType mCmd = MDS_CMD_NONE;
+  String a1, a2;
+  if (netMutex && xSemaphoreTake(netMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+    mCmd = mdsPendingCmd;
+    a1 = mdsCmdArg1;
+    a2 = mdsCmdArg2;
+    mdsPendingCmd = MDS_CMD_NONE;
+    mdsBusy = true;
+    xSemaphoreGive(netMutex);
+  } else {
+    mCmd = mdsPendingCmd;
+    mdsPendingCmd = MDS_CMD_NONE;
+  }
+
+  if (mCmd == MDS_CMD_BROWSE) {
+    std::vector<MdsCatalogItem> items;
+    bool ok = MdsSource::browse(a1, items, 90);
+    Serial.printf("[MDS] browse(%s) ok=%d items=%u heap=%u\n", a1.c_str(), (int)ok, (unsigned)items.size(), (unsigned)ESP.getFreeHeap());
+    String j = "[";
+    for (size_t i = 0; i < items.size(); ++i) {
+      if (i) j += ",";
+      j += String("{\"isDir\":") + (items[i].isDir ? "true" : "false") +
+           ",\"p\":\"" + jsonEscape(items[i].pathOrKey) + "\"" +
+           ",\"t\":\"" + jsonEscape(items[i].title) + "\"" +
+           ",\"s\":\"" + jsonEscape(items[i].sub) + "\"}";
+    }
+    j += "]";
+    if (netMutex && xSemaphoreTake(netMutex, pdMS_TO_TICKS(300)) == pdTRUE) {
+      mdsBrowsePath  = a1;
+      mdsBrowseItems = std::move(items);
+      mdsBrowseJson  = j;
+      mdsBrowseErr   = ok ? "" : "Ошибка загрузки каталога МДС";
+      mdsBrowseDone  = true;
+      mdsBusy        = false;
+      xSemaphoreGive(netMutex);
+    } else {
+      mdsBrowseDone = true;
+      mdsBusy = false;
+    }
+    if (uiState == STATE_MDS_MENU && mdsMenuInCatalog) needFullRedraw = true;
+  } else if (mCmd == MDS_CMD_SEARCH) {
+    std::vector<MdsCatalogItem> items;
+    bool ok = MdsSource::search(a1, items, 45);
+    String j = "[";
+    for (size_t i = 0; i < items.size(); ++i) {
+      if (i) j += ",";
+      j += String("{\"p\":\"") + jsonEscape(items[i].pathOrKey) + "\"" +
+           ",\"t\":\"" + jsonEscape(items[i].title) + "\"" +
+           ",\"s\":\"" + jsonEscape(items[i].sub) + "\"}";
+    }
+    j += "]";
+    if (netMutex && xSemaphoreTake(netMutex, pdMS_TO_TICKS(300)) == pdTRUE) {
+      mdsSearchJson = j;
+      mdsSearchErr  = ok ? "" : "Ошибка поиска в архиве МДС";
+      mdsSearchDone = true;
+      mdsBusy       = false;
+      xSemaphoreGive(netMutex);
+    } else {
+      mdsSearchDone = true;
+      mdsBusy = false;
+    }
+  } else if (mCmd == MDS_CMD_PLAY) {
+    String mp3Url, title = a2;
+    bool ok = MdsSource::resolvePlayUrl(a1, mp3Url, title);
+    if (netMutex && xSemaphoreTake(netMutex, pdMS_TO_TICKS(300)) == pdTRUE) {
+      if (ok && mp3Url.length() > 12) {
+        mdsReadyKey   = a1;
+        mdsReadyTitle = title.length() ? title : ("МДС #" + a1.substring(0, 6));
+        mdsReadyUrl   = mp3Url;
+        mdsPlayReady  = true;
+      }
+      mdsBusy = false;
+      xSemaphoreGive(netMutex);
+    } else {
+      mdsBusy = false;
+    }
+  } else if (mCmd == MDS_CMD_RANDOM) {
+    MdsCatalogItem picked;
+    String mp3Url, title;
+    bool ok = MdsSource::pickRandom(picked);
+    Serial.printf("[MDS] random pick ok=%d key=%s title=%s\n", (int)ok, picked.pathOrKey.c_str(), picked.title.c_str());
+    if (ok) {
+      title = picked.title;
+      ok = MdsSource::resolvePlayUrl(picked.pathOrKey, mp3Url, title);
+      Serial.printf("[MDS] random resolve ok=%d url=%s\n", (int)ok, mp3Url.c_str());
+    }
+    if (netMutex && xSemaphoreTake(netMutex, pdMS_TO_TICKS(300)) == pdTRUE) {
+      if (ok && mp3Url.length() > 12) {
+        mdsReadyKey   = picked.pathOrKey;
+        mdsReadyTitle = title.length() ? title : picked.title;
+        mdsReadyUrl   = mp3Url;
+        mdsPlayReady  = true;
+      }
+      mdsBusy = false;
+      xSemaphoreGive(netMutex);
+    } else {
+      mdsBusy = false;
+    }
+  } else if (mCmd == MDS_CMD_DL_FILE || mCmd == MDS_CMD_DL_FOLDER) {
+    bool toUsb = mdsDlToUsb;
+    mdsDlActive = true;
+    mdsDlCancel = false;
+    mdsDlPct    = 0;
+    auto dlOne = [&](const String& key, const String& title, int curNum, int totNum) -> bool {
+      if (mdsDlCancel) return false;
+      String mp3Url, t = title;
+      MdsShelfItem* sh = mdsSource.findByKey(key);
+      if (sh && sh->mp3Url.startsWith("http://")) {
+        mp3Url = sh->mp3Url;
+        if (t.length() == 0) t = sh->title;
+      } else {
+        if (!MdsSource::resolvePlayUrl(key, mp3Url, t)) return false;
+      }
+      if (t.length() == 0) t = "mds_" + key.substring(0, 6);
+      String prefix = (totNum > 1) ? ("[" + String(curNum) + "/" + String(totNum) + "] ") : "";
+      if (netMutex && xSemaphoreTake(netMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        mdsDlMsg = prefix + t;
+        xSemaphoreGive(netMutex);
+      }
+      String fullPath = MdsSource::savedFilePath(t, toUsb);
+      File sdFile;
+      FILE* usbFile = nullptr;
+      if (toUsb) {
+        if (!usbMounted) return false;
+        mkdir("/usb/MDS", 0777);
+        usbFile = fopen(fullPath.c_str(), "wb");
+        if (!usbFile) return false;
+      } else {
+        if (!sdMounted) return false;
+        if (!SD.exists("/MDS")) SD.mkdir("/MDS");
+        sdFile = SD.open(fullPath.c_str(), FILE_WRITE);
+        if (!sdFile) return false;
+      }
+      WiFiClient wc;
+      HTTPClient http;
+      http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+      http.setTimeout(15000);
+      bool ok = false;
+      if (http.begin(wc, mp3Url)) {
+        http.addHeader("User-Agent", "ESP32-S3 Winegret");
+        int code = http.GET();
+        if (code == 200) {
+          int totalLen = http.getSize();
+          WiFiClient* st = http.getStreamPtr();
+          uint8_t* buf = (uint8_t*)heap_caps_malloc(8192, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+          if (!buf) buf = (uint8_t*)malloc(4096);
+          size_t bufSz = buf ? 8192 : 0;
+          if (buf) {
+            size_t got = 0;
+            unsigned long lastData = millis();
+            while (!mdsDlCancel && (http.connected() || st->available() > 0)) {
+              if (totalLen > 0 && got >= (size_t)totalLen) break;
+              int av = st->available();
+              if (av <= 0) {
+                if (millis() - lastData > 10000UL) break;
+                vTaskDelay(2);
+                continue;
+              }
+              lastData = millis();
+              size_t toRead = min((size_t)av, bufSz);
+              int n = st->readBytes(buf, toRead);
+              if (n <= 0) break;
+              if (toUsb) fwrite(buf, 1, (size_t)n, usbFile);
+              else sdFile.write(buf, (size_t)n);
+              got += (size_t)n;
+              if (totalLen > 0) {
+                uint8_t fp = (uint8_t)min(100UL, (unsigned long)((uint64_t)got * 100ULL / (uint64_t)totalLen));
+                mdsDlPct = (totNum > 1) ? (uint8_t)(((curNum - 1) * 100 + fp) / totNum) : fp;
+              }
+              vTaskDelay(1);
+            }
+            free(buf);
+            ok = (!mdsDlCancel && got > 4096);
+          }
+        }
+        http.end();
+      }
+      if (toUsb) {
+        if (usbFile) fclose(usbFile);
+        if (!ok) unlink(fullPath.c_str());
+      } else {
+        sdFile.close();
+        if (!ok) SD.remove(fullPath.c_str());
+      }
+      return ok;
+    };
+
+    int okCnt = 0, totCnt = 1;
+    if (mCmd == MDS_CMD_DL_FILE) {
+      if (dlOne(a1, a2, 1, 1)) okCnt = 1;
+    } else {
+      std::vector<MdsCatalogItem> items;
+      MdsSource::browse(a1, items, 120);
+      std::vector<MdsCatalogItem> files;
+      for (const auto& it : items) if (!it.isDir) files.push_back(it);
+      totCnt = (int)files.size();
+      for (int i = 0; i < totCnt && !mdsDlCancel; ++i) {
+        if (dlOne(files[i].pathOrKey, files[i].title, i + 1, totCnt)) ++okCnt;
+      }
+    }
+    if (netMutex && xSemaphoreTake(netMutex, pdMS_TO_TICKS(150)) == pdTRUE) {
+      if (mdsDlCancel) mdsDlMsg = "Загрузка отменена";
+      else if (okCnt > 0) mdsDlMsg = "Сохранено (" + String(okCnt) + "/" + String(totCnt) + ") на " + String(toUsb ? "USB" : "microSD");
+      else mdsDlMsg = "Ошибка сохранения (проверьте " + String(toUsb ? "USB" : "microSD") + ")";
+      xSemaphoreGive(netMutex);
+    }
+    mdsDlPct    = (okCnt > 0 && !mdsDlCancel) ? 100 : 0;
+    mdsDlActive = false;
+    mdsBusy     = false;
+  } else {
+    mdsBusy = false;
+  }
+}
 // 0.5. Команды TorrServer (MODE_TORRENT)
 if (torrPendingCmd != TORR_CMD_NONE) {
   TorrCmdType tCmd = TORR_CMD_NONE;
@@ -4538,15 +4858,19 @@ String query = (artist.length() > 0 && track.length() > 0)
 : (track.length() > 0 ? track : artist);
 // 1) Сначала лёгкий HTTP Deezer (0 байт TLS — работает даже при 30 КБ DRAM на https:// станциях!)
 artUrl = searchDeezerArtworkUrl(query);
-if (artUrl.length() == 0 && artist.length() >= 3 && track.length() > 0 && gen == coverReqGen) {
+if (artUrl.length() == 0 && artist.length() >= 3 && artist != "Модель для сборки" && track.length() > 0 && gen == coverReqGen) {
   artUrl = searchDeezerArtworkUrl(artist);
 }
 // 2) Запасной вариант: iTunes (только если хватает DRAM на TLS)
 if (artUrl.length() == 0 && gen == coverReqGen && ESP.getFreeHeap() >= 55000) {
   artUrl = searchItunesArtworkUrl(query);
-  if (artUrl.length() == 0 && artist.length() >= 3 && track.length() > 0 && gen == coverReqGen) {
+  if (artUrl.length() == 0 && artist.length() >= 3 && artist != "Модель для сборки" && track.length() > 0 && gen == coverReqGen) {
     artUrl = searchItunesArtworkUrl(artist);
   }
+}
+// 3) Для МДС: если обложка рассказа не найдена — берём футуристический / космический арт из каталога
+if (artUrl.length() == 0 && activeMode == MODE_MDS && gen == coverReqGen) {
+  artUrl = searchMdsFuturisticArtworkUrl(track + "|" + artist);
 }
 }
 }
@@ -5998,6 +6322,79 @@ void drawPodcastListScreen() {
   drawToastOverlay();
   canvas.pushSprite(0, 0);
 }
+void drawMdsMenuScreen() {
+  canvas.startWrite();
+  std::vector<String> items;
+  String header, footer;
+  if (mdsMenuInCatalog) {
+    String curP = mdsBrowsePath;
+    while (curP.endsWith("/")) curP.remove(curP.length() - 1);
+    int sl = curP.lastIndexOf('/');
+    String shortP = (sl >= 0) ? curP.substring(sl + 1) : curP;
+    shortP.replace("_", " ");
+    header = shortP.length() ? ("МДС: " + shortP) : "МДС — КАТАЛОГ АРХИВА";
+    items.push_back(mdsBrowsePath.length() ? "◀ Назад (вверх)" : "◀ К полке МДС");
+    if (mdsBusy && mdsBrowseItems.empty()) {
+      items.push_back("⏳ Загрузка каталога...");
+    } else {
+      if (netMutex && xSemaphoreTake(netMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        for (const auto& it : mdsBrowseItems) {
+          items.push_back((it.isDir ? "[+] " : "♪ ") + it.title);
+        }
+        xSemaphoreGive(netMutex);
+      }
+    }
+    footer = mdsBusy ? "Загрузка с x-c.su/mds/..." : "OK: открыть/слушать   УДЕРЖ.: к плееру";
+  } else {
+    header = "МДС — МОДЕЛЬ ДЛЯ СБОРКИ";
+    items.push_back("◀ К плееру");
+    items.push_back("Прямой эфир МДС");
+    items.push_back("Случайный рассказ");
+    items.push_back("Каталог архива МДС");
+    for (size_t i = 0; i < mdsSource.shelf.size(); ++i) {
+      items.push_back(String((int)i + 1) + ". " + mdsSource.shelf[i].title);
+    }
+    footer = "OK: выбрать   УДЕРЖ.: к плееру";
+  }
+  int cnt = (int)items.size();
+  if (mdsMenuCursor >= cnt) mdsMenuCursor = max(0, cnt - 1);
+  MdsSkin::renderMdsList(canvas, header, items, mdsMenuCursor, footer);
+  canvas.endWrite();
+  drawToastOverlay();
+  canvas.pushSprite(0, 0);
+}
+int mdsActionCount() {
+  if (mdsActionKind == 0) return 4; // файл каталога
+  if (mdsActionKind == 1) return 3; // папка каталога
+  return 5;                         // полка
+}
+void drawMdsActionScreen() {
+  canvas.startWrite();
+  std::vector<String> items;
+  String header = mdsActionTitle.length() ? mdsActionTitle : "Действие МДС";
+  if (mdsActionKind == 0) {
+    items.push_back("Добавить на полку");
+    items.push_back("Сохранить на microSD");
+    items.push_back("Сохранить на USB");
+    items.push_back("Отмена");
+  } else if (mdsActionKind == 1) {
+    items.push_back("Сохранить папку на microSD");
+    items.push_back("Сохранить папку на USB");
+    items.push_back("Отмена");
+  } else {
+    items.push_back("Сохранить на microSD");
+    items.push_back("Сохранить на USB");
+    items.push_back("Удалить с полки");
+    items.push_back("Удалить файл с флешки");
+    items.push_back("Отмена");
+  }
+  int cnt = (int)items.size();
+  if (mdsActionCursor >= cnt) mdsActionCursor = max(0, cnt - 1);
+  MdsSkin::renderMdsList(canvas, header, items, mdsActionCursor, "OK: выполнить   УДЕРЖ.: назад");
+  canvas.endWrite();
+  drawToastOverlay();
+  canvas.pushSprite(0, 0);
+}
 void drawStaroeShelfScreen() {
   canvas.startWrite();
   std::vector<String> items;
@@ -6164,6 +6561,8 @@ lbookEofPending = true;
 staroeEofPending = true;
 } else if (activeMode == MODE_TORRENT && !torrSource.tracks.empty()) {
 torrEofPending = true;
+} else if (activeMode == MODE_MDS && mdsSource.playingArchive) {
+mdsEofPending = true;
 }
 break;
 }
@@ -8684,6 +9083,234 @@ void staroePlayArchive(uint32_t id, uint32_t resumePos = 0) {
   requestStaroeCoverArt(id, trackName, it ? it->coverUrl : "");
   needFullRedraw = true;
 }
+void saveCurrentMdsProgressSafe() {
+  if (activeMode != MODE_MDS || !mdsSource.playingArchive || mdsSource.activeKey.length() < 8) return;
+  uint32_t pos = (mdsResumePos > 0) ? mdsResumePos : (audio.isRunning() ? audio.getAudioFilePosition() : 0);
+  uint32_t dur = audio.isRunning() ? audio.getAudioFileDuration() : 0;
+  if (pos > 0) mdsSource.updatePosition(mdsSource.activeKey, pos, dur);
+}
+void mdsPlayLive() {
+  saveCurrentMdsProgressSafe();
+  if (uiState == STATE_STANDBY) {
+    saveStandbySettings(false);
+    scheduleAmpOn(AMP_ON_DELAY_MS);
+  }
+  activeMode = MODE_MDS;
+  uiState = STATE_MDS;
+  saveLastPlaybackCommon(MODE_MDS);
+  mdsSource.playingArchive = false;
+  mdsSource.activeKey = "";
+  mdsResumePos = 0;
+  mdsWatchPos = 0;
+  mdsLastFileSize = 0;
+  mdsRestorePos = 0;
+  mdsProgressAtMs = millis();
+  mdsLastReconnectMs = millis();
+  mdsReconnectRetries = 0;
+  audio.stopSong();
+  cancelCoverArt();
+  audioPaused = false;
+  trackName = MdsSource::kLiveName;
+  trackArtist = "Модель для сборки · Эфир";
+  streamStationName = MdsSource::kLiveName;
+  streamRawTitle = "";
+  audio.connecttohost(MdsSource::kLiveUrl);
+  requestCoverArt("", "MDS Live " + String(millis() / 30000UL));
+  needFullRedraw = true;
+}
+void mdsStartResolvedTrack(const String& key, const String& title, const String& httpMp3Url, uint32_t resumePos = 0) {
+  if (key.length() < 8 || httpMp3Url.length() < 12) return;
+  saveCurrentMdsProgressSafe();
+  if (uiState == STATE_STANDBY) {
+    saveStandbySettings(false);
+    scheduleAmpOn(AMP_ON_DELAY_MS);
+  }
+  activeMode = MODE_MDS;
+  uiState = STATE_MDS;
+  mdsSource.playingArchive = true;
+  mdsSource.activeKey = key;
+  saveLastPlaybackCommon(MODE_MDS);
+  mdsSource.addOrUpdate(key, title, httpMp3Url);
+  MdsShelfItem* it = mdsSource.findByKey(key);
+  if (resumePos == 0 && it) resumePos = it->bytePos;
+  audio.stopSong();
+  cancelCoverArt();
+  audioPaused = false;
+  mdsEofPending = false;
+  trackName = it ? it->title : title;
+  trackArtist = "Модель для сборки · Архив";
+  streamStationName = "МДС АРХИВ";
+  streamRawTitle = trackName;
+  audio.connecttohost(httpMp3Url.c_str());
+  mdsResumePos = resumePos;
+  mdsResumeWaitStartMs = (resumePos > 0) ? millis() : 0;
+  mdsLastSaveMs = millis();
+  mdsWatchPos = resumePos;
+  mdsLastFileSize = 0;
+  mdsRestorePos = 0;
+  mdsRestoreStartMs = 0;
+  mdsWatchLastMs = millis();
+  mdsProgressAtMs = millis();
+  mdsLastReconnectMs = millis();
+  mdsReconnectRetries = 0;
+  mdsLastRetryPos = 0;
+  if (it && it->coverUrl.length() > 10) {
+    requestDirectCoverUrl(it->coverUrl, trackArtist, trackName);
+  } else {
+    String covQ = trackName;
+    while (covQ.length() > 3 && covQ[0] >= '0' && covQ[0] <= '9') covQ.remove(0, 1);
+    covQ.trim();
+    String covArt = "", covTit = covQ;
+    int dsh = covQ.indexOf(" – ");
+    if (dsh > 1) { covArt = covQ.substring(0, dsh); covTit = covQ.substring(dsh + 5); }
+    else {
+      dsh = covQ.indexOf(" - ");
+      if (dsh > 1) { covArt = covQ.substring(0, dsh); covTit = covQ.substring(dsh + 3); }
+    }
+    covArt.trim(); covTit.trim();
+    requestCoverArt(covArt, covTit);
+  }
+  needFullRedraw = true;
+}
+void mdsRequestPlayKey(const String& key, const String& title) {
+  if (key.length() < 8) return;
+  MdsShelfItem* it = mdsSource.findByKey(key);
+  if (it && it->mp3Url.startsWith("http://")) {
+    mdsStartResolvedTrack(key, title.length() ? title : it->title, it->mp3Url, it->bytePos);
+    return;
+  }
+  if (netMutex && xSemaphoreTake(netMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+    mdsCmdArg1    = key;
+    mdsCmdArg2    = title;
+    mdsPlayReady  = false;
+    mdsPendingCmd = MDS_CMD_PLAY;
+    xSemaphoreGive(netMutex);
+  }
+  activeMode = MODE_MDS;
+  uiState = STATE_MDS;
+  trackName = title.length() ? title : "Загрузка рассказа...";
+  trackArtist = "Модель для сборки · Подключение";
+  showToast("Загрузка МДС...", true);
+  needFullRedraw = true;
+}
+void mdsRequestBrowse(const String& path) {
+  if (netMutex && xSemaphoreTake(netMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+    mdsCmdArg1    = path;
+    mdsBrowseItems.clear();
+    mdsBrowseDone = false;
+    mdsBrowseErr  = "";
+    mdsBusy       = true;
+    mdsPendingCmd = MDS_CMD_BROWSE;
+    xSemaphoreGive(netMutex);
+  }
+}
+void mdsRequestRandom() {
+  if (netMutex && xSemaphoreTake(netMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+    mdsPlayReady  = false;
+    mdsPendingCmd = MDS_CMD_RANDOM;
+    xSemaphoreGive(netMutex);
+  }
+  activeMode = MODE_MDS;
+  uiState = STATE_MDS;
+  trackName = "Поиск случайного рассказа...";
+  trackArtist = "Модель для сборки";
+  showToast("Случайный МДС...", true);
+  needFullRedraw = true;
+}
+void mdsRequestDownloadFile(const String& key, const String& title, bool toUsb) {
+  if (key.length() < 8) return;
+  if (toUsb && !usbMounted) { showToast("USB не подключена", false); return; }
+  if (!toUsb && !sdMounted) { showToast("microSD не найдена", false); return; }
+  if (mdsDlActive) { showToast("Уже идёт загрузка", false); return; }
+  if (netMutex && xSemaphoreTake(netMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+    mdsDlToUsb    = toUsb;
+    mdsCmdArg1    = key;
+    mdsCmdArg2    = title;
+    mdsDlMsg      = "Подготовка...";
+    mdsDlPct      = 0;
+    mdsDlCancel   = false;
+    mdsPendingCmd = MDS_CMD_DL_FILE;
+    xSemaphoreGive(netMutex);
+  }
+  showToast(toUsb ? "Сохранение на USB..." : "Сохранение на SD...", true);
+}
+void mdsRequestDownloadFolder(const String& path, bool toUsb) {
+  if (toUsb && !usbMounted) { showToast("USB не подключена", false); return; }
+  if (!toUsb && !sdMounted) { showToast("microSD не найдена", false); return; }
+  if (mdsDlActive) { showToast("Уже идёт загрузка", false); return; }
+  if (netMutex && xSemaphoreTake(netMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+    mdsDlToUsb    = toUsb;
+    mdsCmdArg1    = path;
+    mdsCmdArg2    = "";
+    mdsDlMsg      = "Чтение папки...";
+    mdsDlPct      = 0;
+    mdsDlCancel   = false;
+    mdsPendingCmd = MDS_CMD_DL_FOLDER;
+    xSemaphoreGive(netMutex);
+  }
+  showToast(toUsb ? "Папка -> USB..." : "Папка -> SD...", true);
+}
+bool mdsDeleteFileFromDisk(const String& title, bool delSd, bool delUsb) {
+  bool removed = false;
+  if (delSd && sdMounted) {
+    String p = MdsSource::savedFilePath(title, false);
+    if (SD.exists(p.c_str()) && SD.remove(p.c_str())) removed = true;
+  }
+  if (delUsb && usbMounted) {
+    String p = MdsSource::savedFilePath(title, true);
+    if (unlink(p.c_str()) == 0) removed = true;
+  }
+  return removed;
+}
+void mdsCaptureFolderQueue(const String& activeKey) {
+  mdsPlayQueue.clear();
+  mdsPlayIdx = -1;
+  if (netMutex && xSemaphoreTake(netMutex, pdMS_TO_TICKS(150)) == pdTRUE) {
+    for (const auto& it : mdsBrowseItems) {
+      if (!it.isDir) {
+        if (it.pathOrKey == activeKey) mdsPlayIdx = (int)mdsPlayQueue.size();
+        mdsPlayQueue.push_back(it);
+      }
+    }
+    xSemaphoreGive(netMutex);
+  }
+}
+void mdsStepTrack(int delta) {
+  if (delta == 0) return;
+  if (!mdsPlayQueue.empty()) {
+    int n = (int)mdsPlayQueue.size();
+    int cur = (mdsPlayIdx >= 0 && mdsPlayIdx < n) ? mdsPlayIdx : 0;
+    mdsPlayIdx = ((cur + delta) % n + n) % n;
+    mdsRequestPlayKey(mdsPlayQueue[mdsPlayIdx].pathOrKey, mdsPlayQueue[mdsPlayIdx].title);
+    return;
+  }
+  if (!mdsSource.shelf.empty()) {
+    int n = (int)mdsSource.shelf.size();
+    int idx = mdsSource.findIndexByKey(mdsSource.activeKey);
+    if (idx < 0) idx = (delta > 0) ? 0 : (n - 1);
+    else idx = ((idx + delta) % n + n) % n;
+    mdsRequestPlayKey(mdsSource.shelf[idx].key, mdsSource.shelf[idx].title);
+    return;
+  }
+  mdsRequestRandom();
+}
+void enterMdsMode() {
+  if (mdsSource.playingArchive && mdsSource.activeKey.length() >= 8) {
+    mdsRequestPlayKey(mdsSource.activeKey, "");
+    return;
+  }
+  activeMode = MODE_MDS;
+  uiState = STATE_MDS;
+  mdsSource.playingArchive = false;
+  audio.stopSong();
+  cancelCoverArt();
+  audioPaused = false;
+  streamStationName = "МОДЕЛЬ ДЛЯ СБОРКИ";
+  trackName = "Нажмите OK: каталог / эфир / полка";
+  trackArtist = "МДС — архив и прямой эфир";
+  streamRawTitle = "";
+  needFullRedraw = true;
+}
 void enterStaroeMode() {
   if (staroeSource.playingArchive && staroeSource.activeArchId > 0) {
     staroePlayArchive(staroeSource.activeArchId, 0);
@@ -8793,6 +9420,8 @@ enterLocalBookMode();
 enterStaroeMode();
 } else if (target == MODE_TORRENT) {
 enterTorrentMode();
+} else if (target == MODE_MDS) {
+enterMdsMode();
 } else {
 activeLocalUsb = false;
 playStation(currentStation);
@@ -8850,6 +9479,7 @@ if (standbyWasPlaying) {
   else if (activeMode == MODE_LBOOK) uiState = STATE_LBOOK;
   else if (activeMode == MODE_STAROE) uiState = STATE_STAROE;
   else if (activeMode == MODE_TORRENT) uiState = STATE_TORRENT;
+  else if (activeMode == MODE_MDS) uiState = STATE_MDS;
   else uiState = STATE_RADIO;
   scheduleAmpOn(AMP_ON_DELAY_MS);
   needFullRedraw = true;
@@ -9193,6 +9823,7 @@ bool isBook    = (activeMode == MODE_BOOK);
 bool isLbook   = (activeMode == MODE_LBOOK);
 bool isStaroe  = (activeMode == MODE_STAROE);
 bool isTorrent = (activeMode == MODE_TORRENT);
+bool isMds = (activeMode == MODE_MDS);
 // Потокобезопасный снимок состояния Облака Mail.ru (изменяется в netBackgroundTask)
 String mrLinkCopy, mrPlayTitleCopy, mrBrowseTitleCopy, mrCurFolderCopy, mrStatusCopy, mrErrCopy;
 bool   mrPlayIsMixCopy = false, mrHasPlayCopy = false, mrBusyCopy = false;
@@ -9256,10 +9887,12 @@ stName = torrSource.activeTitle.length() > 0 ? torrSource.activeTitle : "Тор�
 if (!torrSource.tracks.empty() && torrSource.activeTrackIdx >= 0) {
   stName += " (" + String(torrSource.activeTrackIdx + 1) + "/" + String((int)torrSource.tracks.size()) + ")";
 }
+} else if (isMds) {
+stName = mdsSource.playingArchive ? "Модель для сборки · Архив" : MdsSource::kLiveName;
 } else {
 stName = stations.empty() ? "Нет станций" : stations[currentStation].name;
 }
-String modeStr = isTorrent ? "torrent" : (isStaroe ? "staroe" : (isLbook ? "lbook" : (isBook ? "book" : (isPodcast ? "podcast" : (isYandex ? "yandex" : (isMailru ? "mailru" : (isMp3 ? "mp3" : "radio")))))));
+String modeStr = isMds ? "mds" : (isTorrent ? "torrent" : (isStaroe ? "staroe" : (isLbook ? "lbook" : (isBook ? "book" : (isPodcast ? "podcast" : (isYandex ? "yandex" : (isMailru ? "mailru" : (isMp3 ? "mp3" : "radio"))))))));
 String json;
 json.reserve(isRadio ? 16384 : 4096);
 json += "{";
@@ -9330,6 +9963,7 @@ json += "\"srcBook\":" + String(sourceEnabled[5] ? "true" : "false") + ",";
 json += "\"srcLbook\":" + String(sourceEnabled[6] ? "true" : "false") + ",";
 json += "\"srcStaroe\":" + String(sourceEnabled[7] ? "true" : "false") + ",";
 json += "\"srcTorrent\":" + String(sourceEnabled[8] ? "true" : "false") + ",";
+json += "\"srcMds\":" + String(sourceEnabled[9] ? "true" : "false") + ",";
 json += "\"skinRadio\":" + String(sourceSkinId[0]) + ",";
 json += "\"skinYandex\":" + String(sourceSkinId[1]) + ",";
 json += "\"skinMailru\":" + String(sourceSkinId[2]) + ",";
@@ -9339,6 +9973,13 @@ json += "\"skinBook\":" + String(sourceSkinId[5]) + ",";
 json += "\"skinLbook\":" + String(sourceSkinId[6]) + ",";
 json += "\"skinStaroe\":" + String(sourceSkinId[7]) + ",";
 json += "\"skinTorrent\":" + String(sourceSkinId[8]) + ",";
+json += "\"skinMds\":" + String(sourceSkinId[9]) + ",";
+json += "\"mdsIsArch\":" + String(mdsSource.playingArchive ? "true" : "false") + ",";
+json += "\"mdsElapsed\":" + String((isMds && mdsSource.playingArchive) ? (uint32_t)audio.getAudioCurrentTime() : 0UL) + ",";
+json += "\"mdsDuration\":" + String((isMds && mdsSource.playingArchive) ? (uint32_t)audio.getAudioFileDuration() : 0UL) + ",";
+json += "\"mdsDlActive\":" + String(mdsDlActive ? "true" : "false") + ",";
+json += "\"mdsDlPct\":" + String((int)mdsDlPct) + ",";
+json += "\"mdsDlMsg\":\"" + jsonEscape(mdsDlMsg) + "\",";
 json += "\"torrUrl\":\"" + jsonEscape(torrSource.serverUrl) + "\",";
 json += "\"torrUser\":\"" + jsonEscape(torrSource.authUser) + "\",";
 json += "\"torrTitle\":\"" + jsonEscape(torrSource.activeTitle) + "\",";
@@ -9515,6 +10156,7 @@ else if (m == "book") switchMode(MODE_BOOK);
 else if (m == "lbook") switchMode(MODE_LBOOK);
 else if (m == "staroe") switchMode(MODE_STAROE);
 else if (m == "torrent") switchMode(MODE_TORRENT);
+else if (m == "mds") switchMode(MODE_MDS);
 else switchMode(MODE_RADIO);
 }
 server.send(200, "text/plain", "OK");
@@ -10755,6 +11397,176 @@ server.on("/api/staroe/del", HTTP_POST, []() {
   staroeSource.removeById(id);
   server.send(200, "text/plain", "OK");
 });
+// --- API источника «МДС — Модель для сборки» (MODE_MDS) ---
+server.on("/api/mds/state", HTTP_GET, []() {
+  String curPath;
+  bool busyNow = mdsBusy;
+  if (netMutex && xSemaphoreTake(netMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+    curPath = mdsBrowsePath;
+    xSemaphoreGive(netMutex);
+  }
+  String j = "{\"playingArchive\":" + String(mdsSource.playingArchive ? "true" : "false") +
+             ",\"activeKey\":\"" + jsonEscape(mdsSource.activeKey) + "\"" +
+             ",\"busy\":" + String(busyNow ? "true" : "false") +
+             ",\"browsePath\":\"" + jsonEscape(curPath) + "\"" +
+             ",\"shelf\":[";
+  for (size_t i = 0; i < mdsSource.shelf.size(); ++i) {
+    if (i) j += ",";
+    const auto& it = mdsSource.shelf[i];
+    j += "{\"key\":\"" + jsonEscape(it.key) + "\"" +
+         ",\"title\":\"" + jsonEscape(it.title) + "\"" +
+         ",\"cover\":\"" + jsonEscape(it.coverUrl) + "\"" +
+         ",\"bytePos\":" + String(it.bytePos) +
+         ",\"durSec\":" + String(it.durSec) + "}";
+  }
+  j += "]}";
+  server.send(200, "application/json", j);
+});
+server.on("/api/mds/live", HTTP_POST, []() {
+  mdsPlayLive();
+  server.send(200, "text/plain", "OK");
+});
+server.on("/api/mds/random", HTTP_POST, []() {
+  mdsRequestRandom();
+  server.send(200, "text/plain", "OK");
+});
+server.on("/api/mds/play", HTTP_POST, []() {
+  String key = server.hasArg("key") ? server.arg("key") : "";
+  String title = server.hasArg("title") ? server.arg("title") : "";
+  String from = server.hasArg("from") ? server.arg("from") : "";
+  if (key.length() < 8) { server.send(400, "text/plain", "Bad key"); return; }
+  if (from == "catalog") mdsCaptureFolderQueue(key);
+  else if (from == "shelf") { mdsPlayQueue.clear(); mdsPlayIdx = -1; }
+  mdsRequestPlayKey(key, title);
+  server.send(200, "text/plain", "OK");
+});
+server.on("/api/mds/step", HTTP_POST, []() {
+  int dir = server.hasArg("dir") ? server.arg("dir").toInt() : 1;
+  mdsStepTrack(dir >= 0 ? 1 : -1);
+  server.send(200, "text/plain", "OK");
+});
+server.on("/api/mds/del", HTTP_POST, []() {
+  String key = server.hasArg("key") ? server.arg("key") : "";
+  mdsSource.removeByKey(key);
+  server.send(200, "text/plain", "OK");
+});
+server.on("/api/mds/add_shelf", HTTP_POST, []() {
+  String key = server.hasArg("key") ? server.arg("key") : "";
+  String title = server.hasArg("title") ? server.arg("title") : "";
+  if (key.length() < 8) { server.send(400, "text/plain", "Bad key"); return; }
+  mdsSource.addOrUpdate(key, title);
+  server.send(200, "text/plain", "OK");
+});
+server.on("/api/mds/dl", HTTP_POST, []() {
+  String key = server.hasArg("key") ? server.arg("key") : "";
+  String title = server.hasArg("title") ? server.arg("title") : "";
+  bool toUsb = (server.hasArg("storage") && server.arg("storage") == "usb");
+  if (key.length() < 8) { server.send(400, "text/plain", "Bad key"); return; }
+  if (toUsb && !usbMounted) { server.send(400, "text/plain", "USB-флешка не подключена"); return; }
+  if (!toUsb && !sdMounted) { server.send(400, "text/plain", "microSD не подключена"); return; }
+  mdsRequestDownloadFile(key, title, toUsb);
+  server.send(200, "text/plain", "OK");
+});
+server.on("/api/mds/dl_folder", HTTP_POST, []() {
+  String path = server.hasArg("path") ? server.arg("path") : "";
+  bool toUsb = (server.hasArg("storage") && server.arg("storage") == "usb");
+  if (toUsb && !usbMounted) { server.send(400, "text/plain", "USB-флешка не подключена"); return; }
+  if (!toUsb && !sdMounted) { server.send(400, "text/plain", "microSD не подключена"); return; }
+  mdsRequestDownloadFolder(path, toUsb);
+  server.send(200, "text/plain", "OK");
+});
+server.on("/api/mds/dl_cancel", HTTP_POST, []() {
+  mdsDlCancel = true;
+  server.send(200, "text/plain", "OK");
+});
+server.on("/api/mds/del_disk", HTTP_POST, []() {
+  String title = server.hasArg("title") ? server.arg("title") : "";
+  String st = server.hasArg("storage") ? server.arg("storage") : "both";
+  bool ok = mdsDeleteFileFromDisk(title, st != "usb", st != "sd");
+  server.send(200, "application/json", String("{\"ok\":") + (ok ? "true" : "false") + "}");
+});
+server.on("/api/mds/browse", HTTP_GET, []() {
+  String path = server.hasArg("path") ? server.arg("path") : "";
+  mdsRequestBrowse(path);
+  server.send(200, "application/json", "{\"status\":\"loading\"}");
+});
+server.on("/api/mds/browse/res", HTTP_GET, []() {
+  bool done = false;
+  String items = "[]", err = "", path = "";
+  if (netMutex && xSemaphoreTake(netMutex, pdMS_TO_TICKS(150)) == pdTRUE) {
+    done = mdsBrowseDone;
+    items = mdsBrowseJson;
+    err = mdsBrowseErr;
+    path = mdsBrowsePath;
+    xSemaphoreGive(netMutex);
+  }
+  String j = "{\"done\":" + String(done ? "true" : "false") +
+             ",\"path\":\"" + jsonEscape(path) + "\"" +
+             ",\"err\":\"" + jsonEscape(err) + "\"" +
+             ",\"items\":" + items + "}";
+  server.send(200, "application/json", j);
+});
+server.on("/api/mds/search", HTTP_GET, []() {
+  String q = server.hasArg("q") ? server.arg("q") : "";
+  q.trim();
+  if (q.length() < 2) { server.send(400, "application/json", "{\"err\":\"Введите минимум 2 символа\"}"); return; }
+  if (netMutex && xSemaphoreTake(netMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+    mdsCmdArg1    = q;
+    mdsSearchJson = "[]";
+    mdsSearchErr  = "";
+    mdsSearchDone = false;
+    mdsPendingCmd = MDS_CMD_SEARCH;
+    xSemaphoreGive(netMutex);
+  } else {
+    server.send(503, "application/json", "{\"err\":\"Занято, повторите\"}");
+    return;
+  }
+  server.send(200, "application/json", "{\"status\":\"searching\"}");
+});
+server.on("/api/mds/search/res", HTTP_GET, []() {
+  bool done = false;
+  String items = "[]", err = "";
+  if (netMutex && xSemaphoreTake(netMutex, pdMS_TO_TICKS(150)) == pdTRUE) {
+    done = mdsSearchDone;
+    items = mdsSearchJson;
+    err = mdsSearchErr;
+    xSemaphoreGive(netMutex);
+  }
+  String j = "{\"done\":" + String(done ? "true" : "false") +
+             ",\"err\":\"" + jsonEscape(err) + "\"" +
+             ",\"items\":" + items + "}";
+  server.send(200, "application/json", j);
+});
+server.on("/api/mds/seek", HTTP_POST, []() {
+  if (activeMode != MODE_MDS || !mdsSource.playingArchive || !audio.isRunning()) {
+    server.send(400, "text/plain", "Not playing MDS archive");
+    return;
+  }
+  if (server.hasArg("delta")) {
+    int delta = server.arg("delta").toInt();
+    if (delta != 0) {
+      audio.setTimeOffset(delta);
+      mdsWatchPos = 0;
+      mdsRestorePos = 0;
+      mdsProgressAtMs = millis();
+      mdsLastSaveMs = millis();
+    }
+    server.send(200, "text/plain", "OK");
+    return;
+  }
+  uint32_t fsize = audio.getFileSize();
+  if (fsize == 0) { server.send(400, "text/plain", "Unknown size"); return; }
+  float pct = server.hasArg("pct") ? server.arg("pct").toFloat() : -1.0f;
+  if (pct < 0.0f || pct > 100.0f) { server.send(400, "text/plain", "Bad pct"); return; }
+  uint32_t target = (uint32_t)((double)fsize * (double)pct / 100.0);
+  if (target >= fsize) target = fsize > 4096 ? fsize - 4096 : 0;
+  audio.setAudioFilePosition(target);
+  mdsWatchPos = target;
+  mdsRestorePos = 0;
+  mdsProgressAtMs = millis();
+  mdsSource.updatePosition(mdsSource.activeKey, target, audio.getAudioFileDuration());
+  server.send(200, "text/plain", "OK");
+});
 // --- API источника «Торрент» (TorrServer) ---
 server.on("/api/torr/config", HTTP_POST, []() {
   String url  = server.hasArg("url")  ? server.arg("url")  : "";
@@ -11164,6 +11976,64 @@ server.on("/api/pause", HTTP_POST, []() {
   if (uiState != STATE_STANDBY) togglePlaybackPause();
   server.send(200, "text/plain", "OK");
 });
+#if ENABLE_IR_REMOTE
+server.on("/api/ir/state", HTTP_GET, []() {
+  String j = "{";
+  j += "\"enabled\":" + String((pinCfg.irEn && pinCfg.irPin >= 0) ? "true" : "false") + ",";
+  j += "\"pin\":" + String((int)pinCfg.irPin) + ",";
+  j += "\"learning\":" + String(irLearning ? "true" : "false") + ",";
+  j += "\"learnIdx\":" + String(irLearnCursor) + ",";
+  unsigned long rem = (irLearning && millis() - irLearnStartMs < 15000UL) ? (15000UL - (millis() - irLearnStartMs)) : 0UL;
+  j += "\"remainMs\":" + String((unsigned long)rem) + ",";
+  j += "\"keys\":[";
+  for (int i = 0; i < IR_ACTION_COUNT; ++i) {
+    if (i) j += ",";
+    j += "{\"idx\":" + String(i) + ",\"name\":\"" + jsonEscape(irActionNames[i]) + "\",";
+    j += "\"valid\":" + String(irKeys[i].valid ? "true" : "false") + ",";
+    j += "\"proto\":" + String((unsigned)irKeys[i].protocol) + ",";
+    j += "\"addr\":" + String((unsigned)irKeys[i].address) + ",";
+    j += "\"cmd\":" + String((unsigned)irKeys[i].command) + "}";
+  }
+  j += "]}";
+  server.send(200, "application/json", j);
+});
+server.on("/api/ir/learn", HTTP_POST, []() {
+  if (!pinCfg.irEn || pinCfg.irPin < 0) {
+    server.send(400, "application/json", "{\"ok\":false,\"err\":\"IR disabled\"}");
+    return;
+  }
+  int idx = server.hasArg("idx") ? server.arg("idx").toInt() : -1;
+  if (idx < 0 || idx >= IR_ACTION_COUNT) {
+    server.send(400, "application/json", "{\"ok\":false,\"err\":\"Bad idx\"}");
+    return;
+  }
+  irLearnCursor = idx;
+  irLearning = true;
+  irLearnStartMs = millis();
+  needFullRedraw = true;
+  server.send(200, "application/json", "{\"ok\":true}");
+});
+server.on("/api/ir/cancel", HTTP_POST, []() {
+  irLearning = false;
+  needFullRedraw = true;
+  server.send(200, "application/json", "{\"ok\":true}");
+});
+server.on("/api/ir/clear", HTTP_POST, []() {
+  int idx = server.hasArg("idx") ? server.arg("idx").toInt() : -2;
+  if (idx == -1) {
+    irLearning = false;
+    for (int i = 0; i < IR_ACTION_COUNT; ++i) clearIrBinding(i);
+    needFullRedraw = true;
+    server.send(200, "application/json", "{\"ok\":true}");
+  } else if (idx >= 0 && idx < IR_ACTION_COUNT) {
+    clearIrBinding(idx);
+    needFullRedraw = true;
+    server.send(200, "application/json", "{\"ok\":true}");
+  } else {
+    server.send(400, "application/json", "{\"ok\":false}");
+  }
+});
+#endif
 server.on("/api/mqtt", HTTP_GET, []() {
   String j = "{";
   j += "\"enabled\":" + String(mqttHa.cfg.enabled ? "true" : "false") + ",";
@@ -11397,18 +12267,18 @@ server.on("/api/backup/import", HTTP_POST, []() {
   server.send(200, "text/plain", "OK");
 });
 server.on("/api/settings", HTTP_POST, []() {
-const char* keys[9] = {"srcRadio", "srcYandex", "srcMailru", "srcSd", "srcUsb", "srcBook", "srcLbook", "srcStaroe", "srcTorrent"};
-for (int i = 0; i < 9; ++i) if (server.hasArg(keys[i])) sourceEnabled[i] = (server.arg(keys[i]) == "1");
-const char* skinKeys[9] = {"skinRadio", "skinYandex", "skinMailru", "skinSd", "skinUsb", "skinBook", "skinLbook", "skinStaroe", "skinTorrent"};
-const char* screensaverKeys[9] = {"ssRadio", "ssYandex", "ssMailru", "ssSd", "ssUsb", "ssBook", "ssLbook", "ssStaroe", "ssTorrent"};
-for (int i = 0; i < 9; ++i) {
+const char* keys[10] = {"srcRadio", "srcYandex", "srcMailru", "srcSd", "srcUsb", "srcBook", "srcLbook", "srcStaroe", "srcTorrent", "srcMds"};
+for (int i = 0; i < 10; ++i) if (server.hasArg(keys[i])) sourceEnabled[i] = (server.arg(keys[i]) == "1");
+const char* skinKeys[10] = {"skinRadio", "skinYandex", "skinMailru", "skinSd", "skinUsb", "skinBook", "skinLbook", "skinStaroe", "skinTorrent", "skinMds"};
+const char* screensaverKeys[10] = {"ssRadio", "ssYandex", "ssMailru", "ssSd", "ssUsb", "ssBook", "ssLbook", "ssStaroe", "ssTorrent", "ssMds"};
+for (int i = 0; i < 10; ++i) {
   if (server.hasArg(screensaverKeys[i]) &&
       !isScreensaverModeSupported(server.arg(screensaverKeys[i]).toInt())) {
     server.send(400, "text/plain", "Invalid source screensaver");
     return;
   }
 }
-for (int i = 0; i < 9; ++i) {
+for (int i = 0; i < 10; ++i) {
   if (server.hasArg(skinKeys[i])) {
     const int skinId = server.arg(skinKeys[i]).toInt();
     if (!isSourceSkinAllowed(skinId, i)) {
@@ -11465,7 +12335,7 @@ if (server.hasArg("brightPct")) {
   activeBrightness = (uint8_t)constrain((int)lroundf(pct * 255.0f / 100.0f), 25, 255);
   if (uiState != STATE_STANDBY && !isScreenDimmed) tft.setBrightness(activeBrightness);
 }
-bool anySource = false; for (int i = 0; i < 9; ++i) anySource |= sourceEnabled[i];
+bool anySource = false; for (int i = 0; i < 10; ++i) anySource |= sourceEnabled[i];
 if (!anySource) sourceEnabled[(int)activeMode] = true;
 saveSourceSettings();
 if (!sourceEnabled[(int)activeMode]) switchMode((AppMode)nextEnabledSource((int)activeMode, 1));
@@ -11473,10 +12343,10 @@ if (server.hasArg("dimScreensaver")) {
   const bool hasSourceScreensaver =
       server.hasArg("ssRadio") || server.hasArg("ssYandex") ||
       server.hasArg("ssMailru") || server.hasArg("ssSd") || server.hasArg("ssUsb") ||
-      server.hasArg("ssBook") || server.hasArg("ssLbook") || server.hasArg("ssStaroe") || server.hasArg("ssTorrent");
+      server.hasArg("ssBook") || server.hasArg("ssLbook") || server.hasArg("ssStaroe") || server.hasArg("ssTorrent") || server.hasArg("ssMds");
   const int mode = server.arg("dimScreensaver").toInt();
   if (!hasSourceScreensaver && isScreensaverModeSupported(mode)) {
-    for (int i = 0; i < 9; ++i) sourceScreensaverMode[i] = (uint8_t)mode;
+    for (int i = 0; i < 10; ++i) sourceScreensaverMode[i] = (uint8_t)mode;
     saveSourceSettings();
   }
 }
@@ -12310,6 +13180,18 @@ if (uiState == STATE_TORRENT_LIST) {
   drawTorrentTrackListScreen();
   return;
 }
+if (uiState == STATE_MDS) {
+  drawConfiguredPlayerSkin(hmBuf);
+  return;
+}
+if (uiState == STATE_MDS_MENU) {
+  drawMdsMenuScreen();
+  return;
+}
+if (uiState == STATE_MDS_ACTION) {
+  drawMdsActionScreen();
+  return;
+}
 if (uiState == STATE_STANDBY) {
 drawThemeBg(THEME_RADIO);
 drawMiniWiFi(288, 10, true);
@@ -12880,7 +13762,7 @@ void updateLiveElements() {
 if (tft.isHeadless) return;
 if (musicSaverActive) return;
 if (uiState != STATE_RADIO && uiState != STATE_YANDEX &&
-uiState != STATE_MAILRU && uiState != STATE_MP3 && uiState != STATE_STAROE && uiState != STATE_TORRENT && uiState != STATE_SOURCE_MENU &&
+uiState != STATE_MAILRU && uiState != STATE_MP3 && uiState != STATE_STAROE && uiState != STATE_TORRENT && uiState != STATE_MDS && uiState != STATE_SOURCE_MENU &&
 uiState != STATE_SETTINGS && uiState != STATE_EQUALIZER && uiState != STATE_AUTO_OFF && uiState != STATE_SOURCE_TOGGLE && uiState != STATE_IR_LEARN) return;
 if (toastUntilMs > 0 && millis() < toastUntilMs) return; // Не затираем всплывающее уведомление
 bool activeAudio = false;
@@ -12930,7 +13812,7 @@ bufPercent = 0;
 }
 if ((activeSourceSkin() != SOURCE_SKIN_CURRENT &&
     (uiState == STATE_RADIO || uiState == STATE_YANDEX ||
-     uiState == STATE_MAILRU || uiState == STATE_MP3)) || uiState == STATE_STAROE || uiState == STATE_TORRENT) {
+     uiState == STATE_MAILRU || uiState == STATE_MP3)) || uiState == STATE_STAROE || uiState == STATE_TORRENT || uiState == STATE_MDS) {
 struct tm timeinfo;
 char hmBuf[10] = "--:--";
 if (getFastLocalTime(&timeinfo)) strftime(hmBuf, sizeof(hmBuf), "%H:%M", &timeinfo);
@@ -12975,11 +13857,11 @@ tft.clearClipRect();
 }
 }
 // --- Настройки источников и обучение ИК-пульта ---
-static const char* sourceNames[9] = {"Радио", "Яндекс Музыка", "Облако Mail.ru", "Музыка (SD/USB)", "Подкасты", "Книга в ухе", "Аудиокниги", "Старое Радио", "Торрент"};
+static const char* sourceNames[10] = {"Радио", "Яндекс Музыка", "Облако Mail.ru", "Музыка (SD/USB)", "Подкасты", "Книга в ухе", "Аудиокниги", "Старое Радио", "Торрент", "МДС (Модель для сборки)"};
 int nextEnabledSource(int from, int direction) {
-for (int step = 1; step <= 9; ++step) {
-int idx = (from + direction * step) % 9;
-if (idx < 0) idx += 9;
+for (int step = 1; step <= 10; ++step) {
+int idx = (from + direction * step) % 10;
+if (idx < 0) idx += 10;
 if (sourceEnabled[idx]) return idx;
 }
 return from;
@@ -13013,6 +13895,11 @@ static int savedVolumeNvs = DEFAULT_VOLUME;
 static int lastTrackedVolume = DEFAULT_VOLUME;
 static bool volumeSavePending = false;
 static unsigned long volumeSaveDueMs = 0;
+
+static volatile uint32_t g_audioNetRxBytes = 0;
+extern "C" void audio_on_net_rx_bytes(uint32_t n) {
+  g_audioNetRxBytes += n;
+}
 
 extern "C" uint8_t audio_get_radio_prebuf_pct() {
   return (activeMode == MODE_RADIO) ? radioPrebufPct : 0;
@@ -13134,9 +14021,9 @@ static void syncAudioDspSettings() {
       AppMode curM = (uiState == STATE_LBOOK) ? MODE_LBOOK : ((uiState == STATE_PODCAST) ? MODE_PODCAST : MODE_BOOK);
       needSpectrum = (activeSpokenSkinStyle(curM) >= 0);
     } else if (uiState == STATE_RADIO || uiState == STATE_YANDEX ||
-               uiState == STATE_MAILRU || uiState == STATE_MP3 || uiState == STATE_STAROE || uiState == STATE_TORRENT) {
+               uiState == STATE_MAILRU || uiState == STATE_MP3 || uiState == STATE_STAROE || uiState == STATE_TORRENT || uiState == STATE_MDS) {
       const uint8_t sk = activeSourceSkin();
-      needSpectrum = (sk == 1 || sk == 11 || sk == 12) ||
+      needSpectrum = (sk == 1 || sk == 11 || sk == 12 || sk == 26) ||
                      (sk >= 100 && sk < 100 + CustomSkin::MAX_SLOTS && CustomSkin::needsSpectrum());
     }
   }
@@ -13394,6 +14281,7 @@ void syncMqttState(bool force) {
     case MODE_LBOOK:   s.mode = "lbook";   s.modeRu = "Аудиокниги";   s.station = lbookSource.hasBook() ? lbookSource.getBookTitle() : "Аудиокниги"; break;
     case MODE_STAROE:  s.mode = "staroe";  s.modeRu = "Старое радио"; s.station = StaroeRadioSource::liveName(staroeSource.liveIndex); break;
     case MODE_TORRENT: s.mode = "torrent"; s.modeRu = "Торрент";      s.station = torrSource.activeTitle.length() ? torrSource.activeTitle : "Торрент"; break;
+    case MODE_MDS:     s.mode = "mds";     s.modeRu = "МДС";          s.station = mdsSource.playingArchive ? "МДС Архив" : MdsSource::kLiveName; break;
     default:           s.mode = "radio";   s.modeRu = "Радио";        s.station = stations.empty() ? "Нет станций" : stations[currentStation].name; break;
   }
   s.track = streamRawTitle;
@@ -13481,6 +14369,7 @@ void serviceMqttCommands() {
       else if (plLo == "lbook" || pl == "Аудиокниги") target = MODE_LBOOK;
       else if (plLo == "staroe" || pl == "Старое радио") target = MODE_STAROE;
       else if (plLo == "torrent" || pl == "Торрент") target = MODE_TORRENT;
+      else if (plLo == "mds" || pl == "МДС") target = MODE_MDS;
       else matched = false;
       if (matched) {
         if (uiState == STATE_STANDBY) exitStandby();
@@ -13591,7 +14480,7 @@ void serviceTouchInput() {
     int col = constrain(ev.x / 107, 0, 2);
     int row = constrain((ev.y - 24) / 72, 0, 2);
     int idx = row * 3 + col;
-    if (idx >= 0 && idx < 9 && sourceEnabled[idx]) {
+    if (idx >= 0 && idx < 10 && sourceEnabled[idx]) {
       switchMode((AppMode)idx);
       scheduleAmpOn(AMP_ON_DELAY_MS);
       needFullRedraw = true;
@@ -13601,7 +14490,7 @@ void serviceTouchInput() {
 
   bool isPlayback = (uiState == STATE_RADIO || uiState == STATE_MP3 || uiState == STATE_YANDEX ||
                      uiState == STATE_MAILRU || uiState == STATE_PODCAST || uiState == STATE_BOOK ||
-                     uiState == STATE_LBOOK || uiState == STATE_STAROE || uiState == STATE_TORRENT);
+                     uiState == STATE_LBOOK || uiState == STATE_STAROE || uiState == STATE_TORRENT || uiState == STATE_MDS);
   if (isPlayback) {
     if (ev.type == TOUCH_EV_SWIPE_LEFT) {
       if (activeMode == MODE_PODCAST && podcastSource.getEpisodeCount() > 0) {
@@ -13615,6 +14504,8 @@ void serviceTouchInput() {
         if (lbookSource.setChapter((size_t)n)) lbookPlayCurrentChapter(0);
       } else if (activeMode == MODE_TORRENT && !torrSource.tracks.empty()) {
         torrPlayTrack((torrSource.activeTrackIdx + 1) % (int)torrSource.tracks.size());
+      } else if (activeMode == MODE_MDS) {
+        mdsStepTrack(+1);
       } else {
         irDoSkip(1);
       }
@@ -13630,6 +14521,8 @@ void serviceTouchInput() {
         if (lbookSource.setChapter((size_t)n)) lbookPlayCurrentChapter(0);
       } else if (activeMode == MODE_TORRENT && !torrSource.tracks.empty()) {
         torrPlayTrack((torrSource.activeTrackIdx - 1 + (int)torrSource.tracks.size()) % (int)torrSource.tracks.size());
+      } else if (activeMode == MODE_MDS) {
+        mdsStepTrack(-1);
       } else {
         irDoSkip(-1);
       }
@@ -13947,7 +14840,7 @@ void saveStartupSettings() {
 void loadLastPlaybackState() {
   prefs.begin("lastplay", true);
   lastPlaybackValid = prefs.getBool("valid", false);
-  lastPlayedMode = (AppMode)constrain((int)prefs.getUChar("mode", (uint8_t)MODE_RADIO), 0, (int)MODE_TORRENT);
+  lastPlayedMode = (AppMode)constrain((int)prefs.getUChar("mode", (uint8_t)MODE_RADIO), 0, (int)MODE_MDS);
   uint32_t lastStaroeId = prefs.getUInt("srId", 0);
   if (lastStaroeId > 0) {
     staroeSource.playingArchive = true;
@@ -14181,7 +15074,7 @@ bool isScreensaverModeSupported(int mode) {
 return (mode >= SCREEN_DIM_REEL && mode <= SCREEN_DIM_RANDOM) || mode == SCREEN_DIM_FLOAT_CLOCK;
 }
 uint8_t activeScreensaverMode() {
-const int source = constrain((int)activeMode, (int)MODE_RADIO, (int)MODE_TORRENT);
+const int source = constrain((int)activeMode, (int)MODE_RADIO, (int)MODE_MDS);
 return sourceScreensaverMode[source];
 }
 int screenDimDropdownOptionCount() {
@@ -14358,6 +15251,7 @@ sourceEnabled[5] = prefs.getBool("book", SOURCE_BOOK_DEFAULT);
 sourceEnabled[6] = prefs.getBool("lbook", SOURCE_LBOOK_DEFAULT);
 sourceEnabled[7] = prefs.getBool("staroe", true);
 sourceEnabled[8] = prefs.getBool("torrent", true);
+sourceEnabled[9] = prefs.getBool("mds", true);
 sourceSkinId[0] = prefs.getUChar("skinRadio", 0);
 sourceSkinId[1] = prefs.getUChar("skinYandex", 0);
 sourceSkinId[2] = prefs.getUChar("skinMailru", 0);
@@ -14367,6 +15261,7 @@ sourceSkinId[5] = prefs.getUChar("skinBook", 0);
 sourceSkinId[6] = prefs.getUChar("skinLbook", 0);
 sourceSkinId[7] = prefs.getUChar("skinStaroe", 23);
 sourceSkinId[8] = prefs.getUChar("skinTorrent", 0);
+sourceSkinId[9] = prefs.getUChar("skinMds", 26);
 sourceScreensaverMode[0] = prefs.getUChar("ssRadio", legacyScreensaverMode);
 sourceScreensaverMode[1] = prefs.getUChar("ssYandex", legacyScreensaverMode);
 sourceScreensaverMode[2] = prefs.getUChar("ssMailru", legacyScreensaverMode);
@@ -14376,6 +15271,7 @@ sourceScreensaverMode[5] = prefs.getUChar("ssBook", legacyScreensaverMode);
 sourceScreensaverMode[6] = prefs.getUChar("ssLbook", legacyScreensaverMode);
 sourceScreensaverMode[7] = prefs.getUChar("ssStaroe", legacyScreensaverMode);
 sourceScreensaverMode[8] = prefs.getUChar("ssTorrent", legacyScreensaverMode);
+sourceScreensaverMode[9] = prefs.getUChar("ssMds", legacyScreensaverMode);
 sdAutoAdvanceFolder = prefs.getBool("advFolder", false);
 ghAutoUpdate = prefs.getBool("autoOta", false);
 sourceMenuStyle = prefs.getUChar("menuStyle", 0);
@@ -14389,15 +15285,15 @@ if (activeBrightness < 25) activeBrightness = 25;
 applyTftRotation();
 tft.invertDisplay(tftInvert);
 tft.setBrightness(activeBrightness);
-for (int i = 0; i < 9; ++i) {
-  if (!isSourceSkinAllowed(sourceSkinId[i], i)) sourceSkinId[i] = (i == 7) ? 23 : 0;
+for (int i = 0; i < 10; ++i) {
+  if (!isSourceSkinAllowed(sourceSkinId[i], i)) sourceSkinId[i] = (i == 7) ? 23 : ((i == 9) ? 26 : 0);
   if (!isScreensaverModeSupported(sourceScreensaverMode[i])) {
     sourceScreensaverMode[i] = legacyScreensaverMode;
   }
 }
 prefs.end();
 bool any = false;
-for (int i = 0; i < 9; ++i) any |= sourceEnabled[i];
+for (int i = 0; i < 10; ++i) any |= sourceEnabled[i];
 if (!any) sourceEnabled[0] = true;
 }
 void saveSourceSettings() {
@@ -14411,6 +15307,7 @@ prefs.putBool("book", sourceEnabled[5]);
 prefs.putBool("lbook", sourceEnabled[6]);
 prefs.putBool("staroe", sourceEnabled[7]);
 prefs.putBool("torrent", sourceEnabled[8]);
+prefs.putBool("mds", sourceEnabled[9]);
 prefs.putUChar("skinRadio", sourceSkinId[0]);
 prefs.putUChar("skinYandex", sourceSkinId[1]);
 prefs.putUChar("skinMailru", sourceSkinId[2]);
@@ -14420,6 +15317,7 @@ prefs.putUChar("skinBook", sourceSkinId[5]);
 prefs.putUChar("skinLbook", sourceSkinId[6]);
 prefs.putUChar("skinStaroe", sourceSkinId[7]);
 prefs.putUChar("skinTorrent", sourceSkinId[8]);
+prefs.putUChar("skinMds", sourceSkinId[9]);
 prefs.putUChar("ssRadio", sourceScreensaverMode[0]);
 prefs.putUChar("ssYandex", sourceScreensaverMode[1]);
 prefs.putUChar("ssMailru", sourceScreensaverMode[2]);
@@ -14429,6 +15327,7 @@ prefs.putUChar("ssBook", sourceScreensaverMode[5]);
 prefs.putUChar("ssLbook", sourceScreensaverMode[6]);
 prefs.putUChar("ssStaroe", sourceScreensaverMode[7]);
 prefs.putUChar("ssTorrent", sourceScreensaverMode[8]);
+prefs.putUChar("ssMds", sourceScreensaverMode[9]);
 prefs.putBool("advFolder", sdAutoAdvanceFolder);
 prefs.putBool("autoOta", ghAutoUpdate);
 prefs.putUChar("menuStyle", sourceMenuStyle);
@@ -14442,7 +15341,7 @@ bool isSourceSkinSupported(int skinId) {
 return skinId == 0 || skinId == 1 || skinId == 11 ||
        skinId == 12 || skinId == 20 || skinId == 21 ||
        skinId == 22 || skinId == 23 || skinId == 24 ||
-       skinId == 25 || skinId == 30 || skinId == 31 ||
+       skinId == 25 || skinId == 26 || skinId == 30 || skinId == 31 ||
        skinId == 32 || skinId == SOURCE_SKIN_CURRENT ||
        (skinId >= 100 && skinId < 100 + CustomSkin::MAX_SLOTS);
 }
@@ -14456,11 +15355,11 @@ if ((skinId == 30 || skinId == 31 || skinId == 32) &&
 return true;
 }
 uint8_t activeSourceSkin() {
-const int mode = constrain((int)activeMode, (int)MODE_RADIO, (int)MODE_TORRENT);
+const int mode = constrain((int)activeMode, (int)MODE_RADIO, (int)MODE_MDS);
 return sourceSkinId[mode];
 }
 int activeSpokenSkinStyle(AppMode mode) {
-uint8_t sid = sourceSkinId[constrain((int)mode, 0, 8)];
+uint8_t sid = sourceSkinId[constrain((int)mode, 0, 9)];
 if (sid == 30) return 0;
 if (sid == 31) return 1;
 if (sid == 32) return 2;
@@ -14717,9 +15616,9 @@ void drawSourceMenuScreen() {
   canvas.setTextColor(0xF7BE);
   canvas.drawString("Выбор источника", 18, 14);
 
-  int visible[10], n = 0;
-  for (int i = 0; i < 9; ++i) if (sourceEnabled[i]) visible[n++] = i;
-  visible[n++] = 9; // пункт «Настройки»
+  int visible[11], n = 0;
+  for (int i = 0; i < 10; ++i) if (sourceEnabled[i]) visible[n++] = i;
+  visible[n++] = 10; // пункт «Настройки»
   if (sourceMenuCursor >= n) sourceMenuCursor = max(0, n - 1);
 
   drawMiniWiFi(254, 7, false);
@@ -14729,7 +15628,7 @@ void drawSourceMenuScreen() {
   canvas.drawString(String(sourceMenuCursor + 1) + "/" + String(n), 312, 14);
   canvas.setTextDatum(TL_DATUM);
 
-  static const uint16_t tileAccent[10] = {
+  static const uint16_t tileAccent[11] = {
     0x2E7B, // 0 Радио
     0xFE60, // 1 Яндекс
     0x3C9F, // 2 Mail.ru
@@ -14739,9 +15638,10 @@ void drawSourceMenuScreen() {
     0xE546, // 6 Аудиокниги SD/USB
     0xFCA0, // 7 Старое Радио
     0x3F9F, // 8 Торрент (TorrServer)
-    0x7BEF  // 9 Настройки
+    0x92DF, // 9 МДС (Модель для сборки)
+    0x7BEF  // 10 Настройки
   };
-  static const uint16_t tileDark[10] = {
+  static const uint16_t tileDark[11] = {
     0x09AD, // 0 Радио
     0x39E2, // 1 Яндекс
     0x09AE, // 2 Mail.ru
@@ -14751,10 +15651,11 @@ void drawSourceMenuScreen() {
     0x3102, // 6 Аудиокниги SD/USB
     0x3922, // 7 Старое Радио
     0x09CE, // 8 Торрент (TorrServer)
-    0x18E4  // 9 Настройки
+    0x1865, // 9 МДС (Модель для сборки)
+    0x18E4  // 10 Настройки
   };
-  static const char* shortLabels[10] = {
-    "Радио", "Яндекс", "Облако", "SD / USB", "Подкасты", "Кн. в ухе", "Аудиокниги", "Старое рад.", "Торрент", "Настройки"
+  static const char* shortLabels[11] = {
+    "Радио", "Яндекс", "Облако", "SD / USB", "Подкасты", "Кн. в ухе", "Аудиокниги", "Старое рад.", "Торрент", "МДС", "Настройки"
   };
 
   auto getSub = [&](int mode) -> String {
@@ -14768,6 +15669,7 @@ void drawSourceMenuScreen() {
       case 6: return lbookSource.hasBook() ? lbookSource.getBookTitle() : (String((int)lbookSource.getBookshelf().size()) + " книг на полке");
       case 7: return String((int)staroeSource.shelf.size()) + " в архиве · 3 эфира";
       case 8: return torrSource.isConfigured() ? (torrSource.activeTitle.length() ? torrSource.activeTitle : "TorrServer готов") : "Укажите TorrServer";
+      case 9: return String((int)mdsSource.shelf.size()) + " на полке · каталог + эфир";
       default: return "Wi-Fi, звук, ИК, пины";
     }
   };
@@ -14790,7 +15692,7 @@ void drawSourceMenuScreen() {
   };
 
   int selectedMode = visible[sourceMenuCursor];
-  const char* selectedName = (selectedMode == 9) ? "Настройки устройства" : sourceNames[selectedMode];
+  const char* selectedName = (selectedMode == 10) ? "Настройки устройства" : sourceNames[selectedMode];
   uint16_t selAcc = tileAccent[selectedMode];
   uint16_t selDark = tileDark[selectedMode];
 
@@ -15437,7 +16339,7 @@ canvas.setTextColor(0x7BEF);
 canvas.drawString("Нажатие: переключить   Долгое: назад", 10, 224);
 }
 #if ENABLE_IR_REMOTE
-static const char* irActionNames[IR_ACTION_COUNT] = {
+const char* irActionNames[IR_ACTION_COUNT] = {
 "Вверх",
 "Вниз",
 "Ввод (OK)",
@@ -15922,6 +16824,7 @@ bookSource.begin();
 lbookSource.begin();
 podcastSource.begin();
 staroeSource.begin();
+mdsSource.begin();
 torrSource.begin();
 mountAndScanSD();
 loadAllFavorites();
@@ -16204,15 +17107,17 @@ if ((activeMode == MODE_MP3 && activeLocalUsb) || (activeMode == MODE_LBOOK && l
     }
   }
 } else if (activeMode == MODE_MP3 || activeMode == MODE_LBOOK || wifiNow) {
+  uint32_t rxBefore0 = g_audioNetRxBytes;
   uint32_t before0 = audio.inBufferFilled();
   audio.loop();
-  if (audio.inBufferFilled() > before0) gotNewAudioBytes = true;
-  if (gotNewAudioBytes && (activeMode == MODE_BOOK || activeMode == MODE_PODCAST || activeMode == MODE_RADIO || activeMode == MODE_YANDEX || activeMode == MODE_MAILRU || activeMode == MODE_STAROE || activeMode == MODE_TORRENT) && audio.isRunning() && audio.inBufferFree() > 16384) {
+  if (g_audioNetRxBytes != rxBefore0 || audio.inBufferFilled() > before0) gotNewAudioBytes = true;
+  if (gotNewAudioBytes && (activeMode == MODE_BOOK || activeMode == MODE_PODCAST || activeMode == MODE_RADIO || activeMode == MODE_YANDEX || activeMode == MODE_MAILRU || activeMode == MODE_STAROE || activeMode == MODE_TORRENT || activeMode == MODE_MDS) && audio.isRunning() && audio.inBufferFree() > 16384) {
     const uint32_t t0 = millis();
-    for (int step = 0; step < 6 && audio.isRunning() && audio.inBufferFree() > 16384 && (millis() - t0) < 12; ++step) {
+    for (int step = 0; step < 8 && audio.isRunning() && audio.inBufferFree() > 16384 && (millis() - t0) < 15; ++step) {
+      uint32_t rxB = g_audioNetRxBytes;
       uint32_t before = audio.inBufferFilled();
       audio.loop();
-      if (audio.inBufferFilled() <= before) break;
+      if (g_audioNetRxBytes == rxB && audio.inBufferFilled() <= before) break;
     }
   }
 }
@@ -16418,6 +17323,142 @@ if (torrAutoPlayReady) {
     torrPlayTrack(torrAutoPlayIdx);
   }
 }
+if (mdsPlayReady) {
+  String rk, rt, ru;
+  if (netMutex && xSemaphoreTake(netMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+    rk = mdsReadyKey; rt = mdsReadyTitle; ru = mdsReadyUrl;
+    mdsPlayReady = false;
+    xSemaphoreGive(netMutex);
+  } else {
+    mdsPlayReady = false;
+  }
+  if (rk.length() >= 8 && ru.length() > 12) {
+    mdsStartResolvedTrack(rk, rt, ru, 0);
+  }
+}
+if (activeMode == MODE_MDS && uiState != STATE_STANDBY) {
+  const unsigned long nowM = millis();
+  if (mdsSource.playingArchive) {
+    // 1) Надёжное возобновление позиции (ждём готовности заголовка MP3 и подтверждения seek)
+    if (mdsResumePos > 0) {
+      if (audio.isRunning() && audio.getFileSize() > 0 && audio.getBitRate() > 0) {
+        uint32_t fsz = audio.getFileSize();
+        mdsLastFileSize = fsz;
+        if (mdsResumePos >= fsz) {
+          mdsResumePos = 0;
+          mdsResumeWaitStartMs = 0;
+        } else if (audio.setAudioFilePosition(mdsResumePos)) {
+          Serial.printf("[MDS] resumed at %u / %u bytes\n", (unsigned)mdsResumePos, (unsigned)fsz);
+          mdsWatchPos = mdsResumePos;
+          mdsProgressAtMs = nowM;
+          mdsResumePos = 0;
+          mdsResumeWaitStartMs = 0;
+        }
+      } else if (mdsResumeWaitStartMs > 0 && (nowM - mdsResumeWaitStartMs) > 12000UL) {
+        mdsResumePos = 0;
+        mdsResumeWaitStartMs = 0;
+      }
+    }
+    // 2) Сторож сброса позиции на 0:00 (при внутреннем переподключении ESP32-audioI2S)
+    if (!audioPaused && mdsResumePos == 0 && audio.isRunning()) {
+      if (mdsWatchLastMs == 0 || (nowM - mdsWatchLastMs) >= 250UL) {
+        mdsWatchLastMs = nowM;
+        uint32_t fsz = audio.getFileSize();
+        if (fsz > 0) mdsLastFileSize = fsz;
+        uint32_t curPos = audio.getAudioFilePosition();
+        const bool dropped = (mdsWatchPos > 150000UL) && (curPos < 60000UL) &&
+                             (curPos + 150000UL < mdsWatchPos);
+        if (dropped && mdsRestorePos == 0) {
+          mdsRestorePos = mdsWatchPos;
+          mdsRestoreStartMs = nowM;
+          Serial.printf("[MDS] position dropped %u -> %u, restoring\n", (unsigned)mdsWatchPos, (unsigned)curPos);
+        } else if (curPos > 0 && mdsRestorePos == 0) {
+          if (curPos != mdsWatchPos) {
+            mdsProgressAtMs = nowM;
+            if (mdsReconnectRetries > 0 && curPos > mdsLastRetryPos + 65536UL) {
+              mdsReconnectRetries = 0;
+            }
+          }
+          mdsWatchPos = curPos;
+        }
+      }
+    }
+    if (mdsRestorePos > 0) {
+      if (audio.isRunning() && audio.getBitRate() > 0 && audio.getFileSize() > 0) {
+        uint32_t fsz = audio.getFileSize();
+        if (mdsRestorePos >= fsz) {
+          mdsRestorePos = 0;
+        } else if (audio.setAudioFilePosition(mdsRestorePos)) {
+          Serial.printf("[MDS] restored position at %u bytes\n", (unsigned)mdsRestorePos);
+          mdsWatchPos = mdsRestorePos;
+          mdsProgressAtMs = nowM;
+          mdsRestorePos = 0;
+        }
+      } else if (nowM - mdsRestoreStartMs > 15000UL) {
+        mdsRestorePos = 0;
+        mdsWatchPos = 0;
+      }
+    }
+    // 3) Периодическое сохранение позиции на полке
+    if (audio.isRunning() && !audioPaused && mdsResumePos == 0 && mdsRestorePos == 0 && (nowM - mdsLastSaveMs) >= 15000UL) {
+      mdsLastSaveMs = nowM;
+      saveCurrentMdsProgressSafe();
+    }
+    // 4) Автопереподключение при обрыве / зависании соединения x-c.su (~10 мин)
+    if (!audioPaused && mdsResumePos == 0 && mdsRestorePos == 0 && !mdsEofPending && WiFi.status() == WL_CONNECTED) {
+      const bool stopped = !audio.isRunning() && (nowM - mdsProgressAtMs >= 3500UL);
+      const bool stalled = audio.isRunning() && (mdsWatchPos > 0) && (nowM - mdsProgressAtMs >= 14000UL);
+      if ((stopped || stalled) && (nowM - mdsLastReconnectMs >= 12000UL) && mdsReconnectRetries < 4) {
+        MdsShelfItem* curIt = mdsSource.findByKey(mdsSource.activeKey);
+        if (curIt && curIt->mp3Url.startsWith("http://")) {
+          mdsLastReconnectMs = nowM;
+          mdsReconnectRetries++;
+          mdsLastRetryPos = mdsWatchPos;
+          mdsProgressAtMs = nowM;
+          Serial.printf("[MDS] %s at %u bytes -> reconnect #%u\n",
+                        stopped ? "stopped" : "stalled", (unsigned)mdsWatchPos, (unsigned)mdsReconnectRetries);
+          audio.stopSong();
+          audio.connecttohost(curIt->mp3Url.c_str());
+          if (mdsWatchPos > 0) {
+            mdsResumePos = mdsWatchPos;
+            mdsResumeWaitStartMs = nowM;
+          }
+        }
+      }
+    }
+    // 5) Защита от ложного раннего EOF (если сервер разорвал TCP в середине файла)
+    if (mdsEofPending) {
+      mdsEofPending = false;
+      const bool prematureEof = (mdsLastFileSize > 500000UL) && (mdsWatchPos > 65536UL) &&
+                                (mdsWatchPos + 250000UL < mdsLastFileSize) &&
+                                (mdsReconnectRetries < 3) && (WiFi.status() == WL_CONNECTED);
+      MdsShelfItem* curIt = prematureEof ? mdsSource.findByKey(mdsSource.activeKey) : nullptr;
+      if (prematureEof && curIt && curIt->mp3Url.startsWith("http://")) {
+        mdsLastReconnectMs = nowM;
+        mdsReconnectRetries++;
+        mdsLastRetryPos = mdsWatchPos;
+        mdsProgressAtMs = nowM;
+        Serial.printf("[MDS] premature EOF at %u / %u -> resume #%u\n",
+                      (unsigned)mdsWatchPos, (unsigned)mdsLastFileSize, (unsigned)mdsReconnectRetries);
+        audio.stopSong();
+        audio.connecttohost(curIt->mp3Url.c_str());
+        mdsResumePos = mdsWatchPos;
+        mdsResumeWaitStartMs = nowM;
+      } else {
+        MdsShelfItem* doneIt = mdsSource.findByKey(mdsSource.activeKey);
+        if (doneIt) mdsSource.updatePosition(doneIt->key, 0, doneIt->durSec);
+        mdsStepTrack(+1);
+      }
+    }
+  } else {
+    // Прямой эфир МДС: автопереподключение при обрыве потока
+    if (!audioPaused && !audio.isRunning() && WiFi.status() == WL_CONNECTED && (nowM - mdsLastReconnectMs >= 12000UL)) {
+      mdsLastReconnectMs = nowM;
+      Serial.println("[MDS] live stream dropped -> reconnecting");
+      audio.connecttohost(MdsSource::kLiveUrl);
+    }
+  }
+}
 if (torrEofPending) {
   torrEofPending = false;
   if (activeMode == MODE_TORRENT && !torrSource.tracks.empty() && uiState != STATE_STANDBY) {
@@ -16611,7 +17652,7 @@ if (uiState != STATE_STANDBY && encDelta != 0) {
 static unsigned long lastEncMenuMs = 0;
 unsigned long nowEnc = millis();
 if (uiState == STATE_SOURCE_MENU) {
-int total=1; for(int i=0;i<9;i++) if(sourceEnabled[i]) total++;
+int total=1; for(int i=0;i<10;i++) if(sourceEnabled[i]) total++;
 sourceMenuCursor=((sourceMenuCursor+encDelta)%total+total)%total;
 needFullRedraw=true;
 } else if (uiState == STATE_SETTINGS) {
@@ -16714,8 +17755,20 @@ if (bCount > 0) {
     menuLastActivity = nowEnc;
     needFullRedraw = true;
   }
+} else if (uiState == STATE_MDS_MENU) {
+  int mCount = mdsMenuInCatalog ? (1 + max(1, (int)mdsBrowseItems.size())) : (4 + (int)mdsSource.shelf.size());
+  if (mCount > 0) {
+    mdsMenuCursor = ((mdsMenuCursor + encDelta) % mCount + mCount) % mCount;
+    menuLastActivity = nowEnc;
+    needFullRedraw = true;
+  }
+} else if (uiState == STATE_MDS_ACTION) {
+  int aCnt = mdsActionCount();
+  mdsActionCursor = ((mdsActionCursor + encDelta) % aCnt + aCnt) % aCnt;
+  menuLastActivity = nowEnc;
+  needFullRedraw = true;
 } else if (uiState == STATE_RADIO || uiState == STATE_MP3 ||
-uiState == STATE_YANDEX || uiState == STATE_MAILRU || uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST || uiState == STATE_STAROE || uiState == STATE_TORRENT) {
+uiState == STATE_YANDEX || uiState == STATE_MAILRU || uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST || uiState == STATE_STAROE || uiState == STATE_TORRENT || uiState == STATE_MDS) {
 // На экранах воспроизведения вращение энкодера плавно регулирует громкость (1 щелчок = 1 шаг)
 int newVol = constrain(volume + encDelta, 0, 21);
 if (newVol != volume) {
@@ -16755,7 +17808,7 @@ lastEncMenuMs = nowEnc;
 }
 if (uiState != STATE_STANDBY) {
 bool isPlaybackScreen = (uiState == STATE_RADIO || uiState == STATE_MP3 ||
-uiState == STATE_YANDEX || uiState == STATE_MAILRU || uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST || uiState == STATE_STAROE || uiState == STATE_TORRENT);
+uiState == STATE_YANDEX || uiState == STATE_MAILRU || uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST || uiState == STATE_STAROE || uiState == STATE_TORRENT || uiState == STATE_MDS);
 bool isTrackCtxPopup  = (uiState == STATE_YANDEX_ACTION || uiState == STATE_MAILRU_ACTION || uiState == STATE_MP3_ACTION);
 if (isPlaybackScreen) {
 if (uiState == STATE_PODCAST) {
@@ -16879,6 +17932,10 @@ else if (uiState == STATE_STAROE) {
 else if (uiState == STATE_TORRENT && !torrSource.tracks.empty()) {
   torrPlayTrack(torrSource.activeTrackIdx + 1);
 }
+else if (uiState == STATE_MDS) {
+  if (mdsSource.playingArchive && upEv == BTN_SHORT) { mdsWatchPos = 0; mdsRestorePos = 0; mdsProgressAtMs = millis(); spokenProgressiveSeek(+1); }
+  else mdsStepTrack(+1);
+}
 else if ((uiState == STATE_MP3) && !mp3Tracks.empty()) playNextMp3Track();
 else if (uiState == STATE_YANDEX && ym.hasToken() && !ymBusy) { audio.stopSong(); cancelCoverArt(); queueYandexCmd(YM_CMD_NEXT,0,true); }
 else if (uiState == STATE_MAILRU && mr.hasPlayTracks() && !mrBusy) { audio.stopSong(); cancelCoverArt(); queueMailruCmd(MR_CMD_NEXT); }
@@ -16894,6 +17951,10 @@ else if (uiState == STATE_STAROE) {
 }
 else if (uiState == STATE_TORRENT && !torrSource.tracks.empty()) {
   torrPlayTrack(torrSource.activeTrackIdx - 1);
+}
+else if (uiState == STATE_MDS) {
+  if (mdsSource.playingArchive && dnEv == BTN_SHORT) { mdsWatchPos = 0; mdsRestorePos = 0; mdsProgressAtMs = millis(); spokenProgressiveSeek(-1); }
+  else mdsStepTrack(-1);
 }
 else if ((uiState == STATE_MP3) && !mp3Tracks.empty()) playPrevMp3Track();
 else if (uiState == STATE_YANDEX && ym.hasToken() && !ymBusy) { audio.stopSong(); cancelCoverArt(); queueYandexCmd(YM_CMD_PREV); }
@@ -16965,6 +18026,16 @@ int n = (int)torrSource.tracks.size() + 1;
 torrTrackMenuCursor = (torrTrackMenuCursor - (upStep % n) + n) % n;
 menuLastActivity = millis();
 needFullRedraw = true;
+} else if (uiState == STATE_MDS_MENU) {
+int n = mdsMenuInCatalog ? (1 + max(1, (int)mdsBrowseItems.size())) : (4 + (int)mdsSource.shelf.size());
+mdsMenuCursor = (mdsMenuCursor - (upStep % n) + n) % n;
+menuLastActivity = millis();
+needFullRedraw = true;
+} else if (uiState == STATE_MDS_ACTION) {
+int n = mdsActionCount();
+mdsActionCursor = (mdsActionCursor - (upStep % n) + n) % n;
+menuLastActivity = millis();
+needFullRedraw = true;
 }
 }
 int dnStep = btnDown.pollStepFast() + irDownSteps;
@@ -17008,6 +18079,16 @@ staroeMenuCursor = (staroeMenuCursor + dnStep) % n;
 } else if (uiState == STATE_TORRENT_LIST) {
 int n = (int)torrSource.tracks.size() + 1;
 torrTrackMenuCursor = (torrTrackMenuCursor + dnStep) % n;
+menuLastActivity = millis();
+needFullRedraw = true;
+} else if (uiState == STATE_MDS_MENU) {
+int n = mdsMenuInCatalog ? (1 + max(1, (int)mdsBrowseItems.size())) : (4 + (int)mdsSource.shelf.size());
+mdsMenuCursor = (mdsMenuCursor + dnStep) % n;
+menuLastActivity = millis();
+needFullRedraw = true;
+} else if (uiState == STATE_MDS_ACTION) {
+int n = mdsActionCount();
+mdsActionCursor = (mdsActionCursor + dnStep) % n;
 menuLastActivity = millis();
 needFullRedraw = true;
 }
@@ -17054,6 +18135,7 @@ else if(activeMode==MODE_LBOOK) uiState=STATE_LBOOK;
 else if(activeMode==MODE_PODCAST) uiState=STATE_PODCAST;
 else if(activeMode==MODE_STAROE) uiState=STATE_STAROE;
 else if(activeMode==MODE_TORRENT) uiState=STATE_TORRENT;
+else if(activeMode==MODE_MDS) uiState=STATE_MDS;
 else uiState=STATE_MP3;
 needFullRedraw=true;
 } else if (uiState == STATE_EQUALIZER) {
@@ -17196,6 +18278,44 @@ needFullRedraw = true;
   uiState = STATE_STAROE;
 } else if (uiState == STATE_TORRENT_LIST) {
   uiState = STATE_TORRENT;
+} else if (uiState == STATE_MDS_ACTION) {
+  uiState = STATE_MDS_MENU;
+  menuLastActivity = millis();
+  needFullRedraw = true;
+} else if (uiState == STATE_MDS_MENU) {
+  bool openedCtx = false;
+  if (mdsMenuInCatalog && mdsMenuCursor >= 1) {
+    int idx = mdsMenuCursor - 1;
+    if (netMutex && xSemaphoreTake(netMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+      if (idx >= 0 && idx < (int)mdsBrowseItems.size()) {
+        const auto& it = mdsBrowseItems[idx];
+        mdsActionKind  = it.isDir ? 1 : 0;
+        mdsActionKey   = it.isDir ? "" : it.pathOrKey;
+        mdsActionPath  = it.isDir ? it.pathOrKey : "";
+        mdsActionTitle = it.title;
+        mdsActionCursor = 0;
+        openedCtx = true;
+      }
+      xSemaphoreGive(netMutex);
+    }
+  } else if (!mdsMenuInCatalog && mdsMenuCursor >= 4) {
+    int sIdx = mdsMenuCursor - 4;
+    if (sIdx >= 0 && sIdx < (int)mdsSource.shelf.size()) {
+      mdsActionKind   = 2;
+      mdsActionKey    = mdsSource.shelf[sIdx].key;
+      mdsActionPath   = "";
+      mdsActionTitle  = mdsSource.shelf[sIdx].title;
+      mdsActionCursor = 0;
+      openedCtx = true;
+    }
+  }
+  if (openedCtx) {
+    uiState = STATE_MDS_ACTION;
+    menuLastActivity = millis();
+  } else {
+    mdsMenuInCatalog = false;
+    uiState = STATE_MDS;
+  }
   needFullRedraw = true;
 } else if (uiState == STATE_PODCAST_SHELF || uiState == STATE_PODCAST_EPISODES) {
   if (uiState == STATE_PODCAST_EPISODES) { uiState = STATE_PODCAST_SHELF; podMenuCursor = 0; }
@@ -17219,7 +18339,7 @@ cycleNextMode();
 }
 } else if (okEv == BTN_SHORT) {
 if (uiState == STATE_SOURCE_MENU) {
-int visible[10], n=0; for(int i=0;i<9;i++) if(sourceEnabled[i]) visible[n++]=i;
+int visible[11], n=0; for(int i=0;i<10;i++) if(sourceEnabled[i]) visible[n++]=i;
 if(sourceMenuCursor==n) { uiState=STATE_SETTINGS; settingsCursor=0; settingsScrollOffset=0; brightnessEditing=false; }
 else if(n>0) {
   AppMode target = (AppMode)visible[sourceMenuCursor];
@@ -17233,7 +18353,7 @@ else if(n>0) {
     } else {
       activeMode = target;
       startupNetworkModePending = true;
-      uiState = (target == MODE_RADIO) ? STATE_RADIO : (target == MODE_YANDEX ? STATE_YANDEX : (target == MODE_STAROE ? STATE_STAROE : (target == MODE_TORRENT ? STATE_TORRENT : STATE_MAILRU)));
+      uiState = (target == MODE_RADIO) ? STATE_RADIO : (target == MODE_YANDEX ? STATE_YANDEX : (target == MODE_STAROE ? STATE_STAROE : (target == MODE_TORRENT ? STATE_TORRENT : (target == MODE_MDS ? STATE_MDS : STATE_MAILRU))));
       trackName = "Ожидание Wi-Fi...";
       needFullRedraw = true;
     }
@@ -17556,6 +18676,93 @@ needFullRedraw = true;
       torrPlayTrack(tIdx);
     } else {
       uiState = STATE_TORRENT;
+    }
+  }
+  menuLastActivity = millis();
+  needFullRedraw = true;
+} else if (uiState == STATE_MDS) {
+  mdsMenuInCatalog = false;
+  mdsMenuCursor = 3; // сразу на «Каталог архива МДС»
+  uiState = STATE_MDS_MENU;
+  menuLastActivity = millis();
+  needFullRedraw = true;
+} else if (uiState == STATE_MDS_ACTION) {
+  if (mdsActionKind == 0) {
+    // Файл в каталоге: 0=на полку, 1=на SD, 2=на USB, 3=отмена
+    if (mdsActionCursor == 0) { mdsSource.addOrUpdate(mdsActionKey, mdsActionTitle); showToast("Добавлено на полку", true); }
+    else if (mdsActionCursor == 1) { mdsRequestDownloadFile(mdsActionKey, mdsActionTitle, false); }
+    else if (mdsActionCursor == 2) { mdsRequestDownloadFile(mdsActionKey, mdsActionTitle, true); }
+  } else if (mdsActionKind == 1) {
+    // Папка в каталоге: 0=на SD, 1=на USB, 2=отмена
+    if (mdsActionCursor == 0) { mdsRequestDownloadFolder(mdsActionPath, false); }
+    else if (mdsActionCursor == 1) { mdsRequestDownloadFolder(mdsActionPath, true); }
+  } else {
+    // Полка: 0=на SD, 1=на USB, 2=удалить с полки, 3=удалить с флешки, 4=отмена
+    if (mdsActionCursor == 0) { mdsRequestDownloadFile(mdsActionKey, mdsActionTitle, false); }
+    else if (mdsActionCursor == 1) { mdsRequestDownloadFile(mdsActionKey, mdsActionTitle, true); }
+    else if (mdsActionCursor == 2) { mdsSource.removeByKey(mdsActionKey); showToast("Удалено с полки", true); }
+    else if (mdsActionCursor == 3) {
+      bool ok = mdsDeleteFileFromDisk(mdsActionTitle, true, true);
+      showToast(ok ? "Файл удалён с флешки" : "Файл на флешке не найден", ok);
+    }
+  }
+  uiState = STATE_MDS_MENU;
+  menuLastActivity = millis();
+  needFullRedraw = true;
+} else if (uiState == STATE_MDS_MENU) {
+  if (mdsMenuInCatalog) {
+    if (mdsMenuCursor == 0) {
+      if (mdsBrowsePath.length() > 0) {
+        String parent = MdsSource::parentPath(mdsBrowsePath);
+        mdsMenuCursor = 0;
+        mdsRequestBrowse(parent);
+      } else {
+        mdsMenuInCatalog = false;
+        mdsMenuCursor = 3;
+      }
+    } else {
+      int idx = mdsMenuCursor - 1;
+      bool isDir = false;
+      String p, t;
+      if (netMutex && xSemaphoreTake(netMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        if (idx >= 0 && idx < (int)mdsBrowseItems.size()) {
+          isDir = mdsBrowseItems[idx].isDir;
+          p = mdsBrowseItems[idx].pathOrKey;
+          t = mdsBrowseItems[idx].title;
+        }
+        xSemaphoreGive(netMutex);
+      }
+      if (p.length() > 0) {
+        if (isDir) {
+          mdsMenuCursor = 0;
+          mdsRequestBrowse(p);
+        } else {
+          mdsMenuInCatalog = false;
+          mdsCaptureFolderQueue(p);
+          mdsRequestPlayKey(p, t);
+        }
+      }
+    }
+  } else {
+    if (mdsMenuCursor == 0) {
+      uiState = STATE_MDS;
+    } else if (mdsMenuCursor == 1) {
+      mdsPlayLive();
+    } else if (mdsMenuCursor == 2) {
+      mdsRequestRandom();
+    } else if (mdsMenuCursor == 3) {
+      mdsMenuInCatalog = true;
+      mdsMenuCursor = 0;
+      mdsRequestBrowse("");
+    } else {
+      int sIdx = mdsMenuCursor - 4;
+      if (sIdx >= 0 && sIdx < (int)mdsSource.shelf.size()) {
+        mdsPlayQueue.clear();
+        mdsPlayIdx = -1;
+        mdsRequestPlayKey(mdsSource.shelf[sIdx].key, mdsSource.shelf[sIdx].title);
+      } else {
+        uiState = STATE_MDS;
+      }
     }
   }
   menuLastActivity = millis();
@@ -17967,7 +19174,7 @@ updateBookLiveBar(deckDue);
 if (audio.isRunning() && uiState != STATE_STANDBY) audio.loop();
 }
 } else if ((uiState == STATE_RADIO || uiState == STATE_YANDEX ||
-uiState == STATE_MAILRU || uiState == STATE_MP3 || uiState == STATE_STAROE || uiState == STATE_TORRENT) &&
+uiState == STATE_MAILRU || uiState == STATE_MP3 || uiState == STATE_STAROE || uiState == STATE_TORRENT || uiState == STATE_MDS) &&
 (millis() - lastVuMs >= (audioPaused ? 500UL : ((uiState == STATE_RADIO && (activeSourceSkin() == 21 || activeSourceSkin() == 22)) ? 5000UL : (tft.isLarge480 ? 105UL : 85UL))))) {
 lastVuMs = millis();
 updateLiveElements();
@@ -17975,7 +19182,15 @@ if (audio.isRunning() && uiState != STATE_STANDBY) audio.loop();
 }
 // Всегда уступаем CPU, когда сокет пуст или буфер >= 32 КБ (убирает 100% спин-луп и шквал IPC в lwIP)
 serviceVolumeSave();
-if (!audio.isRunning() || audioPaused || uiState == STATE_STANDBY || !gotNewAudioBytes || audio.inBufferFilled() >= 32768) {
-  vTaskDelay(1);
+{
+  static uint32_t s_lastLoopYieldMs = 0;
+  const bool isLocalMode = (activeMode == MODE_MP3 || activeMode == MODE_LBOOK);
+  const uint32_t yieldBufThresh = isLocalMode ? 32768UL : 655360UL;
+  const uint32_t nowY = millis();
+  if (!audio.isRunning() || audioPaused || uiState == STATE_STANDBY || !gotNewAudioBytes ||
+      audio.inBufferFilled() >= yieldBufThresh || (nowY - s_lastLoopYieldMs) >= 15UL) {
+    s_lastLoopYieldMs = nowY;
+    vTaskDelay(1);
+  }
 }
 }

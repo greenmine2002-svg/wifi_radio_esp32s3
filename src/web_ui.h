@@ -1123,6 +1123,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <button id="tabLbook" onclick="openTab('lbook')"><span class="tab-dot"></span>Аудиокниги</button>
       <button id="tabStaroe" onclick="openTab('staroe')"><span class="tab-dot"></span>Старое радио</button>
       <button id="tabTorrent" onclick="openTab('torrent')"><span class="tab-dot"></span>Торрент</button>
+      <button id="tabMds" onclick="openTab('mds')"><span class="tab-dot"></span>МДС</button>
       <button id="tabSettings" onclick="setSettingsView()">Настройки</button>
     </div>
   </div>
@@ -1308,6 +1309,25 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       </button>
     </div>
 
+    <!-- МДС (Модель для сборки): управление -->
+    <div class="ctrl-bar" id="mdsControls">
+      <button title="Назад 30 сек" onclick="mdsSeekDelta(-30)">
+        <svg viewBox="0 0 24 24"><path d="M11.99 5V1l-5 5 5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6h-2c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"/><text x="12" y="15.8" text-anchor="middle" font-size="6.8" font-weight="700" font-family="sans-serif" fill="currentColor">30</text></svg>
+      </button>
+      <button title="Предыдущий рассказ" onclick="mdsStepTrack(-1)">
+        <svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
+      </button>
+      <button class="ctrl-main" title="Пауза / Пуск" onclick="fetch('/api/pause',{method:'POST'}).then(fetchState)" id="mdsPauseBtn">
+        <svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+      </button>
+      <button title="Следующий рассказ" onclick="mdsStepTrack(1)">
+        <svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+      </button>
+      <button title="Вперёд 30 сек" onclick="mdsSeekDelta(30)">
+        <svg viewBox="0 0 24 24"><path d="M12.01 5V1l5 5-5 5V7c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6h2c0 4.42-3.58 8-8 8s-8-3.58-8-8 3.58-8 8-8z"/><text x="12" y="15.8" text-anchor="middle" font-size="6.8" font-weight="700" font-family="sans-serif" fill="currentColor">30</text></svg>
+      </button>
+    </div>
+
     <!-- Громкость сверху + кнопки EQ, Избранное, Усилитель, Сон под ней -->
     <div class="vol-wrap" id="volWrap">
       <div class="vol-box">
@@ -1425,6 +1445,25 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       </details>
     </div>
 
+    <!-- 1.65. ОБУЧЕНИЕ ИК-ПУЛЬТА -->
+    <div class="card" id="irLearnCard">
+      <details ontoggle="if(this.open) loadIrLearn(); else stopIrLearnPoll();">
+        <summary><span>📡 ИК-пульт (обучение и коды)</span><span class="st-url" id="irLearnBadge">▼</span></summary>
+        <div style="margin-top:10px; display:flex; flex-direction:column; gap:8px;">
+          <div class="hint" id="irLearnHint">Нажмите «🎯 Обучить» напротив нужного действия, затем нажмите кнопку на пульте (15 с). Удобно для Headless / без экрана.</div>
+          <div id="irLearnBanner" style="display:none; padding:8px 10px; border-radius:8px; background:#231b05; border:1px solid #eab308; color:#fde047; font-size:12px; align-items:center; justify-content:space-between; gap:8px;">
+            <span id="irLearnBannerText">🎯 Нажмите кнопку на пульте...</span>
+            <button class="sec-btn" style="padding:4px 10px; min-height:28px;" onclick="cancelIrLearn()">Отмена</button>
+          </div>
+          <div id="irLearnList" style="display:flex; flex-direction:column; gap:4px; max-height:320px; overflow-y:auto;"></div>
+          <div class="row" style="margin-top:4px;">
+            <button class="sec-btn" style="flex:1;" onclick="loadIrLearn()">🔄 Обновить</button>
+            <button class="del" style="flex:1;" onclick="clearIrKey(-1)">🗑 Сбросить все кнопки</button>
+          </div>
+        </div>
+      </details>
+    </div>
+
     <!-- 1.7. УМНЫЙ ДОМ — MQTT + HOME ASSISTANT -->
     <div class="card" id="mqttCard">
       <details ontoggle="if(this.open) loadMqttForm()">
@@ -1486,6 +1525,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
           <div class="setting-row"><span>Аудиокниги (SD/USB)</span><label class="switch"><input id="srcLbook" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
           <div class="setting-row"><span>Старое Радио</span><label class="switch"><input id="srcStaroe" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
           <div class="setting-row"><span>Торрент (TorrServer)</span><label class="switch"><input id="srcTorrent" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
+          <div class="setting-row"><span>МДС (Модель для сборки)</span><label class="switch"><input id="srcMds" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label></div>
         </div>
       </details>
     </div>
@@ -1504,6 +1544,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
           <div class="setting-row"><span>Аудиокниги (SD/USB)</span><select id="skinLbook" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Книжный скин</option><option value="30">On-Air Studio</option><option value="31">Broadcast Console</option><option value="32">Minimal Dark</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option></select></div>
           <div class="setting-row"><span>Старое Радио</span><select id="skinStaroe" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option></select></div>
           <div class="setting-row"><span>Торрент (TorrServer)</span><select id="skinTorrent" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option></select></div>
+          <div class="setting-row"><span>МДС (Модель для сборки)</span><select id="skinMds" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="26">🌌 МДС Кибер-Орбита</option><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option></select></div>
           <div class="setting-row"><span>Меню выбора источника</span><select id="menuStyle" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Классический (старый)</option><option value="1">Hi-Fi Карусель</option><option value="2">Glass Neon 3×3</option><option value="3">Banner + Dock</option></select></div>
         </div>
         <div style="margin-top:12px; padding-top:10px; border-top:1px solid #22385c;">
@@ -1800,7 +1841,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
 
     <div class="card">
       <details>
-        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.20</span></summary>
+        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.21</span></summary>
         <div class="form-group" style="margin-top:11px;">
           <div style="padding:10px; border-radius:10px; background:#0b172a; border:1px solid #22385c; margin-bottom:10px;">
             <div style="font-weight:600; color:#7dd3fc; margin-bottom:6px;">☁ Обновление по воздуху (GitHub)</div>
@@ -2098,6 +2139,55 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     </div>
     <div id="srMsg" class="card-desc" style="margin-bottom:8px;">Поддерживаются ссылки staroeradio.ru, staroeradio.com и числовой ID.</div>
     <div id="srShelfList" class="scroll-list" style="max-height:260px;"></div>
+  </div>
+
+  <!-- МДС — МОДЕЛЬ ДЛЯ СБОРКИ -->
+  <div class="card" id="mdsCard" style="display:none; background:linear-gradient(180deg,#1a1230 0%,#100c1f 100%); border-color:#4c2d85;">
+    <h2 style="color:#c4b5fd;">
+      <span>🌌 Модель для сборки (МДС)</span>
+      <button class="activate-src-btn" id="btnActivateMds" style="display:none;" onclick="activateSource('mds')">▶ Включить</button>
+    </h2>
+    <div id="mdsProgWrap" style="display:none; margin-bottom:10px;">
+      <div class="book-prog-track" style="height:10px; cursor:pointer;" title="Нажмите для перемотки" onclick="mdsSeekBar(event, this)"><div class="book-prog-fill" id="mdsProgFill" style="background:linear-gradient(90deg,#8b5cf6,#38bdf8);"></div></div>
+      <div class="book-prog-time"><span id="mdsTimeCur">00:00</span><span id="mdsTimeDur">00:00</span></div>
+    </div>
+    <div class="row" style="gap:8px; margin-bottom:8px;">
+      <button style="flex:1; background:#5b21b6; color:#fff;" onclick="mdsPlayLive()">📡 Прямой эфир МДС</button>
+      <button style="flex:1; background:#0369a1; color:#fff;" onclick="mdsPlayRandom()">🎲 Случайный рассказ</button>
+    </div>
+    <div class="row" style="gap:8px; align-items:center; margin-bottom:10px; background:#140e26; border:1px solid #352360; border-radius:8px; padding:6px 10px;">
+      <span style="font-size:12px; color:#c4b5fd; white-space:nowrap;">💾 Сохранять на:</span>
+      <select id="mdsSaveStorage" style="flex:1; min-height:34px;">
+        <option value="sd">microSD (/MDS/)</option>
+        <option value="usb">USB-флешка (/usb/MDS/)</option>
+      </select>
+    </div>
+    <div id="mdsDlBox" style="display:none; margin-bottom:10px; padding:8px 10px; border-radius:8px; background:#121f38; border:1px solid #38bdf8;">
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:5px;">
+        <span id="mdsDlText" style="font-size:12px; color:#e0f2fe; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">Сохранение...</span>
+        <button class="del" style="padding:2px 8px; min-height:26px; font-size:11px;" onclick="mdsCancelDl()">Отмена</button>
+      </div>
+      <div class="book-prog-track" style="height:8px;"><div class="book-prog-fill" id="mdsDlFill" style="width:0%; background:#38bdf8;"></div></div>
+    </div>
+    <div class="book-shelf-head"><span>🔍 Поиск по архиву МДС</span></div>
+    <div class="book-add-row">
+      <input type="text" id="mdsSearchIn" placeholder="Автор или рассказ (напр. Шекли, Брэдбери)..." onkeydown="if(event.key==='Enter')mdsSearch()">
+      <button id="mdsSearchBtn" onclick="mdsSearch()">Найти</button>
+      <button class="sec-btn" style="padding:0 11px; min-height:42px;" title="Очистить поиск" onclick="mdsClearSearch()">✕</button>
+    </div>
+    <div id="mdsSearchStatus" class="card-desc" style="margin-bottom:6px; display:none;"></div>
+    <div id="mdsSearchList" class="scroll-list" style="max-height:240px; display:none; margin-bottom:10px;"></div>
+    <div class="book-shelf-head" style="display:flex;align-items:center;justify-content:space-between;">
+      <span>📂 Каталог архива (<span id="mdsPathLbl">корень</span>)</span>
+      <div style="display:flex;gap:6px;">
+        <button class="sec-btn" style="padding:2px 8px; min-height:26px; font-size:11px;" onclick="mdsBrowseUp()">⬆ Назад</button>
+        <button class="sec-btn" style="padding:2px 8px; min-height:26px; font-size:11px;" onclick="mdsBrowse('')">🔄 Корень</button>
+      </div>
+    </div>
+    <div id="mdsCatalogStatus" class="card-desc" style="margin-bottom:6px; display:none;"></div>
+    <div id="mdsCatalogList" class="scroll-list" style="max-height:250px; margin-bottom:10px;"></div>
+    <div class="book-shelf-head"><span>⭐ Полка МДС (запоминание позиции)</span></div>
+    <div id="mdsShelfList" class="scroll-list" style="max-height:240px;"></div>
   </div>
 
   <!-- ТОРРЕНТ-РАЗДАЧИ ЧЕРЕЗ TORRSERVER -->
@@ -3210,6 +3300,7 @@ async function fetchState() {
     const vLbook   = (viewMode === 'lbook');
     const vStaroe  = (viewMode === 'staroe');
     const vTorrent = (viewMode === 'torrent');
+    const vMds     = (viewMode === 'mds');
     const vLocal   = vMp3;
     localIsUsb = (data.localMedia === 'usb');
 
@@ -3222,7 +3313,8 @@ async function fetchState() {
       ['tabBook', 'book', 'active'],
       ['tabLbook', 'lbook', 'active'],
       ['tabStaroe', 'staroe', 'active-ym'],
-      ['tabTorrent', 'torrent', 'active']
+      ['tabTorrent', 'torrent', 'active'],
+      ['tabMds', 'mds', 'active']
     ];
     const specialView = settingsView || pinsView;
     tabMap.forEach(([id, modeKey, activeCls]) => {
@@ -3246,7 +3338,8 @@ async function fetchState() {
       : (activeMode === 'lbook' ? 'Аудиокниги'
       : (activeMode === 'staroe' ? 'Старое Радио'
       : (activeMode === 'torrent' ? 'Торрент'
-      : (activeMode === 'mp3' ? (localIsUsb ? 'Музыка (USB)' : 'Музыка (microSD)') : 'Wi-Fi Радио'))))))));
+      : (activeMode === 'mds' ? 'Модель для сборки'
+      : (activeMode === 'mp3' ? (localIsUsb ? 'Музыка (USB)' : 'Музыка (microSD)') : 'Wi-Fi Радио')))))))));
     $('modeHeader').textContent = hdr;
     if (data.fwVersion && $('fwVerBadge')) $('fwVerBadge').textContent = data.fwVersion + ' ▼';
     if ($('ghUpdateBanner')) {
@@ -3323,7 +3416,7 @@ async function fetchState() {
     ];
     settingFields.forEach(([id,key]) => { const el = $(id); if (document.activeElement !== el) el.checked = !!data[key]; });
 
-    const skinFields = [['skinRadio','skinRadio'],['skinYandex','skinYandex'],['skinMailru','skinMailru'],['skinSd','skinSd'],['skinUsb','skinUsb'],['skinBook','skinBook'],['skinLbook','skinLbook'],['skinStaroe','skinStaroe'],['skinTorrent','skinTorrent']];
+    const skinFields = [['skinRadio','skinRadio'],['skinYandex','skinYandex'],['skinMailru','skinMailru'],['skinSd','skinSd'],['skinUsb','skinUsb'],['skinBook','skinBook'],['skinLbook','skinLbook'],['skinStaroe','skinStaroe'],['skinTorrent','skinTorrent'],['skinMds','skinMds']];
     skinFields.forEach(([id,key]) => {
       const el = $(id);
       if (!el || document.activeElement === el) return;
@@ -3336,6 +3429,9 @@ async function fetchState() {
     }
     if ($('srcTorrent') && document.activeElement !== $('srcTorrent') && data.srcTorrent !== undefined) {
       $('srcTorrent').checked = !!data.srcTorrent;
+    }
+    if ($('srcMds') && document.activeElement !== $('srcMds') && data.srcMds !== undefined) {
+      $('srcMds').checked = !!data.srcMds;
     }
     syncSourceTabsVisibility(data);
     if ($('menuStyle') && document.activeElement !== $('menuStyle') && data.menuStyle !== undefined) {
@@ -3456,6 +3552,7 @@ async function fetchState() {
     $('lbookControls').className  = (!specialView && !data.standby && aLbook)   ? 'ctrl-bar show' : 'ctrl-bar';
     $('staroeControls').className = (!specialView && !data.standby && aStaroe)  ? 'ctrl-bar show' : 'ctrl-bar';
     $('torrControls').className   = (!specialView && !data.standby && aTorrent) ? 'ctrl-bar show' : 'ctrl-bar';
+    if ($('mdsControls')) $('mdsControls').className = (!specialView && !data.standby && activeMode === 'mds') ? 'ctrl-bar show' : 'ctrl-bar';
 
     $('localRescanBtn').title = localIsUsb ? 'Пересканировать USB' : 'Пересканировать microSD';
     $('localRescanBtn').innerHTML =
@@ -3469,6 +3566,7 @@ async function fetchState() {
     setPauseBtnState('lbookPlayBtn', data.paused);
     setPauseBtnState('staroePauseBtn', data.paused);
     setPauseBtnState('torrPauseBtn', data.paused);
+    if ($('mdsPauseBtn')) setPauseBtnState('mdsPauseBtn', data.paused);
     $('mrShufBtn').className  = 'ctrl-shuf' + (data.mrShuffle ? ' on' : '');
     $('mp3ShufBtn').className = 'ctrl-shuf' + (data.sdShuffle ? ' on-wa' : '');
 
@@ -3483,6 +3581,7 @@ async function fetchState() {
     $('lbookCard').style.display          = (!specialView && vLbook)   ? 'block' : 'none';
     if ($('staroeCard')) $('staroeCard').style.display = (!specialView && vStaroe) ? 'block' : 'none';
     if ($('torrentCard')) $('torrentCard').style.display = (!specialView && vTorrent) ? 'block' : 'none';
+    if ($('mdsCard')) $('mdsCard').style.display = (!specialView && vMds) ? 'block' : 'none';
 
     $('btnActivateRadio').style.display = (data.standby || activeMode !== 'radio')   ? 'inline-block' : 'none';
     $('btnActivateYm').style.display    = (data.standby || activeMode !== 'yandex')  ? 'inline-block' : 'none';
@@ -3492,6 +3591,31 @@ async function fetchState() {
     $('btnActivateLbook').style.display = (data.standby || activeMode !== 'lbook')   ? 'inline-block' : 'none';
     if ($('btnActivateStaroe')) $('btnActivateStaroe').style.display = (data.standby || activeMode !== 'staroe') ? 'inline-block' : 'none';
     if ($('btnActivateTorrent')) $('btnActivateTorrent').style.display = (data.standby || activeMode !== 'torrent') ? 'inline-block' : 'none';
+    if ($('btnActivateMds')) $('btnActivateMds').style.display = (data.standby || activeMode !== 'mds') ? 'inline-block' : 'none';
+    if (vMds && !specialView) {
+      const mShowProg = (activeMode === 'mds' && !!data.mdsIsArch && (data.mdsDuration || 0) > 0);
+      if ($('mdsProgWrap')) $('mdsProgWrap').style.display = mShowProg ? 'block' : 'none';
+      if (mShowProg) {
+        const el = data.mdsElapsed || 0, dur = data.mdsDuration || 1;
+        const pct = Math.min(100, Math.max(0, (el * 100) / dur));
+        if ($('mdsProgFill')) $('mdsProgFill').style.width = pct.toFixed(1) + '%';
+        if ($('mdsTimeCur')) $('mdsTimeCur').textContent = fmtTime(el);
+        if ($('mdsTimeDur')) $('mdsTimeDur').textContent = fmtTime(dur);
+      }
+      if ($('mdsDlBox')) {
+        const showDl = !!data.mdsDlActive || (!!data.mdsDlMsg && data.mdsDlPct === 100);
+        $('mdsDlBox').style.display = data.mdsDlActive ? 'block' : 'none';
+        if (data.mdsDlActive) {
+          if ($('mdsDlText')) $('mdsDlText').textContent = (data.mdsDlMsg || 'Сохранение...') + ' (' + (data.mdsDlPct || 0) + '%)';
+          if ($('mdsDlFill')) $('mdsDlFill').style.width = (data.mdsDlPct || 0) + '%';
+        }
+      }
+      if (!mdsInitLoaded) {
+        mdsInitLoaded = true;
+        mdsLoadState();
+        mdsBrowse('');
+      }
+    }
     if (vTorrent && !specialView) {
       if ($('torrUrlIn') && document.activeElement !== $('torrUrlIn') && !$('torrUrlIn').value && data.torrUrl) {
         $('torrUrlIn').value = data.torrUrl;
@@ -3770,7 +3894,8 @@ function syncSourceTabsVisibility(data) {
     ['tabBook',    'srcBook'],
     ['tabLbook',   'srcLbook'],
     ['tabStaroe',  'srcStaroe'],
-    ['tabTorrent', 'srcTorrent']
+    ['tabTorrent', 'srcTorrent'],
+    ['tabMds',     'srcMds']
   ];
   map.forEach(([tabId, srcKey]) => {
     const t = $(tabId);
@@ -3780,19 +3905,19 @@ function syncSourceTabsVisibility(data) {
   });
 }
 async function saveDeviceSettings() {
-  const ids = ['srcRadio','srcYandex','srcMailru','srcSd','srcUsb','srcBook','srcLbook','srcStaroe','srcTorrent'];
+  const ids = ['srcRadio','srcYandex','srcMailru','srcSd','srcUsb','srcBook','srcLbook','srcStaroe','srcTorrent','srcMds'];
   if (!ids.some(id => $(id) && $(id).checked) && $(ids[0])) $(ids[0]).checked = true;
   syncSourceTabsVisibility(null);
   const body = new URLSearchParams();
   ids.forEach(id => { const el = $(id); if (el) body.set(id, el.checked ? '1' : '0'); });
-  ['skinRadio','skinYandex','skinMailru','skinSd','skinUsb','skinBook','skinLbook','skinStaroe','skinTorrent'].forEach(id => { const el = $(id); if (el) body.set(id, el.value); });
+  ['skinRadio','skinYandex','skinMailru','skinSd','skinUsb','skinBook','skinLbook','skinStaroe','skinTorrent','skinMds'].forEach(id => { const el = $(id); if (el) body.set(id, el.value); });
   if ($('menuStyle')) body.set('menuStyle', $('menuStyle').value);
   if ($('tftRotate180')) body.set('tftRotate180', $('tftRotate180').checked ? '1' : '0');
   if ($('tftInvert')) body.set('tftInvert', $('tftInvert').checked ? '1' : '0');
   if ($('autoOtaChk')) body.set('autoOta', $('autoOtaChk').checked ? '1' : '0');
   if ($('prebufPct')) body.set('prebufPct', $('prebufPct').value);
   const globalSs = $('ssGlobal').value;
-  ['ssRadio','ssYandex','ssMailru','ssSd','ssUsb','ssBook','ssLbook','ssStaroe','ssTorrent'].forEach(key => body.set(key, globalSs));
+  ['ssRadio','ssYandex','ssMailru','ssSd','ssUsb','ssBook','ssLbook','ssStaroe','ssTorrent','ssMds'].forEach(key => body.set(key, globalSs));
   body.set('ssGlobal', globalSs);
   body.set('dimEnabled', $('dimEnabled').checked ? '1' : '0');
   body.set('dimSeconds', $('dimSeconds').value);
@@ -5747,6 +5872,267 @@ async function toggleRadioRec() {
   } catch (_) {}
 }
 
+let mdsInitLoaded = false;
+let mdsCurPath = '';
+async function mdsLoadState() {
+  try {
+    const r = await fetch('/api/mds/state');
+    if (!r.ok) return;
+    const d = await r.json();
+    const box = $('mdsShelfList');
+    if (!box) return;
+    const arr = d.shelf || [];
+    if (!arr.length) {
+      box.innerHTML = '<div class="hint" style="padding:8px;">Полка пуста — выберите рассказ в каталоге или через поиск выше.</div>';
+      return;
+    }
+    box.innerHTML = arr.map(it => {
+      const act = d.playingArchive && d.activeKey === it.key;
+      const dur = it.durSec ? (' · ' + fmtTime(it.durSec)) : '';
+      const encT = encodeURIComponent(it.title);
+      return `<div class="list-item ${act ? 'active' : ''}" style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:10px 12px;min-height:46px;">` +
+        `<div style="flex:1;min-width:0;cursor:pointer;" onclick="mdsPlayKey('${it.key}', decodeURIComponent('${encT}'), 'shelf')">` +
+        `<div style="font-size:14px;font-weight:600;line-height:1.25;">${act ? '▶ ' : '🎧 '}${escapeHtml(it.title)}</div>` +
+        `<div style="font-size:11px;color:#94a3b8;margin-top:2px;">${it.bytePos > 0 ? 'Продолжить' : 'С начала'}${dur}</div></div>` +
+        `<button class="sec-btn" style="padding:5px 9px;min-height:34px;font-size:13px;" title="Сохранить на флешку" onclick="mdsDownloadFile('${it.key}', decodeURIComponent('${encT}'))">💾</button>` +
+        `<button class="sec-btn" style="padding:5px 9px;min-height:34px;font-size:13px;" title="Удалить файл с флешки" onclick="mdsDelDisk(decodeURIComponent('${encT}'))">🗑</button>` +
+        `<button class="del" style="padding:5px 9px;min-height:34px;font-size:13px;" title="Убрать с полки" onclick="mdsDelKey('${it.key}')">✕</button></div>`;
+    }).join('');
+  } catch (_) {}
+}
+async function mdsPlayLive() {
+  await fetch('/api/mds/live', { method: 'POST' });
+  setTimeout(() => { fetchState(); mdsLoadState(); }, 400);
+}
+async function mdsPlayRandom() {
+  await fetch('/api/mds/random', { method: 'POST' });
+  setTimeout(() => { fetchState(); mdsLoadState(); }, 1200);
+}
+async function mdsPlayKey(key, title, fromSrc = '') {
+  const body = new URLSearchParams();
+  body.set('key', key);
+  if (title) body.set('title', title);
+  if (fromSrc) body.set('from', fromSrc);
+  await fetch('/api/mds/play', { method: 'POST', body });
+  setTimeout(() => { fetchState(); mdsLoadState(); }, 800);
+}
+async function mdsStepTrack(dir) {
+  const body = new URLSearchParams();
+  body.set('dir', String(dir));
+  await fetch('/api/mds/step', { method: 'POST', body });
+  setTimeout(() => { fetchState(); mdsLoadState(); }, 900);
+}
+async function mdsSeekDelta(sec) {
+  const body = new URLSearchParams();
+  body.set('delta', String(sec));
+  await fetch('/api/mds/seek', { method: 'POST', body });
+  setTimeout(fetchState, 350);
+}
+async function mdsDelKey(key) {
+  const body = new URLSearchParams();
+  body.set('key', key);
+  await fetch('/api/mds/del', { method: 'POST', body });
+  mdsLoadState();
+}
+function mdsGetStorage() {
+  return ($('mdsSaveStorage') && $('mdsSaveStorage').value === 'usb') ? 'usb' : 'sd';
+}
+async function mdsAddShelf(key, title) {
+  const body = new URLSearchParams();
+  body.set('key', key);
+  if (title) body.set('title', title);
+  await fetch('/api/mds/add_shelf', { method: 'POST', body });
+  mdsLoadState();
+}
+async function mdsDownloadFile(key, title) {
+  const st = mdsGetStorage();
+  const body = new URLSearchParams();
+  body.set('key', key);
+  if (title) body.set('title', title);
+  body.set('storage', st);
+  const r = await fetch('/api/mds/dl', { method: 'POST', body });
+  if (!r.ok) { alert('❌ ' + await r.text()); return; }
+  fetchState();
+}
+async function mdsDownloadFolder(path) {
+  const st = mdsGetStorage();
+  if (!confirm('Сохранить все рассказы из этой папки на ' + (st === 'usb' ? 'USB-флешку' : 'microSD') + '?')) return;
+  const body = new URLSearchParams();
+  body.set('path', path);
+  body.set('storage', st);
+  const r = await fetch('/api/mds/dl_folder', { method: 'POST', body });
+  if (!r.ok) { alert('❌ ' + await r.text()); return; }
+  fetchState();
+}
+async function mdsCancelDl() {
+  await fetch('/api/mds/dl_cancel', { method: 'POST' });
+}
+async function mdsDelDisk(title) {
+  if (!confirm('Удалить сохранённый файл «' + title + '» с microSD / USB?')) return;
+  const body = new URLSearchParams();
+  body.set('title', title);
+  body.set('storage', 'both');
+  const r = await fetch('/api/mds/del_disk', { method: 'POST', body });
+  if (r.ok) {
+    const d = await r.json();
+    alert(d.ok ? '✅ Файл удалён с флешки' : 'Файл на флешке не найден');
+  }
+}
+async function mdsSeekBar(ev, el) {
+  const rect = el.getBoundingClientRect();
+  const pct = Math.min(100, Math.max(0, ((ev.clientX - rect.left) / rect.width) * 100));
+  const body = new URLSearchParams();
+  body.set('pct', pct.toFixed(1));
+  await fetch('/api/mds/seek', { method: 'POST', body });
+}
+function mdsBrowseUp() {
+  if (!mdsCurPath) return;
+  let p = mdsCurPath.replace(/\/+$/, '');
+  const idx = p.lastIndexOf('/');
+  mdsBrowse(idx >= 0 ? p.substring(0, idx + 1) : '');
+}
+async function mdsBrowse(path) {
+  const st = $('mdsCatalogStatus');
+  const box = $('mdsCatalogList');
+  if (st) { st.style.display = 'block'; st.textContent = '⏳ Загрузка каталога МДС...'; }
+  await fetch('/api/mds/browse?path=' + encodeURIComponent(path || ''));
+  for (let i = 0; i < 25; ++i) {
+    await new Promise(r => setTimeout(r, 400));
+    const res = await fetch('/api/mds/browse/res');
+    if (!res.ok) continue;
+    const d = await res.json();
+    if (!d.done) continue;
+    mdsCurPath = d.path || '';
+    if ($('mdsPathLbl')) $('mdsPathLbl').textContent = mdsCurPath ? mdsCurPath.replace(/_/g, ' ').replace(/\/$/, '') : 'корень';
+    if (d.err) {
+      if (st) st.textContent = '❌ ' + d.err;
+      return;
+    }
+    if (st) st.style.display = 'none';
+    const items = d.items || [];
+    if (!items.length) {
+      if (box) box.innerHTML = '<div class="hint" style="padding:8px;">Папка пуста</div>';
+      return;
+    }
+    if (box) {
+      box.innerHTML = items.map(it => {
+        const encP = encodeURIComponent(it.p);
+        const encT = encodeURIComponent(it.t);
+        if (it.isDir) {
+          return `<div class="list-item" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:11px 12px;min-height:46px;">` +
+            `<div style="flex:1;min-width:0;cursor:pointer;font-size:14px;font-weight:600;" onclick="mdsBrowse(decodeURIComponent('${encP}'))">📁 ${escapeHtml(it.t)}</div>` +
+            `<button class="sec-btn" style="padding:5px 10px;min-height:34px;font-size:13px;" title="Сохранить всю папку на флешку" onclick="mdsDownloadFolder(decodeURIComponent('${encP}'))">💾</button></div>`;
+        }
+        return `<div class="list-item" style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:11px 12px;min-height:46px;">` +
+          `<div style="flex:1;min-width:0;cursor:pointer;font-size:14px;line-height:1.25;" onclick="mdsPlayKey('${it.p}', decodeURIComponent('${encT}'), 'catalog')">🎧 ${escapeHtml(it.t)}${it.s ? ' <span style="color:#94a3b8;font-size:12px;">(' + escapeHtml(it.s) + ')</span>' : ''}</div>` +
+          `<button class="sec-btn" style="padding:5px 9px;min-height:34px;font-size:13px;" title="На полку" onclick="mdsAddShelf('${it.p}', decodeURIComponent('${encT}'))">⭐</button>` +
+          `<button class="sec-btn" style="padding:5px 9px;min-height:34px;font-size:13px;" title="Сохранить на флешку" onclick="mdsDownloadFile('${it.p}', decodeURIComponent('${encT}'))">💾</button></div>`;
+      }).join('');
+    }
+    return;
+  }
+  if (st) st.textContent = '⚠ Таймаут загрузки каталога';
+}
+async function mdsSearch() {
+  const q = ($('mdsSearchIn') ? $('mdsSearchIn').value : '').trim();
+  if (q.length < 2) { alert('Введите минимум 2 символа'); return; }
+  const st = $('mdsSearchStatus');
+  const box = $('mdsSearchList');
+  if (st) { st.style.display = 'block'; st.textContent = '🔍 Поиск в архиве МДС...'; }
+  if (box) { box.style.display = 'none'; box.innerHTML = ''; }
+  const r0 = await fetch('/api/mds/search?q=' + encodeURIComponent(q));
+  if (!r0.ok) { if (st) st.textContent = '❌ Ошибка запуска поиска'; return; }
+  for (let i = 0; i < 25; ++i) {
+    await new Promise(r => setTimeout(r, 400));
+    const r = await fetch('/api/mds/search/res');
+    if (!r.ok) continue;
+    const d = await r.json();
+    if (!d.done) continue;
+    if (d.err) { if (st) st.textContent = '❌ ' + d.err; return; }
+    const arr = d.items || [];
+    if (st) st.textContent = 'Найдено: ' + arr.length;
+    if (box) {
+      box.style.display = 'block';
+      box.innerHTML = arr.length
+        ? arr.map(it => {
+            const encT = encodeURIComponent(it.t);
+            return `<div class="list-item" style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:11px 12px;min-height:46px;">` +
+              `<div style="flex:1;min-width:0;cursor:pointer;font-size:14px;line-height:1.25;" onclick="mdsPlayKey('${it.p}', decodeURIComponent('${encT}'), 'catalog')">🎧 ${escapeHtml(it.t)}${it.s ? ' <span style="color:#94a3b8;font-size:12px;">(' + escapeHtml(it.s) + ')</span>' : ''}</div>` +
+              `<button class="sec-btn" style="padding:5px 9px;min-height:34px;font-size:13px;" title="На полку" onclick="mdsAddShelf('${it.p}', decodeURIComponent('${encT}'))">⭐</button>` +
+              `<button class="sec-btn" style="padding:5px 9px;min-height:34px;font-size:13px;" title="Сохранить на флешку" onclick="mdsDownloadFile('${it.p}', decodeURIComponent('${encT}'))">💾</button></div>`;
+          }).join('')
+        : '<div class="hint" style="padding:8px;">Ничего не найдено</div>';
+    }
+    return;
+  }
+  if (st) st.textContent = '⚠ Таймаут поиска';
+}
+function mdsClearSearch() {
+  if ($('mdsSearchIn')) $('mdsSearchIn').value = '';
+  if ($('mdsSearchStatus')) $('mdsSearchStatus').style.display = 'none';
+  if ($('mdsSearchList')) { $('mdsSearchList').style.display = 'none'; $('mdsSearchList').innerHTML = ''; }
+}
+
+let _irPollTimer = null;
+function stopIrLearnPoll() {
+  if (_irPollTimer) { clearInterval(_irPollTimer); _irPollTimer = null; }
+}
+async function loadIrLearn() {
+  const list = $('irLearnList');
+  const badge = $('irLearnBadge');
+  const banner = $('irLearnBanner');
+  const btxt = $('irLearnBannerText');
+  if (!list) return;
+  try {
+    const r = await fetch('/api/ir/state');
+    if (!r.ok) return;
+    const d = await r.json();
+    const learned = (d.keys || []).filter(k => k.valid).length;
+    if (badge) badge.textContent = d.enabled ? (learned + '/' + (d.keys ? d.keys.length : 0) + ' ▼') : 'Выкл ▼';
+    if (!d.enabled) {
+      list.innerHTML = '<div class="hint" style="color:#fca5a5;">ИК-приёмник отключён. Включите его во вкладке «Пины и дисплей (GPIO)».</div>';
+      stopIrLearnPoll();
+      return;
+    }
+    if (d.learning) {
+      const nm = (d.keys && d.keys[d.learnIdx]) ? d.keys[d.learnIdx].name : ('#' + d.learnIdx);
+      const sec = Math.max(1, Math.ceil((d.remainMs || 0) / 1000));
+      if (banner) banner.style.display = 'flex';
+      if (btxt) btxt.textContent = '🎯 Нажмите кнопку пульта для «' + nm + '» (' + sec + ' с)...';
+      if (!_irPollTimer) _irPollTimer = setInterval(loadIrLearn, 500);
+    } else {
+      if (banner) banner.style.display = 'none';
+      stopIrLearnPoll();
+    }
+    list.innerHTML = (d.keys || []).map(k => {
+      const active = d.learning && d.learnIdx === k.idx;
+      const codeStr = k.valid
+        ? ('P' + k.proto + ' A:0x' + k.addr.toString(16).toUpperCase() + ' C:0x' + k.cmd.toString(16).toUpperCase())
+        : 'не задана';
+      return `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 8px;border-radius:7px;background:${active ? '#2b2208' : '#0b172a'};border:1px solid ${active ? '#eab308' : '#1e3354'};">` +
+        `<div style="min-width:0;flex:1;"><div style="font-size:12px;font-weight:600;color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(k.name)}</div>` +
+        `<div style="font-size:10px;color:${k.valid ? '#86efac' : '#64748b'};font-family:monospace;">${codeStr}</div></div>` +
+        `<button class="sec-btn" style="padding:3px 8px;min-height:26px;font-size:11px;" onclick="startIrLearn(${k.idx})">${active ? '⏳ Жду...' : '🎯 Обучить'}</button>` +
+        (k.valid ? `<button class="del" style="padding:3px 7px;min-height:26px;font-size:11px;" onclick="clearIrKey(${k.idx})" title="Очистить">✕</button>` : '') +
+        `</div>`;
+    }).join('');
+  } catch (_) {}
+}
+async function startIrLearn(idx) {
+  await fetch('/api/ir/learn?idx=' + idx, { method: 'POST' });
+  loadIrLearn();
+}
+async function cancelIrLearn() {
+  await fetch('/api/ir/cancel', { method: 'POST' });
+  stopIrLearnPoll();
+  loadIrLearn();
+}
+async function clearIrKey(idx) {
+  if (idx === -1 && !confirm('Сбросить все обученные кнопки ИК-пульта?')) return;
+  await fetch('/api/ir/clear?idx=' + idx, { method: 'POST' });
+  loadIrLearn();
+}
+
 async function showOtaChangelog(targetId = 'ghBannerChangelog') {
   const box = $(targetId);
   if (!box) return;
@@ -5772,7 +6158,7 @@ async function loadCustomSkins() {
     const r = await fetch('/api/skins/list');
     if (!r.ok) return;
     const arr = await r.json();
-    const selIds = ['skinRadio','skinYandex','skinMailru','skinSd','skinUsb','skinBook','skinLbook','skinStaroe','skinTorrent'];
+    const selIds = ['skinRadio','skinYandex','skinMailru','skinSd','skinUsb','skinBook','skinLbook','skinStaroe','skinTorrent','skinMds'];
     selIds.forEach(id => {
       const sel = $(id);
       if (!sel) return;

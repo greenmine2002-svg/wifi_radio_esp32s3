@@ -119,38 +119,155 @@ if os.path.isfile(audio_cpp):
         new_hls = '        uint8_t* _recHlsPtr = InBuff.getWritePtr();\n        if (InBuff.writeSpace() >= m_pwsHLS.availableBytes) {\n            bytesWasWritten = audioFileRead(_recHlsPtr, m_pwsHLS.availableBytes);\n        } else {\n            bytesWasWritten = audioFileRead(_recHlsPtr, InBuff.writeSpace());\n        }\n        if (bytesWasWritten > 0 && audio_raw_stream_chunk) audio_raw_stream_chunk(_recHlsPtr, bytesWasWritten);\n        InBuff.bytesWritten(bytesWasWritten);'
         apatched = apatched.replace(old_hls, new_hls)
         apatched = apatched.replace(old_hls.replace('\n', '\r\n'), new_hls.replace('\n', '\r\n'))
-    # Автопатч предбуферизации интернет-радио (настройка в вебе: 0 / 30 / 50 / 70%)
-    if '/*prebuf_patch*/' not in apatched:
+    # Автопатч предбуферизации интернет-радио v2 (используем реальный InBuff.getBufsize() до 1 МБ!)
+    if '/*prebuf_patch_v2*/' not in apatched:
+        if '/*prebuf_patch*/' not in apatched:
+            apatched = apatched.replace(
+                '#include "Audio.h"',
+                '#include "Audio.h"\nextern "C" __attribute__((weak)) uint8_t audio_get_radio_prebuf_pct(); /*prebuf_patch*/',
+                1,
+            )
+            old_pb = '    if (((InBuff.bufferFilled() > m_pwst.maxFrameSize) || (m_f_allDataReceived)) && !m_f_stream) { // waiting for buffer filled'
+            new_pb = (
+                '    /*prebuf_patch_v2*/ static uint32_t _pbWaitStart = 0;\n'
+                '    if (m_f_stream) { _pbWaitStart = 0; }\n'
+                '    uint32_t _pbNeed = m_pwst.maxFrameSize;\n'
+                '    if (!m_f_stream && !m_f_allDataReceived && audio_get_radio_prebuf_pct) {\n'
+                '        uint8_t _pbPct = audio_get_radio_prebuf_pct();\n'
+                '        if (_pbPct >= 10 && _pbPct <= 85) {\n'
+                '            if (_pbWaitStart == 0) _pbWaitStart = millis();\n'
+                '            uint32_t _pbCap = InBuff.getBufsize();\n'
+                '            uint32_t _pbGoal = (uint32_t)(((uint64_t)_pbCap * _pbPct) / 100ULL);\n'
+                '            if (_pbGoal > 750000U) _pbGoal = 750000U;\n'
+                '            if ((millis() - _pbWaitStart) < 6500UL && _pbGoal > _pbNeed) _pbNeed = _pbGoal;\n'
+                '        } else { _pbWaitStart = 0; }\n'
+                '    }\n'
+                '    if (((InBuff.bufferFilled() > _pbNeed) || (m_f_allDataReceived)) && !m_f_stream) { // waiting for buffer filled'
+            )
+            apatched = apatched.replace(old_pb, new_pb)
+            apatched = apatched.replace(old_pb.replace('\n', '\r\n'), new_pb.replace('\n', '\r\n'))
+        else:
+            # Апгрейд уже пропатченного Audio.cpp с v1 (writeSpace <= 64 КБ) на v2 (реальный getBufsize)
+            apatched = apatched.replace('/*prebuf_patch*/ static uint32_t _pbWaitStart', '/*prebuf_patch_v2*/ static uint32_t _pbWaitStart')
+            apatched = apatched.replace('uint32_t _pbCap = InBuff.bufferFilled() + InBuff.writeSpace();', 'uint32_t _pbCap = InBuff.getBufsize();')
+            apatched = apatched.replace('if (_pbGoal > 200000U) _pbGoal = 200000U;', 'if (_pbGoal > 750000U) _pbGoal = 750000U;')
+            apatched = apatched.replace('if ((millis() - _pbWaitStart) < 4500UL && _pbGoal > _pbNeed)', 'if ((millis() - _pbWaitStart) < 6500UL && _pbGoal > _pbNeed)')
+    # Автопатч выкачки TCP-сокета очередью до 64 КБ за вызов processWebStream() + счётчик реально принятых байт
+    # (для стабильного воспроизведения 1411 kbps Ogg-FLAC без голодания TCP-окна при отрисовке TFT)
+    if '/*net_burst_patch*/' not in apatched:
         apatched = apatched.replace(
             '#include "Audio.h"',
-            '#include "Audio.h"\nextern "C" __attribute__((weak)) uint8_t audio_get_radio_prebuf_pct(); /*prebuf_patch*/',
+            '#include "Audio.h"\nextern "C" __attribute__((weak)) void audio_on_net_rx_bytes(uint32_t n); /*net_burst_patch*/',
             1,
         )
-        old_pb = '    if (((InBuff.bufferFilled() > m_pwst.maxFrameSize) || (m_f_allDataReceived)) && !m_f_stream) { // waiting for buffer filled'
-        new_pb = (
-            '    /*prebuf_patch*/ static uint32_t _pbWaitStart = 0;\n'
-            '    if (m_f_stream) { _pbWaitStart = 0; }\n'
-            '    uint32_t _pbNeed = m_pwst.maxFrameSize;\n'
-            '    if (!m_f_stream && !m_f_allDataReceived && audio_get_radio_prebuf_pct) {\n'
-            '        uint8_t _pbPct = audio_get_radio_prebuf_pct();\n'
-            '        if (_pbPct >= 10 && _pbPct <= 85) {\n'
-            '            if (_pbWaitStart == 0) _pbWaitStart = millis();\n'
-            '            uint32_t _pbCap = InBuff.bufferFilled() + InBuff.writeSpace();\n'
-            '            uint32_t _pbGoal = (uint32_t)(((uint64_t)_pbCap * _pbPct) / 100ULL);\n'
-            '            if (_pbGoal > 200000U) _pbGoal = 200000U;\n'
-            '            if ((millis() - _pbWaitStart) < 4500UL && _pbGoal > _pbNeed) _pbNeed = _pbGoal;\n'
-            '        } else { _pbWaitStart = 0; }\n'
-            '    }\n'
-            '    if (((InBuff.bufferFilled() > _pbNeed) || (m_f_allDataReceived)) && !m_f_stream) { // waiting for buffer filled'
+        old_burst = (
+            '    if (m_pwst.availableBytes) {\n'
+            '        m_pwst.writeSpace = min(m_pwst.writeSpace, (uint32_t)InBuff.writeSpace());\n'
+            '        uint8_t* _recPtr = InBuff.getWritePtr();\n'
+            '        int32_t bytesAddedToBuffer = audioFileRead(_recPtr, min(m_pwst.writeSpace, (uint32_t)UINT16_MAX));\n'
+            '\n'
+            '        if (bytesAddedToBuffer > 0) {\n'
+            '            if (audio_raw_stream_chunk) audio_raw_stream_chunk(_recPtr, (size_t)bytesAddedToBuffer);\n'
+            '            m_pwst.writeSpace -= bytesAddedToBuffer;\n'
+            '            if (m_metaint) m_metacount -= bytesAddedToBuffer;\n'
+            '            if (m_f_chunked) m_pwst.chunkSize -= bytesAddedToBuffer;\n'
+            '            InBuff.bytesWritten(bytesAddedToBuffer);\n'
+            '        }\n'
+            '    }'
         )
-        apatched = apatched.replace(old_pb, new_pb)
-        apatched = apatched.replace(old_pb.replace('\n', '\r\n'), new_pb.replace('\n', '\r\n'))
+        new_burst = (
+            '    /*net_burst_patch*/ if (m_pwst.availableBytes) {\n'
+            '        uint32_t _burstTotal = 0;\n'
+            '        for (int _bi = 0; _bi < 8 && _burstTotal < 65536U; ++_bi) {\n'
+            '            uint32_t _ws = (uint32_t)InBuff.writeSpace();\n'
+            '            if (_ws == 0) break;\n'
+            '            if (m_metaint) {\n'
+            '                if (m_metacount == 0) break;\n'
+            '                if (_ws > m_metacount) _ws = m_metacount;\n'
+            '            }\n'
+            '            if (m_f_chunked) {\n'
+            '                if (m_pwst.chunkSize == 0) break;\n'
+            '                if (_ws > m_pwst.chunkSize) _ws = m_pwst.chunkSize;\n'
+            '            }\n'
+            '            uint32_t _req = min(_ws, (uint32_t)UINT16_MAX);\n'
+            '            uint8_t* _recPtr = InBuff.getWritePtr();\n'
+            '            int32_t bytesAddedToBuffer = audioFileRead(_recPtr, _req);\n'
+            '            if (bytesAddedToBuffer > 0) {\n'
+            '                if (audio_raw_stream_chunk) audio_raw_stream_chunk(_recPtr, (size_t)bytesAddedToBuffer);\n'
+            '                if (audio_on_net_rx_bytes) audio_on_net_rx_bytes((uint32_t)bytesAddedToBuffer);\n'
+            '                if (m_metaint) m_metacount -= bytesAddedToBuffer;\n'
+            '                if (m_f_chunked) m_pwst.chunkSize -= bytesAddedToBuffer;\n'
+            '                InBuff.bytesWritten(bytesAddedToBuffer);\n'
+            '                _burstTotal += (uint32_t)bytesAddedToBuffer;\n'
+            '            } else {\n'
+            '                break;\n'
+            '            }\n'
+            '            m_pwst.availableBytes = m_client->available();\n'
+            '            if (!m_pwst.availableBytes) break;\n'
+            '        }\n'
+            '        m_pwst.writeSpace = (uint32_t)InBuff.writeSpace();\n'
+            '    }'
+        )
+        apatched = apatched.replace(old_burst, new_burst)
+        apatched = apatched.replace(old_burst.replace('\n', '\r\n'), new_burst.replace('\n', '\r\n'))
+    # Автопатч audioTask: не спим 1 мс на каждом промежуточном шаге Ogg/FLAC, когда SamplesBuff ниже половины
+    if '/*audio_task_fast_patch*/' not in apatched:
+        old_at = (
+            'void Audio::audioTask() {\n'
+            '    while (m_f_audioTaskIsRunning) {\n'
+            '        vTaskDelay(1 / portTICK_PERIOD_MS); // periodically every x ms\n'
+            '        if (m_f_I2S_init) performAudioTask();\n'
+            '    }\n'
+            '    vTaskDelete(nullptr); // Delete this task\n'
+            '}'
+        )
+        new_at = (
+            'void Audio::audioTask() {\n'
+            '    /*audio_task_fast_patch*/ uint8_t _noDelayBurst = 0;\n'
+            '    while (m_f_audioTaskIsRunning) {\n'
+            '        bool _urgent = (m_f_I2S_init && m_decoder && m_f_stream && SamplesBuff.bufferFilled() < 8192 && InBuff.bufferFilled() >= InBuff.getMaxBlockSize());\n'
+            '        if (_urgent && _noDelayBurst < 4) {\n'
+            '            ++_noDelayBurst;\n'
+            '        } else {\n'
+            '            _noDelayBurst = 0;\n'
+            '            vTaskDelay(1 / portTICK_PERIOD_MS); // periodically every x ms\n'
+            '        }\n'
+            '        if (m_f_I2S_init) performAudioTask();\n'
+            '    }\n'
+            '    vTaskDelete(nullptr); // Delete this task\n'
+            '}'
+        )
+        apatched = apatched.replace(old_at, new_at)
+        apatched = apatched.replace(old_at.replace('\n', '\r\n'), new_at.replace('\n', '\r\n'))
     if apatched != asrc:
         with open(audio_cpp, "w", encoding="utf-8") as f:
             f.write(apatched)
-        print("[platformio_extra] Patched ESP32-audioI2S Audio.cpp (.m4b + safe HTTPS seek + raw_rec + prebuf)")
+        print("[platformio_extra] Patched ESP32-audioI2S Audio.cpp (.m4b + safe HTTPS seek + raw_rec + prebuf v2)")
     else:
         print("[platformio_extra] ESP32-audioI2S Audio.cpp already patched")
+
+# Увеличиваем входной PSRAM-буфер ESP32-audioI2S (Audio.h) с 655 КБ до ~1 МБ (UINT16_MAX * 16)
+# для плавного воспроизведения потокового Ogg-FLAC 1411 kbps и работы на слабом интернете.
+audio_h = os.path.join(
+    env.subst("$PROJECT_LIBDEPS_DIR"),
+    env.subst("$PIOENV"),
+    "ESP32-audioI2S",
+    "src",
+    "Audio.h",
+)
+if os.path.isfile(audio_h):
+    with open(audio_h, "r", encoding="utf-8", errors="replace") as f:
+        hsrc = f.read()
+    hpatched = hsrc.replace(
+        'static constexpr size_t DEFAULT_MAIN_BUFFER_SIZE = UINT16_MAX * 10;',
+        'static constexpr size_t DEFAULT_MAIN_BUFFER_SIZE = UINT16_MAX * 16;',
+    )
+    if hpatched != hsrc:
+        with open(audio_h, "w", encoding="utf-8") as f:
+            f.write(hpatched)
+        print("[platformio_extra] Patched ESP32-audioI2S Audio.h (DEFAULT_MAIN_BUFFER_SIZE -> 1MB)")
+    else:
+        print("[platformio_extra] ESP32-audioI2S Audio.h already patched")
 
 
 include_dirs = [
