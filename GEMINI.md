@@ -15,23 +15,25 @@
 - **ИК-приёмник TSOP4838**: `IR_RECEIVE_PIN=2`. **LED Standby**: `GPIO 47`.
 
 ## 2. Архитектура и файлы
-- **9 режимов (`AppMode`)**: `MODE_RADIO`, `MODE_YANDEX`, `MODE_MAILRU`, `MODE_MP3` (единый SD/USB), `MODE_PODCAST` (Подкасты RSS), `MODE_BOOK` (Книга в ухе), `MODE_LBOOK` (Аудиокниги SD/USB), `MODE_STAROE` (Старое Радио), `MODE_TORRENT` (Торрент через TorrServer Silo/MatriX).
-- `wifi_radio.ino` — основной скетч (явные типы и прототипы вверху файла — не переносить ниже!).
+- **10 аудиорежимов (`AppMode`) + ТВ (`STATE_TV` / `STATE_TV_MENU`) + DLNA**: `MODE_RADIO`, `MODE_YANDEX`, `MODE_MAILRU`, `MODE_MP3` (единый SD/USB), `MODE_PODCAST` (Подкасты RSS), `MODE_BOOK` (Книга в ухе), `MODE_LBOOK` (Аудиокниги SD/USB), `MODE_STAROE` (Старое Радио), `MODE_TORRENT` (Торрент через TorrServer Silo/MatriX), `MODE_MDS` (МДС — прямой эфир + архив `x-c.su/mds/`) + **ТВ (IPTV H.264, `LibAvcS3`, `src/net/iptv_source.h`, `src/net/iptv_clock.h`)**.
+- `wifi_radio.ino` — основной скетч (~770 КБ; явные типы и прототипы вверху файла — не переносить ниже; для правок использовать Python-скрипты).
 - `src/config.h` — пины, тайминги, флаги, лимиты.
-- `src/web_ui.h` — веб-интерфейс в `PROGMEM` (7 вкладок + Настройки + OTA `/api/ota`).
-- `src/net/` — `yandex_music.h`, `mailru_cloud.h`, `knigavuhe_source.h/.cpp`, `local_book_source.h`, `podcast_source.h/.cpp`, `staroe_radio_source.h`, `torrserver_source.h`, `usb_audio_fs.h`.
-- `src/skins/` — `player_skins.h/.cpp` (0, 1, 11, 12 + круговая `drawSkinMarquee`), `cassette_skin.h` (20), `radio_skin.h` (21/22), `book_skin.h`, `podcast_skin.h` (30/31/32).
-- `src/ui/` — `default_stations.h`, `boot_xp.h`, `font_aa_vlw.h`, `screensavers.h`, `screensaver_cover.h`.
-- **Фоновая задача `netBackgroundTask` (Core 1, стек 16384)**: Яндекс, Mail.ru, KnigaVUhe, погода Open-Meteo, обложки; синхронизация через `netMutex` и счётчики поколений.
-- **Экономия DRAM для TLS**: не держать 2 TLS-сессии одновременно (обложки Яндекса и Книги в ухе предзагружаются до `audio.connecttohost()`, погода/обложки откладываются при `freeHeap < 65000 / 55000`); `WiFi.setSleep(false)` включён.
+- `src/web_ui.h` — веб-интерфейс в `PROGMEM` (сжимается в gzip скриптом `platformio_extra.py` → экономия ~264 КБ Flash; 12 плиток 4×3 + Настройки + браузерная проверка OTA).
+- `src/net/` — `yandex_music.h`, `mailru_cloud.h`, `knigavuhe_source.h/.cpp` (с поиском в вебе), `local_book_source.h`, `podcast_source.h/.cpp`, `staroe_radio_source.h`, `torrserver_source.h`, `mds_source.h`, `iptv_source.h`, `iptv_clock.h`, `mqtt_ha.h`, `dlna_client.h`, `radio_recorder.h`, `usb_audio_fs.h`.
+- `src/skins/` — `player_skins.h/.cpp` (0, 1, 11, 12 + круговая `drawSkinMarquee`), `cassette_skin.h` (20), `radio_skin.h` (21/22), `retro_skins.h` (23/24/25), `mds_skin.h` (26), `matrix_skin.h` (27 — «Матрица»), `book_skin.h`, `podcast_skin.h` (30/31/32), `custom_skin.h` (100..104).
+- `src/ui/` — `default_stations.h` (53 живых станции), `boot_xp.h` (шаблонный `CanvasT&` для `480×320`), `font_aa_vlw.h`, `touch_input.h`, `screensavers.h`, `screensaver_cover.h`.
+- **ИК-пульт**: `crankyoldgit/IRremoteESP8266` (64-битные коды, обучение в вебе и на экране, бэкап `ircodes_backup_*.json`).
+- **Облачные логотипы радио**: репозиторий `https://github.com/greenmine2002-svg/radio_logos` (1885 иконок через jsDelivr CDN).
+- **Фоновая задача `netBackgroundTask` (Core 1, стек 16384)**: Яндекс, Mail.ru, KnigaVUhe, МДС, погода (HTTP Open-Meteo / Narodmon / OWM / MQTT), обложки (HTTP Deezer порог `>= 14000` DRAM, HTTPS iTunes `>= 55000`); во время `iptvSource.active` ставится на паузу.
+- **Память в режиме ТВ**: при `enterTvMode()` освобождаются `ym.apiBuf`, `mr.apiBuf`, `coverJpgBuf`, `brandLogoBigSprite` (~743 КБ PSRAM) для `LibAvcS3` + `libfaad` SBR, и восстанавливаются в `exitTvMode()`.
 - **Хранение**: LittleFS (`partitions_16MB.csv`, 7.875 МБ) и NVS (`Preferences`).
 
 ## 3. Сборка и прошивка (PlatformIO + esptool)
-- **Сборка**:
-  - ST7789V: `& "$env:USERPROFILE\.platformio\penv\Scripts\pio.exe" run -e esp32s3`
-  - ILI9341: `& "$env:USERPROFILE\.platformio\penv\Scripts\pio.exe" run -e esp32s3_ili9341`
-  - Бинарники: `C:\pio_build\wifi_radio\<env>\firmware.bin` (`0x10000`) и `firmware.factory.bin` (`0x0000`).
-  - **Внимание**: при переключении окружения PlatformIO может очистить папку соседнего окружения — при сборке релиза копировать первый бинарник во временный staging до сборки второго.
+- **Сборка универсальной прошивки (`esp32s3`)**:
+  - `$env:PLATFORMIO_BUILD_DIR = 'C:\pio_build\wifi_radio_main'; & "$env:USERPROFILE\.platformio\penv\Scripts\pio.exe" run -e esp32s3`
+  - Использовать отдельную `C:\pio_build\wifi_radio_main` (если параллельно в `e:\Arduino\wifi_radio_tv` идёт работа на `C:\pio_build\wifi_radio`).
+  - Бинарники: `C:\pio_build\wifi_radio_main\esp32s3\firmware.bin` (`0x10000`) и `firmware.factory.bin` (`0x0000`).
+  - Текущее потребление `v39.22`: `RAM 37.0%`, `Flash 96.6%` (~142 КБ свободно).
 - **Прошивка по USB (`COM18`)** — только по явному запросу пользователя («шей»):
   - Обязательно в UTF-8 (`chcp 65001`, `$env:PYTHONIOENCODING='utf-8'`, `$env:PYTHONUTF8='1'`), иначе esptool падает на progress bar.
   - Строго **`--flash-mode dio --flash-size 16MB`** (никогда не `qio` — иначе boot loop!).
@@ -53,4 +55,4 @@
 ## 6. Планы / хотелки на `v39.23`
 - **Видео с флешки (microSD / USB) + ПК-конвертер**: воспроизведение локальных `.ts` (MPEG-TS: H.264 Baseline `320×180`/`320×240`, 12–15 FPS, звук AAC/MP3) на базе встроенного `LibAvcS3` (без Wi-Fi — выше FPS и стабильность) + простая ПК-утилита на `ffmpeg` для конвертации любых `.mp4`/`.mkv`/`.avi` в готовый `.ts` под ESP32-S3.
 - **Оптимизация Flash (`IRremoteESP8266`)**: отключить неиспользуемые протоколы кондиционеров флагами в `platformio.ini` (освободит ~150–250 КБ Flash).
-- **Обучение ИК-пульта в веб-интерфейсе** (если не войдёт в финал `v39.22`).
+- **Поиск/добавление более лёгких источников ТВ (240p/180p H.264)** по отзывам с 4PDA.
