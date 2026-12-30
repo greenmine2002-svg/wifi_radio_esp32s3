@@ -56,6 +56,16 @@ public:
     if (!mtx_) mtx_ = xSemaphoreCreateMutex();
   }
 
+  void setWeatherTopic(const String& t) {
+    String nt = t;
+    nt.trim();
+    if (mtx_) xSemaphoreTake(mtx_, portMAX_DELAY);
+    bool changed = (weatherTopic_ != nt);
+    weatherTopic_ = nt;
+    if (changed && connected && weatherTopic_.length() > 0) weatherSubPending_ = true;
+    if (mtx_) xSemaphoreGive(mtx_);
+  }
+
   void setConfig(const MqttConfig& newCfg) {
     if (mtx_) xSemaphoreTake(mtx_, portMAX_DELAY);
     cfg = newCfg;
@@ -148,6 +158,16 @@ public:
       }
     }
 
+    // Подписка на внешний топик погоды, если его изменили на лету
+    String pendingWt;
+    if (mtx_) xSemaphoreTake(mtx_, portMAX_DELAY);
+    if (weatherSubPending_ && weatherTopic_.length() > 0) {
+      pendingWt = weatherTopic_;
+      weatherSubPending_ = false;
+    }
+    if (mtx_) xSemaphoreGive(mtx_);
+    if (pendingWt.length() > 0) subscribe_(pendingWt);
+
     // Чтение входящих пакетов без блокировки
     readIncoming_(localCfg);
     if (!cli_.connected()) {
@@ -197,6 +217,8 @@ private:
   SemaphoreHandle_t mtx_ = nullptr;
   MqttStateSnap snap_;
   std::vector<MqttCmdItem> cmdQueue_;
+  String weatherTopic_ = "";
+  bool weatherSubPending_ = false;
   bool reconnectNow_ = false;
   bool stateDirty_   = false;
   uint16_t pktId_    = 1;
@@ -355,6 +377,12 @@ private:
 
     publish_(willTopic, "online", true);
     subscribe_(c.baseTopic + "/cmd/#");
+    String wt;
+    if (mtx_) xSemaphoreTake(mtx_, portMAX_DELAY);
+    wt = weatherTopic_;
+    weatherSubPending_ = false;
+    if (mtx_) xSemaphoreGive(mtx_);
+    if (wt.length() > 0) subscribe_(wt);
 
     if (c.haDiscovery) {
       publishHaDiscovery_(c, s);
@@ -426,7 +454,17 @@ private:
             for (size_t i = pOff; i < remLen; ++i) payload += (char)buf[i];
           }
           String prefix = c.baseTopic + "/cmd/";
-          if (topic.startsWith(prefix)) {
+          String wt;
+          if (mtx_) xSemaphoreTake(mtx_, portMAX_DELAY);
+          wt = weatherTopic_;
+          if (mtx_) xSemaphoreGive(mtx_);
+          if (wt.length() > 0 && topic == wt) {
+            if (mtx_) xSemaphoreTake(mtx_, portMAX_DELAY);
+            if (cmdQueue_.size() < 12) {
+              cmdQueue_.push_back({ "__weather", payload });
+            }
+            if (mtx_) xSemaphoreGive(mtx_);
+          } else if (topic.startsWith(prefix)) {
             String sub = topic.substring(prefix.length());
             if (mtx_) xSemaphoreTake(mtx_, portMAX_DELAY);
             if (cmdQueue_.size() < 12) {

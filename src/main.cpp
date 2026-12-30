@@ -11,7 +11,8 @@
 #include <USBHost.h>
 #include <USBHostMSC.h>
 #include <USBMSCFS.h>
-#include <IRremote.hpp>
+#include <IRrecv.h>
+#include <IRutils.h>
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <LovyanGFX.hpp>

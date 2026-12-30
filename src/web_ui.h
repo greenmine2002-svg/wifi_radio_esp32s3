@@ -1124,6 +1124,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <button id="tabStaroe" onclick="openTab('staroe')"><span class="tab-dot"></span>Старое радио</button>
       <button id="tabTorrent" onclick="openTab('torrent')"><span class="tab-dot"></span>Торрент</button>
       <button id="tabMds" onclick="openTab('mds')"><span class="tab-dot"></span>МДС</button>
+      <button id="tabTv" onclick="openTab('tv')"><span class="tab-dot"></span>📺 ТВ</button>
       <button id="tabSettings" onclick="setSettingsView()">Настройки</button>
     </div>
   </div>
@@ -1386,6 +1387,35 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     </div>
   </div>
 
+  <!-- ИНТЕРНЕТ-ТВ (IPTV H.264) -->
+  <div id="tvCard" class="card" style="display:none; background:linear-gradient(180deg,#0f1b2e 0%,#0b1322 100%); border-color:#264a78;">
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+      <h2 style="margin:0; color:#7dd3fc;">📺 Интернет-ТВ (IPTV H.264)</h2>
+      <div style="display:flex; gap:6px;">
+        <button class="del" id="tvStopBtn" style="display:none;" onclick="tvStop()">⏹ Выйти из ТВ</button>
+        <button class="sec-btn" onclick="tvResetDefaults()" title="Вернуть 22 заводских канала РФ">↩ Заводские</button>
+      </div>
+    </div>
+    <div id="tvStatusLine" class="card-desc" style="margin-bottom:8px;">Прямой приём HLS (MPEG-TS + H.264 + I²S AAC) прямо на ESP32-S3 без серверов.</div>
+    <div style="background:rgba(251,191,36,0.09); border:1px solid rgba(251,191,36,0.32); border-radius:9px; padding:8px 10px; margin-bottom:10px; font-size:0.78rem; color:#fde68a; line-height:1.4;">
+      ⚡ <b>Нагрузка на CPU:</b> в режиме ТВ оба ядра ESP32-S3 заняты декодированием видео H.264 (~100%), поэтому веб-интерфейс может отвечать с задержкой. Для мгновенного переключения каналов, громкости и выхода используйте <b>энкодер, кнопки, тачскрин или ИК-пульт</b> (OK — список каналов, долгое OK — выход).
+    </div>
+    <div id="tvChannelsBox" style="max-height:360px; overflow-y:auto; margin-bottom:12px;"></div>
+    <details style="border-top:1px solid #22385c; padding-top:8px;">
+      <summary style="cursor:pointer; color:#7dd3fc; font-weight:600; font-size:0.86rem;">➕ Добавить свой канал (.m3u8)</summary>
+      <div style="background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.28); border-radius:9px; padding:8px 10px; margin-top:8px; font-size:0.77rem; color:#bae6fd; line-height:1.42;">
+        💡 <b>Требования к своему потоку:</b> HLS <code>.m3u8</code> (MPEG-TS), видео <b>H.264 (AVC1)</b>, звук <b>AAC / MP3</b>.<br>
+        • Оптимально: разрешение до <b>480×270</b> (или мастер-плейлист <code>variant.m3u8</code> — плеер сам выберет младший профиль) и битрейт до <b>~500 кбит/с</b> (сегмент ≤ 520 КБ).<br>
+        • Потоки <b>720p/1080p</b>, кодек <b>H.265/HEVC</b> и высокий битрейт ESP32-S3 не потянет (будет 1–2 FPS или пропуск сегментов). Потоки меньшего разрешения (например, 240p/180p) пойдут ещё плавнее.
+      </div>
+      <div style="display:flex; flex-direction:column; gap:8px; margin-top:8px;">
+        <input type="text" id="tvAddName" placeholder="Название канала">
+        <input type="text" id="tvAddUrl" placeholder="https://.../playlist.m3u8">
+        <button class="ok" onclick="tvAddChannel()">Добавить канал</button>
+      </div>
+    </details>
+  </div>
+
   <!-- РАЗДЕЛ НАСТРОЕК -->
   <div id="settingsPanel" style="display:none;">
     <div class="card">
@@ -1410,12 +1440,37 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     <!-- 1.6. ПОГОДА И ВРЕМЯ -->
     <div class="card" id="weatherTimeCard">
       <details>
-        <summary><span>🌤 Погода и время</span><span class="st-url">▼</span></summary>
-        <div style="margin-top:10px; display:flex; flex-direction:column; gap:10px;">
-          <div class="row">
-            <input type="text" id="cityInput" placeholder="Город (например: Липецк)">
-            <button onclick="saveCity()">Сохранить</button>
+        <summary><span>🌤 Погода и время</span><span class="st-url" id="weatherSummaryBadge">▼</span></summary>
+        <div style="margin-top:10px; display:flex; flex-direction:column; gap:8px;">
+          <div id="weatherLiveInfo" class="hint" style="background:#0c1729; border:1px solid #22385c; border-radius:8px; padding:7px 10px; color:#bae6fd; font-size:0.84rem;">Погода: загрузка...</div>
+          <div class="setting-row"><span>Источник погоды</span>
+            <select id="weatherProv" class="source-screensaver-select" onchange="onWeatherProvChange()">
+              <option value="0">Open-Meteo (HTTP, без ключа)</option>
+              <option value="1">Народный мониторинг (narodmon.ru)</option>
+              <option value="2">OpenWeatherMap (HTTP, API-ключ)</option>
+              <option value="3">MQTT датчик (Home Assistant)</option>
+            </select>
           </div>
+          <div class="row" style="gap:6px;">
+            <input type="text" id="cityInput" placeholder="Город (например: Воронеж)" onkeydown="if(event.key==='Enter')searchWeatherCity()">
+            <button class="sec-btn" style="flex:0 0 auto; padding:6px 10px;" onclick="searchWeatherCity()" title="Найти город и точные координаты">🔍 Найти</button>
+          </div>
+          <div id="citySearchResults" style="display:none; background:#0c1729; border:1px solid #2a4570; border-radius:8px; padding:4px; max-height:170px; overflow-y:auto;"></div>
+          <div class="row" style="gap:6px;">
+            <input type="text" id="weatherLatIn" placeholder="Широта (lat)" style="flex:1;">
+            <input type="text" id="weatherLonIn" placeholder="Долгота (lon)" style="flex:1;">
+            <button class="sec-btn" style="flex:0 0 auto; padding:6px 9px;" onclick="detectBrowserCoords()" title="Определить мои координаты">📍</button>
+          </div>
+          <div id="weatherNarodRow" class="row" style="display:none; gap:6px;">
+            <input type="text" id="weatherSensorIn" placeholder="ID датчика Narodmon (напр. 32068)" style="flex:1;">
+          </div>
+          <div id="weatherKeyRow" class="row" style="display:none; gap:6px;">
+            <input type="password" id="weatherKeyIn" placeholder="API-ключ (Narodmon / OpenWeatherMap)" style="flex:1;">
+          </div>
+          <div id="weatherMqttRow" class="row" style="display:none; gap:6px;">
+            <input type="text" id="weatherMqttIn" placeholder="MQTT топик температуры (напр. home/outdoor/temp)" style="flex:1;">
+          </div>
+          <button class="ok" onclick="saveWeatherPro()">💾 Сохранить погоду и обновить</button>
           <div class="setting-group">
             <div class="setting-row"><span>Часовой пояс</span>
               <select id="tzPreset" class="source-screensaver-select" onchange="onTzPresetChange()">
@@ -1451,6 +1506,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
         <summary><span>📡 ИК-пульт (обучение и коды)</span><span class="st-url" id="irLearnBadge">▼</span></summary>
         <div style="margin-top:10px; display:flex; flex-direction:column; gap:8px;">
           <div class="hint" id="irLearnHint">Нажмите «🎯 Обучить» напротив нужного действия, затем нажмите кнопку на пульте (15 с). Удобно для Headless / без экрана.</div>
+          <div id="irLastSeen" class="hint" style="background:#0c1729;border:1px solid #1e3354;border-radius:7px;padding:5px 8px;font-family:monospace;color:#7dd3fc;">Последний сигнал: —</div>
           <div id="irLearnBanner" style="display:none; padding:8px 10px; border-radius:8px; background:#231b05; border:1px solid #eab308; color:#fde047; font-size:12px; align-items:center; justify-content:space-between; gap:8px;">
             <span id="irLearnBannerText">🎯 Нажмите кнопку на пульте...</span>
             <button class="sec-btn" style="padding:4px 10px; min-height:28px;" onclick="cancelIrLearn()">Отмена</button>
@@ -1535,16 +1591,16 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <details>
         <summary><span>Скины источников и меню</span><span class="st-url">▼</span></summary>
         <div class="setting-list" style="margin-top:10px;">
-          <div class="setting-row"><span>Радио</span><select id="skinRadio" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="21">Ретро-радио (зелёный)</option><option value="22">Ретро-радио (янтарный)</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Как в JRadio</option></select></div>
-          <div class="setting-row"><span>Яндекс Музыка</span><select id="skinYandex" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Как в JRadio</option></select></div>
-          <div class="setting-row"><span>Облако Mail.ru</span><select id="skinMailru" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Как в JRadio</option></select></div>
-          <div class="setting-row"><span>Музыка (SD / USB)</span><select id="skinSd" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Winamp original</option></select></div>
-          <div class="setting-row"><span>Подкасты</span><select id="skinUsb" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="30">On-Air Studio</option><option value="31">Broadcast Console</option><option value="32">Minimal Dark</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="255">Книжный скин</option></select></div>
-          <div class="setting-row"><span>Книга в ухе</span><select id="skinBook" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Книжный скин</option><option value="30">On-Air Studio</option><option value="31">Broadcast Console</option><option value="32">Minimal Dark</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option></select></div>
-          <div class="setting-row"><span>Аудиокниги (SD/USB)</span><select id="skinLbook" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Книжный скин</option><option value="30">On-Air Studio</option><option value="31">Broadcast Console</option><option value="32">Minimal Dark</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option></select></div>
-          <div class="setting-row"><span>Старое Радио</span><select id="skinStaroe" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option></select></div>
-          <div class="setting-row"><span>Торрент (TorrServer)</span><select id="skinTorrent" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option></select></div>
-          <div class="setting-row"><span>МДС (Модель для сборки)</span><select id="skinMds" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="26">🌌 МДС Кибер-Орбита</option><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option></select></div>
+          <div class="setting-row"><span>Радио</span><select id="skinRadio" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="21">Ретро-радио (зелёный)</option><option value="22">Ретро-радио (янтарный)</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="27">🟩 Матрица</option><option value="255">Как в JRadio</option></select></div>
+          <div class="setting-row"><span>Яндекс Музыка</span><select id="skinYandex" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="27">🟩 Матрица</option><option value="255">Как в JRadio</option></select></div>
+          <div class="setting-row"><span>Облако Mail.ru</span><select id="skinMailru" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="27">🟩 Матрица</option><option value="255">Как в JRadio</option></select></div>
+          <div class="setting-row"><span>Музыка (SD / USB)</span><select id="skinSd" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="27">🟩 Матрица</option><option value="255">Winamp original</option></select></div>
+          <div class="setting-row"><span>Подкасты</span><select id="skinUsb" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="30">On-Air Studio</option><option value="31">Broadcast Console</option><option value="32">Minimal Dark</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="27">🟩 Матрица</option><option value="255">Книжный скин</option></select></div>
+          <div class="setting-row"><span>Книга в ухе</span><select id="skinBook" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Книжный скин</option><option value="30">On-Air Studio</option><option value="31">Broadcast Console</option><option value="32">Minimal Dark</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="27">🟩 Матрица</option></select></div>
+          <div class="setting-row"><span>Аудиокниги (SD/USB)</span><select id="skinLbook" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Книжный скин</option><option value="30">On-Air Studio</option><option value="31">Broadcast Console</option><option value="32">Minimal Dark</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="27">🟩 Матрица</option></select></div>
+          <div class="setting-row"><span>Старое Радио</span><select id="skinStaroe" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="27">🟩 Матрица</option><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option></select></div>
+          <div class="setting-row"><span>Торрент (TorrServer)</span><select id="skinTorrent" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="27">🟩 Матрица</option></select></div>
+          <div class="setting-row"><span>МДС (Модель для сборки)</span><select id="skinMds" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="26">🌌 МДС Кибер-Орбита</option><option value="0">Skin 0 — классика</option><option value="1">Skin 1 — спектр</option><option value="11">Winamp 2 — VU</option><option value="12">Winamp 3 — VU</option><option value="20">Кассета</option><option value="23">Балтика-52 (6Е5С)</option><option value="24">ВЭФ / Спидола</option><option value="25">Звезда-54 (6Е5С)</option><option value="27">🟩 Матрица</option></select></div>
           <div class="setting-row"><span>Меню выбора источника</span><select id="menuStyle" class="source-screensaver-select" onchange="saveDeviceSettings()"><option value="0">Классический (старый)</option><option value="1">Hi-Fi Карусель</option><option value="2">Glass Neon 3×3</option><option value="3">Banner + Dock</option></select></div>
         </div>
         <div style="margin-top:12px; padding-top:10px; border-top:1px solid #22385c;">
@@ -1824,6 +1880,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
             <label class="pin-chk"><input type="checkbox" id="bkShelves" checked> 📚 Полки (Книги / Подкасты / Старое Радио)</label>
             <label class="pin-chk"><input type="checkbox" id="bkAccounts"> 🔑 Аккаунты (токен Яндекса, ссылка Mail.ru)</label>
             <label class="pin-chk"><input type="checkbox" id="bkPins" checked> 🔌 Пины и дисплей (GPIO)</label>
+            <label class="pin-chk"><input type="checkbox" id="bkIr" checked> 📡 ИК-пульт (коды кнопок)</label>
           </div>
           <div class="row" style="gap:8px;">
             <button class="play" style="flex:1; min-height:44px;" onclick="exportBackupJson()">⬇ Сохранить бэкап</button>
@@ -1841,7 +1898,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
 
     <div class="card">
       <details>
-        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.21</span></summary>
+        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.22</span></summary>
         <div class="form-group" style="margin-top:11px;">
           <div style="padding:10px; border-radius:10px; background:#0b172a; border:1px solid #22385c; margin-bottom:10px;">
             <div style="font-weight:600; color:#7dd3fc; margin-bottom:6px;">☁ Обновление по воздуху (GitHub)</div>
@@ -2104,6 +2161,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
         <input type="file" id="radioPlaylistFile" accept=".m3u,.m3u8,.pls,.txt,.csv,.json" style="display:none;" onchange="importRadioPlaylist(this)">
         <button class="sec-btn" onclick="document.getElementById('radioPlaylistFile').click()">📂 Загрузить плейлист (.m3u / .pls / .txt)</button>
         <button class="sec-btn" onclick="exportRadioPlaylist()">⬇ Экспорт .m3u</button>
+        <button class="sec-btn" onclick="resetDefaultStations()">↩ Заводские</button>
         <button class="sec-btn" style="color:#feb2b2; border-color:rgba(245,101,101,0.45);" onclick="clearAllStations()">🗑 Очистить все</button>
       </div>
       <label style="display:flex; align-items:center; gap:6px; font-size:0.82rem; color:#9fb3c8; cursor:pointer;">
@@ -2268,12 +2326,19 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       </div>
     </div>
 
-    <!-- Добавление книги по ссылке -->
+    <!-- Поиск по knigavuhe.org или добавление по ссылке -->
     <div class="book-add-row">
-      <input type="text" id="bookUrlInput" placeholder="https://knigavuhe.org/book/..." onkeydown="if(event.key==='Enter')bookOpenUrl()">
-      <button class="ok" id="bookOpenBtn" onclick="bookOpenUrl()">Открыть</button>
+      <input type="text" id="bookUrlInput" placeholder="Поиск книги, автора или ссылка knigavuhe.org/book/..." onkeydown="if(event.key==='Enter')bookSmartSubmit()">
+      <button class="ok" id="bookOpenBtn" onclick="bookSmartSubmit()">🔍 Найти</button>
     </div>
-    <div id="bookStatusMsg" class="book-status-line">Вставьте ссылку с knigavuhe.org — книга добавится на полку и начнёт воспроизведение</div>
+    <div id="bookStatusMsg" class="book-status-line">Введите название книги / автора для поиска на knigavuhe.org или вставьте прямую ссылку</div>
+    <div id="bookSearchWrap" style="display:none; margin:8px 0 10px; background:#1c1610; border:1px solid #4a3b28; border-radius:10px; padding:8px;">
+      <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
+        <span id="bookSearchHead" style="font-size:0.82rem; font-weight:600; color:#e6c07b;">Результаты поиска</span>
+        <button class="sec-btn" style="padding:2px 8px; min-height:24px; font-size:0.75rem;" onclick="closeBookSearch()">✕ Закрыть</button>
+      </div>
+      <div id="bookSearchResults" class="scroll-list" style="max-height:310px;"></div>
+    </div>
 
     <!-- Книжная полка (с ESP) -->
     <div class="book-shelf-head">
@@ -2400,6 +2465,7 @@ function openTab(m) {
   if (m === 'yandex') lastYmSig = '';
   if (m === 'mailru') mrLastVer = -1;
   if (m === 'mp3' || m === 'usb') sdLastVer = -1;
+  if (m === 'tv') loadTvList();
   fetchState();
 }
 
@@ -2496,8 +2562,9 @@ let loadedBackupObj = null;
 async function exportBackupJson() {
   const msg = $('bkStatusMsg');
   const wantUi = $('bkUi').checked, wantSt = $('bkStations').checked,
-        wantSh = $('bkShelves').checked, wantAcc = $('bkAccounts').checked, wantPins = $('bkPins').checked;
-  if (!wantUi && !wantSt && !wantSh && !wantAcc && !wantPins) {
+        wantSh = $('bkShelves').checked, wantAcc = $('bkAccounts').checked,
+        wantPins = $('bkPins').checked, wantIr = $('bkIr') && $('bkIr').checked;
+  if (!wantUi && !wantSt && !wantSh && !wantAcc && !wantPins && !wantIr) {
     if (msg) msg.textContent = 'Отметьте хотя бы один раздел для сохранения.';
     return;
   }
@@ -2536,14 +2603,28 @@ async function exportBackupJson() {
       const r = await fetch('/api/pins');
       if (r.ok) out.pins = await r.json();
     }
+    if (wantIr) {
+      const r = await fetch('/api/ir/state');
+      if (r.ok) {
+        const ir = await r.json();
+        out.irKeys = (ir.keys || []).filter(k => k.valid && k.code).map(k => ({
+          idx: k.idx, name: k.name, proto: k.proto, protoName: k.protoName || '', code: k.code
+        }));
+      }
+    }
     const parts = [];
     if (wantSt)   parts.push('playList');
     if (wantSh)   parts.push('bookList');
     if (wantPins) parts.push('gpio');
     if (wantUi)   parts.push('options');
     if (wantAcc)  parts.push('token');
-    const prefix = (wantUi && wantSt && wantSh && wantAcc && wantPins) ? 'all' : parts.join('_');
-    const fileName = `${prefix}_radio_backup_${new Date().toISOString().slice(0,10)}.json`;
+    if (wantIr)   parts.push('ircodes');
+    const allSel = (wantUi && wantSt && wantSh && wantAcc && wantPins && wantIr);
+    const onlyIr = (wantIr && !wantUi && !wantSt && !wantSh && !wantAcc && !wantPins);
+    const dateStr = new Date().toISOString().slice(0,10);
+    const fileName = onlyIr
+      ? `ircodes_backup_${dateStr}.json`
+      : `${allSel ? 'all' : parts.join('_')}_radio_backup_${dateStr}.json`;
     const blob = new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -2564,18 +2645,21 @@ function previewBackupFile(inp) {
       const obj = JSON.parse(String(rd.result || '{}'));
       loadedBackupObj = obj;
       const hasUi = !!obj.ui, hasSt = (obj.stationsTxt !== undefined),
-            hasSh = !!obj.shelves, hasAcc = !!obj.accounts, hasPins = !!obj.pins;
+            hasSh = !!obj.shelves, hasAcc = !!obj.accounts, hasPins = !!obj.pins,
+            hasIr = Array.isArray(obj.irKeys) && obj.irKeys.length > 0;
       $('bkUi').checked = hasUi;
       $('bkStations').checked = hasSt;
       $('bkShelves').checked = hasSh;
       $('bkAccounts').checked = hasAcc;
       $('bkPins').checked = hasPins;
+      if ($('bkIr')) $('bkIr').checked = hasIr;
       const found = [];
       if (hasUi) found.push('Интерфейс');
       if (hasSt) found.push('Станции');
       if (hasSh) found.push('Полки');
       if (hasAcc) found.push('Аккаунты');
       if (hasPins) found.push('Пины');
+      if (hasIr) found.push('ИК-пульт (' + obj.irKeys.length + ')');
       $('bkFileInfo').textContent = found.length
         ? ('Файл «' + f.name + '» — найдено: ' + found.join(', ') + '. Снимите галочки с лишнего и нажмите «Восстановить».')
         : 'В файле не найдено знакомых разделов бэкапа.';
@@ -2627,6 +2711,13 @@ async function applyBackupRestore() {
       if (obj.accounts.ymToken) await fetch('/api/ym/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'token=' + encodeURIComponent(obj.accounts.ymToken) });
       if (obj.accounts.mrLink) await fetch('/api/mr/link', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'url=' + encodeURIComponent(obj.accounts.mrLink) });
       done.push('Аккаунты');
+    }
+    if ($('bkIr') && $('bkIr').checked && Array.isArray(obj.irKeys) && obj.irKeys.length) {
+      const lines = obj.irKeys.filter(k => k && k.code).map(k => `${k.idx}|${k.proto || 0}|${k.code}`).join('\n');
+      if (lines) {
+        await fetch('/api/ir/import', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'data=' + encodeURIComponent(lines) });
+        done.push('ИК-пульт');
+      }
     }
     if ($('bkPins').checked && obj.pins) {
       await fetch('/api/pins', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obj.pins) });
@@ -2992,7 +3083,7 @@ function renderRadioList(force) {
       ? `<span style="display:inline-block;padding:1px 6px;border-radius:5px;background:#1a3152;color:#7dd3fc;font-size:0.7rem;font-weight:600;">${escapeHtml(st.genre)}</span>`
       : '';
     const logoImg = st.logo
-      ? `<img src="/api/station/logo?h=${escapeHtml(st.logo)}&v=${lastStationsVer}_${logoCacheBust}" alt="" style="width:32px;height:32px;border-radius:7px;object-fit:cover;flex-shrink:0;background:#0b1424;border:1px solid #22385c;" onerror="this.style.display='none'">`
+      ? `<img src="/api/station/logo?h=${escapeHtml(st.logo)}&v=${lastStationsVer}_${logoCacheBust}" loading="lazy" decoding="async" alt="" style="width:32px;height:32px;border-radius:7px;object-fit:cover;flex-shrink:0;background:#0b1424;border:1px solid #22385c;" onerror="this.style.display='none'">`
       : '';
     const rowStyle = isPlaying
       ? 'padding:7px 6px 7px 8px; min-height:44px; border-left:3px solid #38bdf8; background:rgba(56,189,248,0.08); border-radius:8px; margin:2px 0;'
@@ -3262,7 +3353,8 @@ function setPauseBtnState(btnId, paused) {
 function scheduleNextPoll(delay) {
   if (pollTimer) clearTimeout(pollTimer);
   if (document.hidden) return;
-  pollTimer = setTimeout(fetchState, delay || 3000);
+  const effDelay = window._tvActive ? Math.max(delay || 3000, 8000) : (delay || 3000);
+  pollTimer = setTimeout(fetchState, effDelay);
 }
 
 document.addEventListener('visibilitychange', () => {
@@ -3314,7 +3406,8 @@ async function fetchState() {
       ['tabLbook', 'lbook', 'active'],
       ['tabStaroe', 'staroe', 'active-ym'],
       ['tabTorrent', 'torrent', 'active'],
-      ['tabMds', 'mds', 'active']
+      ['tabMds', 'mds', 'active'],
+      ['tabTv', 'tv', 'active']
     ];
     const specialView = settingsView || pinsView;
     tabMap.forEach(([id, modeKey, activeCls]) => {
@@ -3382,6 +3475,29 @@ async function fetchState() {
     $('weatherBadge').textContent = wIcon + ' ' + data.city + ': ' + (data.weatherOk ? data.temp : '--°C');
     if (!cityEdited && document.activeElement !== $('cityInput')) {
       $('cityInput').value = data.city || '';
+      if ($('weatherLatIn') && document.activeElement !== $('weatherLatIn') && data.weatherLat !== undefined) $('weatherLatIn').value = Number(data.weatherLat).toFixed(4);
+      if ($('weatherLonIn') && document.activeElement !== $('weatherLonIn') && data.weatherLon !== undefined) $('weatherLonIn').value = Number(data.weatherLon).toFixed(4);
+      if ($('weatherProv') && document.activeElement !== $('weatherProv') && data.weatherProv !== undefined) {
+        $('weatherProv').value = String(data.weatherProv);
+        onWeatherProvChange();
+      }
+      if ($('weatherSensorIn') && document.activeElement !== $('weatherSensorIn')) $('weatherSensorIn').value = data.weatherSensor ? String(data.weatherSensor) : '';
+      if ($('weatherMqttIn') && document.activeElement !== $('weatherMqttIn')) $('weatherMqttIn').value = data.weatherMqttTopic || '';
+      if ($('weatherKeyIn') && document.activeElement !== $('weatherKeyIn')) {
+        $('weatherKeyIn').placeholder = data.weatherHasKey ? '•••••••• (ключ сохранён)' : 'API-ключ (Narodmon / OpenWeatherMap)';
+      }
+    }
+    if ($('weatherLiveInfo')) {
+      if (data.weatherOk) {
+        const parts = [(data.city ? data.city + ': ' : '') + (data.temp || '--')];
+        if (data.weatherPres > 0) parts.push(data.weatherPres + ' мм');
+        if (data.weatherHum >= 0) parts.push(data.weatherHum + '%');
+        if (data.weatherWind >= 0) parts.push(Math.round(data.weatherWind) + ' м/с');
+        $('weatherLiveInfo').textContent = '🌤 ' + parts.join(' · ');
+        if ($('weatherSummaryBadge')) $('weatherSummaryBadge').textContent = data.temp || '▼';
+      } else {
+        $('weatherLiveInfo').textContent = '🌤 Погода: ожидание обновления...';
+      }
     }
 
     $('stName').textContent = data.standby ? 'ЖДУЩИЙ РЕЖИМ' : data.station;
@@ -3582,6 +3698,8 @@ async function fetchState() {
     if ($('staroeCard')) $('staroeCard').style.display = (!specialView && vStaroe) ? 'block' : 'none';
     if ($('torrentCard')) $('torrentCard').style.display = (!specialView && vTorrent) ? 'block' : 'none';
     if ($('mdsCard')) $('mdsCard').style.display = (!specialView && vMds) ? 'block' : 'none';
+    if ($('tvCard')) $('tvCard').style.display = (!specialView && viewMode === 'tv') ? 'block' : 'none';
+    if (!specialView && viewMode === 'tv') loadTvList();
 
     $('btnActivateRadio').style.display = (data.standby || activeMode !== 'radio')   ? 'inline-block' : 'none';
     $('btnActivateYm').style.display    = (data.standby || activeMode !== 'yandex')  ? 'inline-block' : 'none';
@@ -4263,12 +4381,82 @@ async function ymToggleFav(idx, val) {
 }
 
 // General / Radio / Weather / Wi-Fi
-async function saveCity() {
-  const city = $('cityInput').value.trim();
-  if (!city) return alert('Введите название города');
+function onWeatherProvChange() {
+  const pv = parseInt($('weatherProv')?.value || '0', 10);
+  if ($('weatherNarodRow')) $('weatherNarodRow').style.display = (pv === 1) ? 'flex' : 'none';
+  if ($('weatherKeyRow'))   $('weatherKeyRow').style.display   = (pv === 1 || pv === 2) ? 'flex' : 'none';
+  if ($('weatherMqttRow'))  $('weatherMqttRow').style.display  = (pv === 3) ? 'flex' : 'none';
+}
+async function searchWeatherCity() {
+  const q = ($('cityInput')?.value || '').trim();
+  if (q.length < 2) return alert('Введите минимум 2 буквы названия города');
+  const box = $('citySearchResults');
+  if (box) { box.style.display = 'block'; box.innerHTML = '<div class="card-desc" style="padding:6px;">Ищу город...</div>'; }
+  try {
+    const r = await fetch('https://geocoding-api.open-meteo.com/v1/search?name=' + encodeURIComponent(q) + '&count=5&language=ru&format=json');
+    const d = await r.json();
+    const res = Array.isArray(d.results) ? d.results : [];
+    if (!res.length) {
+      if (box) box.innerHTML = '<div class="card-desc" style="padding:6px;color:#fca5a5;">Город не найден</div>';
+      return;
+    }
+    window._geoRes = res;
+    if (box) {
+      box.innerHTML = res.map((it, i) => {
+        const sub = [it.admin1, it.country].filter(Boolean).join(', ');
+        return `<div style="padding:6px 8px;cursor:pointer;border-bottom:1px solid #1e3354;font-size:0.84rem;" onclick="pickWeatherCity(${i})">
+          <b>${escapeHtml(it.name)}</b>${sub ? ` <span style="color:#94a3b8;">(${escapeHtml(sub)})</span>` : ''}
+          <div style="font-size:0.74rem;color:#7dd3fc;">${Number(it.latitude).toFixed(4)}, ${Number(it.longitude).toFixed(4)}</div>
+        </div>`;
+      }).join('');
+    }
+  } catch (_) {
+    if (box) box.innerHTML = '<div class="card-desc" style="padding:6px;color:#fca5a5;">Нет доступа к geocoding-api</div>';
+  }
+}
+function pickWeatherCity(idx) {
+  const it = window._geoRes && window._geoRes[idx];
+  if (!it) return;
+  cityEdited = true;
+  if ($('cityInput')) $('cityInput').value = it.name || '';
+  if ($('weatherLatIn')) $('weatherLatIn').value = Number(it.latitude).toFixed(4);
+  if ($('weatherLonIn')) $('weatherLonIn').value = Number(it.longitude).toFixed(4);
+  if ($('citySearchResults')) $('citySearchResults').style.display = 'none';
+}
+function detectBrowserCoords() {
+  if (!navigator.geolocation) return alert('Геолокация недоступна в этом браузере (на HTTP браузеры часто требуют ручной поиск города)');
+  navigator.geolocation.getCurrentPosition(
+    pos => {
+      cityEdited = true;
+      if ($('weatherLatIn')) $('weatherLatIn').value = pos.coords.latitude.toFixed(4);
+      if ($('weatherLonIn')) $('weatherLonIn').value = pos.coords.longitude.toFixed(4);
+    },
+    () => alert('Браузер заблокировал геолокацию (для http:// используйте кнопку «🔍 Найти» рядом с городом)')
+  );
+}
+async function saveWeatherPro() {
+  const b = new URLSearchParams();
+  const city = ($('cityInput')?.value || '').trim();
+  const lat = ($('weatherLatIn')?.value || '').trim().replace(',', '.');
+  const lon = ($('weatherLonIn')?.value || '').trim().replace(',', '.');
+  const prov = $('weatherProv')?.value || '0';
+  const sensor = ($('weatherSensorIn')?.value || '').trim();
+  const key = ($('weatherKeyIn')?.value || '').trim();
+  const mqttTopic = ($('weatherMqttIn')?.value || '').trim();
+  if (city) b.set('city', city);
+  if (lat && lon && !isNaN(parseFloat(lat)) && !isNaN(parseFloat(lon))) { b.set('lat', lat); b.set('lon', lon); }
+  b.set('prov', prov);
+  b.set('sensor', sensor || '0');
+  if (key) b.set('key', key);
+  b.set('mqttTopic', mqttTopic);
   cityEdited = false;
-  await fetch(`/api/city?name=${encodeURIComponent(city)}`, { method: 'POST' });
-  setTimeout(fetchState, 700);
+  if ($('weatherKeyIn')) $('weatherKeyIn').value = '';
+  if ($('weatherLiveInfo')) $('weatherLiveInfo').textContent = '🌤 Обновляю погоду...';
+  await fetch('/api/weather', { method: 'POST', body: b });
+  setTimeout(fetchState, 1200);
+}
+async function saveCity() {
+  return saveWeatherPro();
 }
 async function addStation(suffix) {
   const sfx = suffix || '';
@@ -4458,9 +4646,103 @@ async function onStationLogoFilePicked(inp) {
     renderRadioList(true);
   }
 }
-async function findAndUploadLogoForStation(idx) {
+const RU_LOGO_CDN_BASES = [
+  'https://cdn.jsdelivr.net/gh/greenmine2002-svg/radio_logos@main',
+  'https://raw.githubusercontent.com/greenmine2002-svg/radio_logos/main'
+];
+let ruLogoIndexCache = null;
+let ruLogoBaseActive = RU_LOGO_CDN_BASES[0];
+
+function normRuLogoName(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\b\d{2,3}[.,]\d\s*(fm|фм|мгц|mhz)?\b/gi, ' ')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+async function loadRuLogoIndex() {
+  if (ruLogoIndexCache) return ruLogoIndexCache;
+  for (const base of RU_LOGO_CDN_BASES) {
+    try {
+      const r = await fetch(base + '/index.json', { cache: 'force-cache' });
+      if (r.ok) {
+        const j = await r.json();
+        if (j && j.n) {
+          ruLogoIndexCache = j;
+          ruLogoBaseActive = base;
+          return ruLogoIndexCache;
+        }
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+function matchRuLogoId(idxData, name, url) {
+  if (!idxData || !idxData.n) return null;
+  const nMap = idxData.n;
+  const hMap = idxData.h || {};
+  // 1. По хосту / пути потока
+  if (url) {
+    try {
+      const u = new URL(url);
+      const host = (u.hostname || '').toLowerCase();
+      const seg = (u.pathname || '').replace(/^\/+/, '').split('/')[0].toLowerCase();
+      if (host && seg && hMap[host + '/' + seg]) return hMap[host + '/' + seg];
+      if (host && hMap[host]) return hMap[host];
+    } catch (_) {}
+  }
+  // 2. По нормализованному названию (точное, без «радио », по первым словам)
+  const nn = normRuLogoName(name);
+  if (!nn) return null;
+  if (nMap[nn]) return nMap[nn];
+  const noRadio = nn.replace(/^радио\s+/, '').trim();
+  if (noRadio && nMap[noRadio]) return nMap[noRadio];
+  const words = noRadio.split(' ').filter(Boolean);
+  if (words.length >= 2) {
+    const w2 = words.slice(0, 2).join(' ');
+    if (nMap[w2]) return nMap[w2];
+  }
+  // 3. Поиск по вхождению (только для названий длиной >= 4)
+  if (noRadio.length >= 4) {
+    for (const k of Object.keys(nMap)) {
+      if (k === noRadio || (k.length >= 4 && (noRadio.includes(k) || k.includes(noRadio)))) {
+        return nMap[k];
+      }
+    }
+  }
+  return null;
+}
+async function findAndUploadLogoForStation(idx, batchSilent = false) {
   const st = radioCache[idx];
   if (!st) return false;
+  // Приоритет 1: Облачная база российских логотипов (GitHub + jsDelivr CDN, 128x128 JPEG)
+  try {
+    const ruIdx = await loadRuLogoIndex();
+    const logoId = matchRuLogoId(ruIdx, st.name, st.url);
+    if (logoId) {
+      for (const base of [ruLogoBaseActive, ...RU_LOGO_CDN_BASES.filter(b => b !== ruLogoBaseActive)]) {
+        try {
+          const r = await fetch(`${base}/logos/${encodeURIComponent(logoId)}.jpg`, { cache: 'force-cache' });
+          if (r.ok) {
+            const blob = await r.blob();
+            if (blob && blob.size > 200 && await uploadLogoBlobToEsp(blob, 'id=' + idx)) {
+              if (!batchSilent) {
+                logoCacheBust = Date.now();
+                lastStationsVer = -1;
+                lastRadioSig = '';
+                fetchState();
+              }
+              return true;
+            }
+          }
+        } catch (_) {}
+      }
+    }
+  } catch (_) {}
+  // Приоритет 2: Radio Browser
   const mirrors = [
     'https://de1.api.radio-browser.info',
     'https://fi1.api.radio-browser.info',
@@ -4486,10 +4768,12 @@ async function findAndUploadLogoForStation(idx) {
       if (it.favicon && it.favicon.startsWith('http')) {
         try {
           if (await uploadLogoFromUrlToEsp(it.favicon, 'id=' + idx)) {
-            logoCacheBust = Date.now();
-            lastStationsVer = -1;
-            lastRadioSig = '';
-            fetchState();
+            if (!batchSilent) {
+              logoCacheBust = Date.now();
+              lastStationsVer = -1;
+              lastRadioSig = '';
+              fetchState();
+            }
             return true;
           }
         } catch (_) {}
@@ -4498,17 +4782,38 @@ async function findAndUploadLogoForStation(idx) {
   }
   return false;
 }
+let logoBatchBusy = false;
 async function autoMatchAllLogos(btn) {
-  if (!radioCache.length) return;
-  if (!confirm(`Подобрать логотипы через Radio Browser для всех станций (${radioCache.length} шт.)?`)) return;
+  if (!radioCache.length || logoBatchBusy) return;
+  const missing = radioCache.filter(s => !s.logo).length;
+  const onlyMissing = (missing > 0 && missing < radioCache.length);
+  const msg = onlyMissing
+    ? `Подобрать недостающие логотипы (${missing} из ${radioCache.length} шт.)?`
+    : `Подобрать логотипы для всех станций (${radioCache.length} шт.)?`;
+  if (!confirm(msg)) return;
+  logoBatchBusy = true;
   const orig = btn ? btn.textContent : '';
   let okCnt = 0;
-  for (let i = 0; i < radioCache.length; i++) {
-    if (btn) btn.textContent = `✨ ${i + 1}/${radioCache.length}`;
-    if (await findAndUploadLogoForStation(i)) okCnt++;
+  try {
+    await loadRuLogoIndex();
+    for (let i = 0; i < radioCache.length; i++) {
+      if (onlyMissing && radioCache[i].logo) continue;
+      if (btn) btn.textContent = `✨ ${i + 1}/${radioCache.length}`;
+      if (await findAndUploadLogoForStation(i, true)) {
+        okCnt++;
+        // Бережная пауза между записями в LittleFS, чтобы не перегружать ESP32 и звук
+        await new Promise(r => setTimeout(r, 140));
+      }
+    }
+  } finally {
+    logoBatchBusy = false;
+    if (btn) btn.textContent = orig;
+    logoCacheBust = Date.now();
+    lastStationsVer = -1;
+    lastRadioSig = '';
+    fetchState();
   }
-  if (btn) btn.textContent = orig;
-  alert(`Готово! Загружено логотипов: ${okCnt} из ${radioCache.length}`);
+  alert(`Готово! Загружено логотипов: ${okCnt} из ${onlyMissing ? missing : radioCache.length}`);
 }
 async function setStationGenre(idx, g) {
   const st = radioCache[idx];
@@ -4577,6 +4882,16 @@ async function moveStation(idx, dir) {
 async function delStation(idx) {
   await fetch(`/api/del?id=${idx}`, { method: 'POST' });
   lastRadioSig = '';
+  fetchState();
+}
+async function resetDefaultStations() {
+  if (!confirm('Заменить текущий список радиостанций на заводской (53 проверенные станции)?')) return;
+  const stEl = $('radioImportStatus');
+  if (stEl) stEl.textContent = 'Загружаю заводской список...';
+  const r = await fetch('/api/stations/reset', { method: 'POST' });
+  lastStationsVer = -1;
+  lastRadioSig = '';
+  if (stEl) stEl.textContent = r.ok ? 'Заводской список станций восстановлен!' : 'Ошибка сброса списка.';
   fetchState();
 }
 async function clearAllStations() {
@@ -4669,8 +4984,32 @@ async function importRadioPlaylist(input) {
         if (!/https?:\/\//i.test(line)) continue;
 
         let name = '', url = '', genre = '', fav = false;
+        // 10-колоночный формат radionet_stations_all.csv:
+        // id,title,country_id,country_name,city,style_id,style_name,frequency,url,logo_id
+        if (!line.includes('\t') && line.includes(',')) {
+          const cp = line.split(',');
+          if (cp.length >= 9 && /^\d+$/.test(cp[0].trim()) && /https?:\/\//i.test(cp[8])) {
+            name = cp[1].trim().replace(/^["']|["']$/g, '');
+            const gRaw = (cp[6] || '').trim().replace(/^["']|["']$/g, '');
+            if (gRaw && !/^style_\d+$/i.test(gRaw) && gRaw !== 'General/Talk') genre = gRaw;
+            const rawUrls = cp[8].trim().replace(/^["']|["']$/g, '');
+            const candidates = rawUrls.split('&').map(part => {
+              const p = part.trim();
+              const hashIdx = p.indexOf('#');
+              if (hashIdx > 0 && /^\d+$/.test(p.slice(0, hashIdx))) {
+                return { br: parseInt(p.slice(0, hashIdx), 10) || 0, u: p.slice(hashIdx + 1).trim() };
+              }
+              return { br: 128, u: p };
+            }).filter(x => /^https?:\/\//i.test(x.u));
+            if (candidates.length) {
+              // Выбираем оптимальный битрейт 128..192 (или ближайший <= 256)
+              const pref = candidates.filter(x => x.br >= 96 && x.br <= 256).sort((a, b) => Math.abs(a.br - 160) - Math.abs(b.br - 160));
+              url = (pref[0] || candidates[0]).u;
+            }
+          }
+        }
         // 5-колоночный формат ёRadio: Name \t URL \t ovol \t genre \t fav
-        if (line.includes('\t')) {
+        if (!url && line.includes('\t')) {
           const tp = line.split('\t').map(p => p.trim());
           if (tp.length >= 4 && /^https?:\/\//i.test(tp[1])) {
             name = tp[0];
@@ -4915,6 +5254,81 @@ function updateBookNowUi(data) {
   if (bookShelfData.length && viewMode === 'book') renderBookShelf(bookShelfData);
 }
 
+let bookSearchPollTimer = null;
+function closeBookSearch() {
+  if (bookSearchPollTimer) { clearTimeout(bookSearchPollTimer); bookSearchPollTimer = null; }
+  if ($('bookSearchWrap')) $('bookSearchWrap').style.display = 'none';
+}
+function bookSmartSubmit() {
+  const input = $('bookUrlInput');
+  const val = (input ? input.value : '').trim();
+  if (!val) return setBookStatus('Введите название книги, автора или ссылку knigavuhe.org/book/...', 'err');
+  if (/^https?:\/\//i.test(val) || /knigavuhe\.org\/book\//i.test(val)) {
+    closeBookSearch();
+    bookOpenUrl(val);
+  } else {
+    searchKnigaVUhe(val);
+  }
+}
+async function searchKnigaVUhe(query, pollCount = 0) {
+  const q = (query || '').trim();
+  if (q.length < 2) return setBookStatus('Введите минимум 2 символа для поиска', 'err');
+  if (pollCount === 0) {
+    if (bookSearchPollTimer) { clearTimeout(bookSearchPollTimer); bookSearchPollTimer = null; }
+    setBookStatus('Ищу на knigavuhe.org: «' + q + '»…', 'busy');
+    if ($('bookSearchWrap')) $('bookSearchWrap').style.display = 'block';
+    if ($('bookSearchHead')) $('bookSearchHead').textContent = '🔍 Поиск: «' + q + '»…';
+    if ($('bookSearchResults')) $('bookSearchResults').innerHTML = '<div class="card-desc" style="padding:10px;">Загрузка результатов с knigavuhe.org…</div>';
+  }
+  try {
+    const r = await fetch('/api/book/search?q=' + encodeURIComponent(q), { cache: 'no-store' });
+    const d = await r.json();
+    if (d.busy) {
+      if (pollCount < 22) {
+        bookSearchPollTimer = setTimeout(() => searchKnigaVUhe(q, pollCount + 1), 650);
+      } else {
+        setBookStatus('Поиск занял слишком много времени — попробуйте ещё раз', 'err');
+      }
+      return;
+    }
+    if (!d.ok) {
+      const err = d.err || 'Ошибка поиска на knigavuhe.org';
+      setBookStatus(err, 'err');
+      if ($('bookSearchResults')) $('bookSearchResults').innerHTML = `<div class="card-desc" style="padding:10px;color:#fca5a5;">${escapeHtml(err)}</div>`;
+      return;
+    }
+    const items = Array.isArray(d.items) ? d.items : [];
+    if ($('bookSearchHead')) $('bookSearchHead').textContent = `Найдено книг: ${items.length}`;
+    if (!items.length) {
+      setBookStatus('По запросу «' + q + '» ничего не найдено', 'err');
+      if ($('bookSearchResults')) $('bookSearchResults').innerHTML = '<div class="card-desc" style="padding:10px;">Ничего не найдено. Попробуйте другое название или автора.</div>';
+      return;
+    }
+    setBookStatus(`Найдено ${items.length} книг — нажмите «▶ Слушать»`, 'ok');
+    window._bookSearchItems = items;
+    $('bookSearchResults').innerHTML = items.map((it, i) => {
+      const cov = it.cover
+        ? `<img src="${escapeHtml(it.cover)}" loading="lazy" style="width:44px;height:62px;object-fit:cover;border-radius:6px;flex:0 0 44px;border:1px solid #4a3b28;" onerror="this.style.display='none'">`
+        : `<div style="width:44px;height:62px;border-radius:6px;flex:0 0 44px;background:#2a2117;display:flex;align-items:center;justify-content:center;font-size:20px;">📖</div>`;
+      const meta = [it.author, it.reader ? ('🎙 ' + it.reader) : '', it.dur ? ('⏱ ' + it.dur) : ''].filter(Boolean).join(' · ');
+      return `<div class="book-card-row" style="display:flex;align-items:center;gap:10px;padding:7px 6px;border-bottom:1px solid #2b2218;">
+        ${cov}
+        <div style="flex:1;min-width:0;">
+          <div style="font-weight:600;color:#f3dfc1;font-size:0.88rem;line-height:1.25;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;">${escapeHtml(it.title)}</div>
+          ${meta ? `<div style="font-size:0.75rem;color:#b5a389;margin-top:3px;line-height:1.3;">${escapeHtml(meta)}</div>` : ''}
+        </div>
+        <button class="ok" style="flex:0 0 auto;padding:6px 10px;min-height:34px;font-size:0.8rem;" onclick="pickBookSearchItem(${i})">▶</button>
+      </div>`;
+    }).join('');
+  } catch (e) {
+    setBookStatus('Ошибка связи при поиске', 'err');
+  }
+}
+function pickBookSearchItem(idx) {
+  const it = window._bookSearchItems && window._bookSearchItems[idx];
+  if (!it || !it.url) return;
+  bookOpenUrl(it.url);
+}
 async function bookOpenUrl(url) {
   const input = $('bookUrlInput');
   const u = (url || (input ? input.value.trim() : '')).trim();
@@ -5689,10 +6103,47 @@ async function torrCancelDl() {
   if ($('torrMsg')) $('torrMsg').textContent = 'Останавливаю загрузку...';
 }
 
+function cmpFwVer(a, b) {
+  const pa = String(a || '').replace(/^v/i, '').split('.').map(x => parseInt(x, 10) || 0);
+  const pb = String(b || '').replace(/^v/i, '').split('.').map(x => parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const da = pa[i] || 0, db = pb[i] || 0;
+    if (da !== db) return da - db;
+  }
+  return 0;
+}
 async function checkCloudOta() {
   if ($('ghOtaStatus')) $('ghOtaStatus').textContent = 'Проверяю GitHub Releases...';
-  await fetch('/api/ota/check', { method: 'POST' });
-  setTimeout(fetchState, 2500);
+  try {
+    const r = await fetch('https://api.github.com/repos/greenmine2002-svg/wifi_radio_esp32s3/releases/latest', {
+      headers: { 'Accept': 'application/vnd.github+json' },
+      cache: 'no-store'
+    });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const rel = await r.json();
+    const tag = String(rel.tag_name || '').trim();
+    const assets = Array.isArray(rel.assets) ? rel.assets : [];
+    const otaAsset = assets.find(a => /_(ota|app)\.bin$/i.test(a.name || ''))
+                  || assets.find(a => /\.bin$/i.test(a.name || '') && !/factory/i.test(a.name || ''));
+    const curVer = (window.lastState && window.lastState.fw) ? window.lastState.fw : '';
+    const avail = !!(tag && otaAsset && otaAsset.browser_download_url && (!curVer || cmpFwVer(tag, curVer) > 0));
+    const b = new URLSearchParams();
+    b.set('ver', tag);
+    b.set('url', otaAsset ? (otaAsset.browser_download_url || '') : '');
+    b.set('avail', avail ? '1' : '0');
+    await fetch('/api/ota/check', { method: 'POST', body: b });
+    if ($('ghOtaStatus')) {
+      $('ghOtaStatus').textContent = avail
+        ? ('Доступна новая версия: ' + tag)
+        : ('Установлена актуальная версия (' + (curVer || tag) + ')');
+    }
+    fetchState();
+    return;
+  } catch (e) {
+    // Фоллбек на проверку самой ESP32, если у браузера нет выхода в GitHub
+    await fetch('/api/ota/check', { method: 'POST' });
+    setTimeout(fetchState, 2500);
+  }
 }
 async function startCloudOta() {
   if (!confirm('Скачать и установить новую прошивку с GitHub? Радио перезагрузится автоматически.')) return;
@@ -6089,6 +6540,7 @@ async function loadIrLearn() {
     const d = await r.json();
     const learned = (d.keys || []).filter(k => k.valid).length;
     if (badge) badge.textContent = d.enabled ? (learned + '/' + (d.keys ? d.keys.length : 0) + ' ▼') : 'Выкл ▼';
+    if ($('irLastSeen')) $('irLastSeen').textContent = 'Последний сигнал: ' + (d.lastSeen || '— (нажмите любую кнопку на пульте)');
     if (!d.enabled) {
       list.innerHTML = '<div class="hint" style="color:#fca5a5;">ИК-приёмник отключён. Включите его во вкладке «Пины и дисплей (GPIO)».</div>';
       stopIrLearnPoll();
@@ -6107,7 +6559,7 @@ async function loadIrLearn() {
     list.innerHTML = (d.keys || []).map(k => {
       const active = d.learning && d.learnIdx === k.idx;
       const codeStr = k.valid
-        ? ('P' + k.proto + ' A:0x' + k.addr.toString(16).toUpperCase() + ' C:0x' + k.cmd.toString(16).toUpperCase())
+        ? ((k.protoName || ('P' + k.proto)) + ' · 0x' + String(k.code || '').toUpperCase())
         : 'не задана';
       return `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 8px;border-radius:7px;background:${active ? '#2b2208' : '#0b172a'};border:1px solid ${active ? '#eab308' : '#1e3354'};">` +
         `<div style="min-width:0;flex:1;"><div style="font-size:12px;font-weight:600;color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(k.name)}</div>` +
@@ -6224,6 +6676,65 @@ async function deleteCustomSkin(slot) {
   if (!confirm('Удалить скин из Слота #' + (slot + 1) + '?')) return;
   await fetch('/api/skins/del?slot=' + slot, { method: 'POST' });
   loadCustomSkins();
+}
+
+async function loadTvList() {
+  try {
+    const r = await fetch('/api/tv/list', { cache: 'no-store' });
+    if (!r.ok) return;
+    const d = await r.json();
+    window._tvActive = !!d.active;
+    if ($('tvStopBtn')) $('tvStopBtn').style.display = d.active ? 'inline-flex' : 'none';
+    if ($('tvStatusLine')) {
+      $('tvStatusLine').textContent = d.active
+        ? ('▶ В эфире: ' + (d.channels[d.cur] ? d.channels[d.cur].name : '') +
+           (d.w ? ` (${d.w}×${d.h}, ${d.fps} fps` : ' (') +
+           ` · звук: ${d.srvReady ? 'OK' : 'подкл.'} · дек ${d.decMs || 0}мс)` +
+           (d.w ? '' : ' — ' + (d.status || 'загрузка...')))
+        : 'Нажмите на любой канал — видео H.264 пойдёт на экран ESP32, звук на I²S ЦАП.';
+    }
+    const box = $('tvChannelsBox');
+    if (box && Array.isArray(d.channels)) {
+      box.innerHTML = d.channels.map((c, i) => {
+        const on = d.active && d.cur === i;
+        return `<div class="station-item" style="${on ? 'border-left:3px solid #38bdf8;background:rgba(56,189,248,0.1);border-radius:8px;padding:7px 8px;' : 'padding:7px 4px;'}">` +
+          `<div onclick="tvPlay(${i})" style="flex:1;cursor:pointer;min-width:0;"><div class="st-name">${i + 1}. ${escapeHtml(c.name)}${on ? ' <span class="active-badge">●</span>' : ''}</div></div>` +
+          `<button class="play" style="min-height:32px;padding:0 10px;" onclick="tvPlay(${i})">▶</button>` +
+          `<button class="del" style="min-height:32px;padding:0 8px;margin-left:4px;" onclick="tvDel(${i})" title="Удалить">✕</button></div>`;
+      }).join('') || '<div class="card-desc">Список каналов пуст</div>';
+    }
+  } catch (_) {}
+}
+async function tvPlay(idx) {
+  window._tvActive = true;
+  await fetch('/api/tv/play?idx=' + idx, { method: 'POST' });
+  setTimeout(loadTvList, 900);
+}
+async function tvStop() {
+  window._tvActive = false;
+  await fetch('/api/tv/stop', { method: 'POST' });
+  setTimeout(() => { loadTvList(); fetchState(); }, 400);
+}
+async function tvAddChannel() {
+  const name = ($('tvAddName') ? $('tvAddName').value.trim() : '');
+  const url  = ($('tvAddUrl') ? $('tvAddUrl').value.trim() : '');
+  if (!name || !url) { alert('Введите название и ссылку .m3u8'); return; }
+  const b = new URLSearchParams({ name, url });
+  const r = await fetch('/api/tv/add', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: b.toString() });
+  if (!r.ok) { alert('Ошибка добавления'); return; }
+  if ($('tvAddName')) $('tvAddName').value = '';
+  if ($('tvAddUrl')) $('tvAddUrl').value = '';
+  loadTvList();
+}
+async function tvDel(idx) {
+  if (!confirm('Удалить канал?')) return;
+  await fetch('/api/tv/del?idx=' + idx, { method: 'POST' });
+  loadTvList();
+}
+async function tvResetDefaults() {
+  if (!confirm('Сбросить список на 22 федеральных канала РФ?')) return;
+  await fetch('/api/tv/reset', { method: 'POST' });
+  loadTvList();
 }
 
 fetchState();

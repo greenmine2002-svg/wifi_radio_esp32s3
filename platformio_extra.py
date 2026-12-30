@@ -239,12 +239,53 @@ if os.path.isfile(audio_cpp):
         )
         apatched = apatched.replace(old_at, new_at)
         apatched = apatched.replace(old_at.replace('\n', '\r\n'), new_at.replace('\n', '\r\n'))
+    # Позиция сжатого потока после декодирования и длина очереди PCM до I2S (точная A/V-синхронизация IPTV)
+    if '/*tv_audio_clock*/' not in apatched:
+        anchor = '            m_audioDataReadPtr += m_pad.bytesDecoded;'
+        if apatched.count(anchor) == 1:
+            apatched = apatched.replace(
+                '#include "Audio.h"',
+                '#include "Audio.h"\nextern "C" __attribute__((weak)) void tv_audio_clock(uint32_t, uint32_t, uint32_t); /*tv_audio_clock*/',
+                1,
+            )
+            apatched = apatched.replace(anchor, anchor + '''
+            if (isStream() && tv_audio_clock && m_i2s_items.sampleRate) {
+                uint32_t pending = SamplesBuff.bufferFilled() / 2 + settings.DMA_DESC_NUM * settings.DMA_FRAME_NUM;
+                tv_audio_clock(m_audioDataReadPtr, pending, m_i2s_items.sampleRate);
+            }''')
     if apatched != asrc:
         with open(audio_cpp, "w", encoding="utf-8") as f:
             f.write(apatched)
-        print("[platformio_extra] Patched ESP32-audioI2S Audio.cpp (.m4b + safe HTTPS seek + raw_rec + prebuf v2)")
+        print("[platformio_extra] Patched ESP32-audioI2S Audio.cpp (.m4b + safe HTTPS seek + raw_rec + prebuf v2 + tv_audio_clock)")
     else:
         print("[platformio_extra] ESP32-audioI2S Audio.cpp already patched")
+
+# Отключаем Parametric Stereo (PS_DEC) в libfaad: на ESP32-S3 ps_decode() падает
+# с StoreProhibited на HE-AAC потоках IPTV -> без PS_DEC декодируется стабильно.
+aac_settings_h = os.path.join(
+    env.subst("$PROJECT_LIBDEPS_DIR"),
+    env.subst("$PIOENV"),
+    "ESP32-audioI2S",
+    "src",
+    "aac_decoder",
+    "libfaad",
+    "aac_settings.h",
+)
+if os.path.isfile(aac_settings_h):
+    with open(aac_settings_h, "r", encoding="utf-8", errors="replace") as f:
+        ssrc = f.read()
+    spatched = ssrc
+    if "/*ps_dec_off_patch*/" not in spatched:
+        spatched = spatched.replace(
+            "#define PS_DEC // Allow decoding of PS (Parametric Stereo) profile AAC",
+            "// #define PS_DEC  /*ps_dec_off_patch*/ (off: libfaad ps_decode crashes on ESP32-S3)",
+        )
+    if spatched != ssrc:
+        with open(aac_settings_h, "w", encoding="utf-8") as f:
+            f.write(spatched)
+        print("[platformio_extra] Patched libfaad aac_settings.h: PS_DEC disabled")
+    else:
+        print("[platformio_extra] libfaad aac_settings.h already patched (PS_DEC disabled)")
 
 # Увеличиваем входной PSRAM-буфер ESP32-audioI2S (Audio.h) с 655 КБ до ~1 МБ (UINT16_MAX * 16)
 # для плавного воспроизведения потокового Ogg-FLAC 1411 kbps и работы на слабом интернете.
@@ -291,5 +332,58 @@ if not os.path.isdir(soc_register_dir):
     raise RuntimeError("PlatformIO could not locate the ESP32-S3 register headers")
 
 include_dirs.append(soc_register_dir)
+
+# =========================================================================
+# Gzip-сжатие src/web_ui.h на этапе сборки (~320 КБ -> ~70 КБ Flash!)
+# =========================================================================
+import gzip
+import re
+
+build_dir = env.subst("$BUILD_DIR")
+os.makedirs(build_dir, exist_ok=True)
+include_dirs.append(build_dir)
+
+web_ui_src = os.path.join(env.subst("$PROJECT_DIR"), "src", "web_ui.h")
+web_ui_gz_out = os.path.join(build_dir, "web_ui_gz.h")
+if os.path.isfile(web_ui_src):
+    with open(web_ui_src, "r", encoding="utf-8") as f:
+        wtext = f.read()
+    m_ap = re.search(r'const\s+char\s+AP_PORTAL_HTML\[\]\s+PROGMEM\s*=\s*R"rawliteral\((.*?)\)rawliteral"\s*;', wtext, re.S)
+    m_idx = re.search(r'const\s+char\s+INDEX_HTML\[\]\s+PROGMEM\s*=\s*R"rawliteral\((.*?)\)rawliteral"\s*;', wtext, re.S)
+    if m_ap and m_idx:
+        ap_raw = m_ap.group(1).encode("utf-8")
+        idx_raw = m_idx.group(1).encode("utf-8")
+        ap_gz = gzip.compress(ap_raw, compresslevel=9, mtime=0)
+        idx_gz = gzip.compress(idx_raw, compresslevel=9, mtime=0)
+
+        def fmt_arr(name, data):
+            lines = [f"static const uint8_t {name}[] PROGMEM = {{"]
+            for i in range(0, len(data), 16):
+                chunk = ", ".join(f"0x{b:02x}" for b in data[i:i+16])
+                lines.append(f"  {chunk},")
+            lines.append("};")
+            lines.append(f"static const size_t {name}_LEN = {len(data)};")
+            return "\n".join(lines)
+
+        out_hdr = (
+            "#pragma once\n"
+            "#include <pgmspace.h>\n"
+            "#include <stddef.h>\n"
+            "#include <stdint.h>\n"
+            "#define WEB_UI_GZIP 1\n\n"
+            + fmt_arr("AP_PORTAL_HTML_GZ", ap_gz) + "\n\n"
+            + fmt_arr("INDEX_HTML_GZ", idx_gz) + "\n"
+        )
+        prev_hdr = None
+        if os.path.isfile(web_ui_gz_out):
+            with open(web_ui_gz_out, "r", encoding="utf-8") as f:
+                prev_hdr = f.read()
+        if prev_hdr != out_hdr:
+            with open(web_ui_gz_out, "w", encoding="utf-8") as f:
+                f.write(out_hdr)
+        saved_kb = (len(ap_raw) + len(idx_raw) - len(ap_gz) - len(idx_gz)) / 1024.0
+        print(f"[platformio_extra] web_ui.h gzipped: {(len(ap_raw)+len(idx_raw))/1024:.1f} KB -> {(len(ap_gz)+len(idx_gz))/1024:.1f} KB (saved {saved_kb:.1f} KB Flash)")
+    else:
+        print("[platformio_extra] WARNING: Could not parse AP_PORTAL_HTML / INDEX_HTML from src/web_ui.h")
 
 env.AppendUnique(CPPPATH=include_dirs)

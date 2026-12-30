@@ -242,6 +242,7 @@ bool KnigaVUhSource::loadBook(const String& bookUrl, bool resumeFromShelf, bool 
     std::vector<BookChapter> newChapters;
 
     bool ok = parsePlaylistFromHtml(html, len, newChapters, &newAuthor, &newReader, &newCover);
+    bool isBlocked = (!ok || newChapters.empty()) && (strstr(html, "book_blocked") != nullptr);
     free(html);
 
     if (ok && !newChapters.empty()) {
@@ -262,7 +263,7 @@ bool KnigaVUhSource::loadBook(const String& bookUrl, bool resumeFromShelf, bool 
         return true;
     }
 
-    _lastError = "Не найдены главы на странице";
+    _lastError = isBlocked ? "Ограничено правообладателем" : "Не найдены главы на странице";
     return false;
 }
 
@@ -706,4 +707,129 @@ String KnigaVUhSource::decodeHtmlEntities(const String& src) {
     s.replace("&ndash;", "–");
     s.replace("&hellip;", "…");
     return s;
+}
+
+static String urlEncodeUtf8(const String& s) {
+    String out;
+    out.reserve(s.length() * 2);
+    static const char hex[] = "0123456789ABCDEF";
+    for (size_t i = 0; i < s.length(); ++i) {
+        uint8_t c = (uint8_t)s[i];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
+            out += (char)c;
+        } else if (c == ' ') {
+            out += '+';
+        } else {
+            out += '%';
+            out += hex[c >> 4];
+            out += hex[c & 0x0F];
+        }
+    }
+    return out;
+}
+
+static String extractBetweenPtr(const char* start, const char* end, const char* openTag, const char* closeTag) {
+    const char* p = strstr(start, openTag);
+    if (!p || p >= end) return "";
+    p += strlen(openTag);
+    const char* q = strstr(p, closeTag);
+    if (!q || q > end) return "";
+    String out;
+    out.reserve((size_t)(q - p));
+    while (p < q) out += *p++;
+    out.trim();
+    return out;
+}
+
+bool KnigaVUhSource::searchBooks(const String& query,
+                                 std::vector<BookSearchItem>& outItems,
+                                 size_t maxResults) {
+    outItems.clear();
+    String q = query;
+    q.trim();
+    if (q.length() < 2) {
+        _lastError = "Слишком короткий запрос";
+        return false;
+    }
+    if (ESP.getFreeHeap() < 46000) {
+        _lastError = "Мало DRAM — поставьте паузу на время поиска";
+        return false;
+    }
+    String url = String(BASE_URL) + "/search/?q=" + urlEncodeUtf8(q);
+    char* html = nullptr;
+    size_t htmlLen = 0;
+    if (!fetchHtml(url, html, htmlLen) || !html || htmlLen == 0) {
+        if (html) free(html);
+        if (_lastError.length() == 0) _lastError = "Не удалось загрузить поиск knigavuhe.org";
+        return false;
+    }
+
+    const char* cur = html;
+    const char* htmlEnd = html + htmlLen;
+    while (cur < htmlEnd && outItems.size() < maxResults) {
+        const char* itemStart = strstr(cur, "<div class=\"bookitem\"");
+        if (!itemStart || itemStart >= htmlEnd) break;
+        const char* nextItem = strstr(itemStart + 21, "<div class=\"bookitem\"");
+        const char* itemEnd = (nextItem && nextItem < htmlEnd) ? nextItem : htmlEnd;
+
+        BookSearchItem it;
+        String relHref = extractBetweenPtr(itemStart, itemEnd, "class=\"bookitem_cover\" href=\"", "\"");
+        if (relHref.length() == 0) {
+            relHref = extractBetweenPtr(itemStart, itemEnd, "href=\"/book/", "\"");
+            if (relHref.length() > 0) relHref = "/book/" + relHref;
+        }
+        if (relHref.startsWith("/book/")) {
+            it.url = String(BASE_URL) + relHref;
+        } else if (relHref.startsWith("http")) {
+            it.url = relHref;
+        }
+
+        const char* imgTag = strstr(itemStart, "bookitem_cover_img");
+        if (imgTag && imgTag < itemEnd) {
+            const char* imgEnd = strchr(imgTag, '>');
+            if (!imgEnd || imgEnd > itemEnd) imgEnd = itemEnd;
+            it.coverUrl = extractBetweenPtr(imgTag, imgEnd, "src=\"", "\"");
+            it.title = decodeHtmlEntities(extractBetweenPtr(imgTag, imgEnd, "alt=\"", "\""));
+        }
+
+        const char* authPos = strstr(itemStart, "href=\"/author/");
+        if (authPos && authPos < itemEnd) {
+            const char* gt = strchr(authPos, '>');
+            if (gt && gt < itemEnd) {
+                const char* closeA = strstr(gt + 1, "</a>");
+                if (closeA && closeA < itemEnd) {
+                    String a;
+                    for (const char* p = gt + 1; p < closeA; ++p) a += *p;
+                    a.trim();
+                    it.author = decodeHtmlEntities(a);
+                }
+            }
+        }
+
+        const char* rdrPos = strstr(itemStart, "href=\"/reader/");
+        if (rdrPos && rdrPos < itemEnd) {
+            const char* gt = strchr(rdrPos, '>');
+            if (gt && gt < itemEnd) {
+                const char* closeA = strstr(gt + 1, "</a>");
+                if (closeA && closeA < itemEnd) {
+                    String r;
+                    for (const char* p = gt + 1; p < closeA; ++p) r += *p;
+                    r.trim();
+                    it.reader = decodeHtmlEntities(r);
+                }
+            }
+        }
+
+        it.duration = decodeHtmlEntities(extractBetweenPtr(itemStart, itemEnd, "bookitem_meta_time\">", "</span>"));
+
+        if (it.url.length() > 0 && it.title.length() > 0) {
+            outItems.push_back(std::move(it));
+        }
+        cur = itemEnd;
+    }
+
+    free(html);
+    _lastError = "";
+    return true;
 }

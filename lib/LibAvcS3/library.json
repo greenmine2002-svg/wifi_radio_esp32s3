@@ -1,0 +1,16 @@
+{
+  "name": "LibAvcS3",
+  "version": "1.0.0",
+  "description": "Android/Ittiam libavc H.264 decoder (Apache 2.0) ported for ESP32-S3",
+  "build": {
+    "flags": [
+      "-O3",
+      "-Wno-unused-variable",
+      "-Wno-unused-but-set-variable",
+      "-Wno-sign-compare",
+      "-Wno-maybe-uninitialized",
+      "-Wno-misleading-indentation",
+      "-Wno-format"
+    ]
+  }
+}

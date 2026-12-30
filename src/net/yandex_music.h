@@ -85,6 +85,9 @@ public:
     loadToken();
     return (apiBuf != nullptr);
   }
+  void releaseApiBuf() {
+    if (apiBuf) { free(apiBuf); apiBuf = nullptr; }
+  }
 
   int localFavCount = 0;
 
@@ -698,6 +701,7 @@ private:
 
   int apiRequest(const char* method, const String& url, const char* body, const char* contentType, size_t& outLen) {
     outLen = 0;
+    if (!apiBuf) apiBuf = (char*)ps_malloc(API_BUF_SIZE);
     if (!apiBuf) return -1;
 
     WiFiClientSecure client;

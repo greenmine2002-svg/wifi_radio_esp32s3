@@ -24,6 +24,15 @@ struct BookshelfEntry {
     uint32_t bytePos = 0;
 };
 
+struct BookSearchItem {
+    String title;
+    String author;
+    String reader;
+    String duration;
+    String url;
+    String coverUrl;
+};
+
 class KnigaVUhSource {
 public:
     // Инициализация LittleFS и загрузка «Книжной полки»
@@ -41,6 +50,11 @@ public:
     bool fetchChaptersList(const String& bookUrl,
                            std::vector<BookChapter>& outChapters,
                            String& outTitle);
+
+    // Поиск аудиокниг на knigavuhe.org/search/?q=...
+    bool searchBooks(const String& query,
+                     std::vector<BookSearchItem>& outItems,
+                     size_t maxResults = 16);
 
     // Навигация по главам
     bool hasChapters() const { return !_chapters.empty(); }

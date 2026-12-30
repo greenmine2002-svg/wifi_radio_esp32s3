@@ -223,6 +223,9 @@ public:
     loadLink();
     return (apiBuf != nullptr && ok1 && ok2);
   }
+  void releaseApiBuf() {
+    if (apiBuf) { free(apiBuf); apiBuf = nullptr; }
+  }
 
   // --- Удобные геттеры ---
   size_t playCount()    const { return playTracks.count(); }
@@ -910,6 +913,7 @@ private:
 
   int httpGet(const String& url, size_t& outLen) {
     outLen = 0;
+    if (!apiBuf) apiBuf = (char*)ps_malloc(API_BUF_SIZE);
     if (!apiBuf) return -1;
 
     WiFiClientSecure client;

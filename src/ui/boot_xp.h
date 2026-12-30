@@ -148,7 +148,8 @@ inline bool ensureXpStartupWav() {
 }
 
 // Эффект включения старого ЭЛТ-монитора (~1.25 с) перед экраном BIOS
-inline void runCrtPowerOnEffect(LGFX_Sprite& canvas) {
+template <typename CanvasT>
+inline void runCrtPowerOnEffect(CanvasT& canvas) {
   auto rgb565 = [](uint8_t r, uint8_t g, uint8_t b) -> uint16_t {
     return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
   };
@@ -320,7 +321,8 @@ inline void drawXpFlag(LGFX_Sprite& canvas, int cx, int cy) {
 
 // Полная загрузка: ЭЛТ-монитор (~1.25 с) -> BIOS (~1.8 с) -> Windows XP (~3.0 с, звук с последней секунды!)
 // Возвращает true, если стартовая мелодия ещё играет и её нужно докручивать audio.loop() во время connectWiFi()
-inline bool runXpBootSequence(LGFX_Sprite& canvas, Audio& audio, bool sdOk, bool usbOk, int bootVol, void (*onBeforeSound)() = nullptr) {
+template <typename CanvasT>
+inline bool runXpBootSequence(CanvasT& canvas, Audio& audio, bool sdOk, bool usbOk, int bootVol, void (*onBeforeSound)() = nullptr) {
 #if !ENABLE_XP_BOOT
   return false;
 #endif

@@ -11,7 +11,8 @@
 #include <USBHost.h>
 #include <USBHostMSC.h>
 #include <USBMSCFS.h>
-#include <IRremote.hpp>
+#include <IRrecv.h>
+#include <IRutils.h>
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <esp_heap_caps.h>
@@ -66,7 +67,11 @@ static void serviceSystemMonitor() {
 #if ENABLE_VLW_RU_FONTS
 #include "src/ui/font_aa_vlw.h"
 #endif
+#if defined(__has_include) && __has_include("web_ui_gz.h")
+#include "web_ui_gz.h"
+#else
 #include "src/web_ui.h"
+#endif
 #include "src/net/yandex_music.h"
 #include "src/net/mailru_cloud.h"
 #include "src/net/knigavuhe_source.h"
@@ -78,6 +83,7 @@ static void serviceSystemMonitor() {
 #include "src/net/mqtt_ha.h"
 #include "src/net/dlna_client.h"
 #include "src/net/radio_recorder.h"
+#include "src/net/iptv_source.h"
 #include "src/ui/touch_input.h"
 #include "src/skins/book_skin.h"
 #include "src/skins/mds_skin.h"
@@ -135,7 +141,7 @@ MODE_STAROE  = 7,   // Старое Радио (staroeradio.ru / staroeradio.com
 MODE_TORRENT = 8,   // Торрент-раздачи через TorrServer (HTTP стриминг + загрузка на SD)
 MODE_MDS     = 9    // МДС — Модель для сборки (x-c.su/mds/ каталог + mds-station.com эфир)
 };
-static constexpr const char* FW_VERSION = "v39.21";
+static constexpr const char* FW_VERSION = "v39.22";
 static constexpr const char* GH_OTA_REPO = "greenmine2002-svg/wifi_radio_esp32s3";
 constexpr uint8_t SOURCE_SKIN_CURRENT = 255;
 enum UIState {
@@ -169,6 +175,8 @@ STATE_TORRENT_LIST,
 STATE_MDS,
 STATE_MDS_MENU,
 STATE_MDS_ACTION,
+STATE_TV,
+STATE_TV_MENU,
 STATE_SOURCE_MENU,
 STATE_SETTINGS,
 STATE_AUTO_OFF,
@@ -570,7 +578,8 @@ void   drawConfiguredPlayerSkin(const char* hmBuf);
 void   drawRecBadgeOverlay();
 void   toggleRadioRecFromUi();
 void loadIrBindings();
-void saveIrBinding(int action, const IRData& d);
+void saveIrBinding(int action, const decode_results& r);
+void saveIrBindingRaw(int action, uint16_t proto, uint64_t code, bool valid);
 void clearIrBinding(int action);
 static void drawSourceIcon(int idx, int x, int y, uint16_t col);
 static void drawSourceTileIcon(int idx, int cx, int cy, bool sel, uint16_t bgOverride = 0xFFFF);
@@ -586,6 +595,14 @@ void loadAudioPrefs();
 void saveRadioPrebufPct();
 void flushVolumeSave();
 void serviceVolumeSave();
+extern IptvSource iptvSource;
+extern volatile bool tvAudioForceReconnect;
+void enterTvMode(int chIdx = -1);
+void exitTvMode();
+void drawTvScreen();
+void drawTvOsd(bool toCanvas);
+void drawTvMenuScreen();
+void serviceTvAudio();
 void drawWifiApSettingsScreen();
 void drawStartupModeScreen();
 void drawAutoOffScreen();
@@ -671,7 +688,7 @@ static constexpr int    WA_COVER_X      = 8;
 static constexpr int    WA_COVER_Y      = 140;
 static constexpr size_t COVER_MAX_BYTES = 160 * 1024;
 // --- Версия раскладки ИК-действий (при смене порядка привязки сбрасываются) ---
-#define IR_BINDINGS_VER 2
+#define IR_BINDINGS_VER 3
 // --- Runtime-конфигурация пинов (NVS "pins" + защита от boot-loop / сброс кнопкой BOOT) ---
 enum TftType : uint8_t {
   TFT_TYPE_ST7789  = 0,  // 240x320
@@ -1102,6 +1119,19 @@ public:
     }
   }
   using LGFX_Sprite::pushSprite;
+  bool pushFrameDirect(const uint16_t* src, int yOff = 0, int h = 240) {
+    if (!_targetTft || _targetTft->isHeadless || !src) return false;
+    if (_targetTft->isLarge480) return false;
+    int32_t cx = 0, cy = 0, cw = 320, ch = 240;
+    _targetTft->getClipRect(&cx, &cy, &cw, &ch);
+    if (cx != 0 || cy != 0 || cw != 320 || ch != 240) return false;
+    if (yOff < 0 || h <= 0 || yOff + h > 240) { yOff = 0; h = 240; }
+    _targetTft->startWrite();
+    _targetTft->setAddrWindow(0, yOff, 320, h);
+    _targetTft->writePixelsDMA(reinterpret_cast<const lgfx::swap565_t*>(src + (size_t)yOff * 320), (size_t)320 * (size_t)h);
+    _targetTft->endWrite();
+    return true;
+  }
 };
 ScaledCanvas canvas(&tft);
 LGFX_Sprite coverSprite(&tft);
@@ -1667,7 +1697,11 @@ int      irInjectDownSteps = 0;
 BtnEvent irInjectOkEv      = BTN_NONE;
 USBMSCFSClass USBMSCFS;
 #if ENABLE_IR_REMOTE
-struct IrKeyBinding { uint16_t address=0; uint16_t command=0; uint16_t protocol=0; bool valid=false; };
+struct IrKeyBinding { uint64_t code=0; uint16_t protocol=0; bool valid=false; };
+IRrecv*       irRecv          = nullptr;
+decode_results irResults;
+String        irLastSeenText  = "";
+unsigned long irLastSeenMs    = 0;
 extern const char* irActionNames[];
 // Порядок соответствует списку обучения. При изменении порядка поднимите IR_BINDINGS_VER.
 enum IrAction {
@@ -1913,7 +1947,8 @@ enum BookCmdType {
   BOOK_CMD_OPEN_PLAY,
   BOOK_CMD_PLAY_CHAPTER,
   BOOK_CMD_OPEN_CARD,
-  BOOK_CMD_FETCH_CHAPTERS
+  BOOK_CMD_FETCH_CHAPTERS,
+  BOOK_CMD_SEARCH
 };
 volatile bool bookBusy = false;
 BookCmdType bookPendingCmd = BOOK_CMD_NONE;
@@ -1927,6 +1962,10 @@ String bookResultUrl = "";
 String bookResultErr = "";
 // Кэш фоновой загрузки глав для веб-интерфейса (/api/book/chapters)
 bool bookChaptersBusy = false;
+bool bookSearchBusy = false;
+String bookSearchQuery;
+String bookSearchErr;
+std::vector<BookSearchItem> bookSearchResults;
 String bookFetchedChaptersUrl = "";
 String bookFetchedChaptersTitle = "";
 std::vector<BookChapter> bookFetchedChapters;
@@ -2026,6 +2065,93 @@ int   bufPercent = 0;
 unsigned long menuLastActivity = 0;
 bool needFullRedraw   = true;
 bool wasWifiConnected = false;
+// Умный сторож автопереподключения потока Интернет-радио (при живом Wi-Fi)
+bool          radioEverPlayed         = false;
+unsigned long radioConnectStartMs     = 0;
+unsigned long radioStablePlayStartMs  = 0;
+unsigned long radioLastAudioActiveMs  = 0;
+unsigned long radioNextRetryMs        = 0;
+uint8_t       radioRetryCount         = 0;
+bool          radioDeadStopped        = false;
+
+static void resetRadioWatchdog(bool startingConnect) {
+  const unsigned long now = millis();
+  radioEverPlayed        = false;
+  radioConnectStartMs    = startingConnect ? now : 0;
+  radioStablePlayStartMs = 0;
+  radioLastAudioActiveMs = now;
+  radioNextRetryMs       = 0;
+  radioRetryCount        = 0;
+  radioDeadStopped       = false;
+}
+
+static void serviceRadioStreamWatchdog() {
+  if (activeMode != MODE_RADIO || uiState == STATE_STANDBY || audioPaused || stations.empty()) {
+    radioNextRetryMs = 0;
+    return;
+  }
+  if (WiFi.status() != WL_CONNECTED || radioDeadStopped) return;
+  const unsigned long now = millis();
+  const bool flowing = audio.isRunning() && (audio.getBitRate() > 0 || audio.inBufferFilled() > 4096U);
+  if (flowing) {
+    radioLastAudioActiveMs = now;
+    radioRetryCount = 0;
+    radioNextRetryMs = 0;
+    if (radioStablePlayStartMs == 0) radioStablePlayStartMs = now;
+    if (!radioEverPlayed && (now - radioStablePlayStartMs >= 4000UL)) {
+      radioEverPlayed = true;
+    }
+    if (trackName == "Переподключение...") {
+      trackName = streamStationName.length() ? streamStationName : stations[currentStation].name;
+      needFullRedraw = true;
+    }
+    return;
+  }
+  radioStablePlayStartMs = 0;
+  if (radioRetryCount == 0 &&
+      (now - radioConnectStartMs < 9000UL) &&
+      (now - radioLastAudioActiveMs < 5500UL)) {
+    return;
+  }
+  if (radioNextRetryMs == 0) {
+    if (!radioEverPlayed && radioRetryCount >= 1) {
+      radioDeadStopped = true;
+      audio.stopSong();
+      trackName = "Станция недоступна";
+      trackArtist = "";
+      needFullRedraw = true;
+      Serial.println("[RADIO-WD] Station unreachable, stopped retries");
+      return;
+    }
+    static const unsigned long kBackoffMs[5] = {6000UL, 10000UL, 15000UL, 30000UL, 60000UL};
+    const uint8_t idx = (radioRetryCount < 5) ? radioRetryCount : 4;
+    radioNextRetryMs = now + (radioEverPlayed ? kBackoffMs[idx] : 6000UL);
+    if (trackName != "Переподключение...") {
+      trackName = "Переподключение...";
+      trackArtist = "";
+      needFullRedraw = true;
+    }
+    return;
+  }
+  if (now >= radioNextRetryMs) {
+    radioNextRetryMs = 0;
+    if (radioRetryCount < 250) radioRetryCount++;
+    radioConnectStartMs = now;
+    radioLastAudioActiveMs = now;
+    String stUrl = stations[currentStation].url;
+    stUrl.trim();
+    if (stUrl.startsWith("http://") || stUrl.startsWith("https://")) {
+      Serial.printf("[RADIO-WD] Reconnect #%u (everPlayed=%d): %s\n",
+                    (unsigned)radioRetryCount, (int)radioEverPlayed, stUrl.c_str());
+      audio.stopSong();
+      audio.connecttohost(stUrl.c_str());
+    } else {
+      radioDeadStopped = true;
+      trackName = "Неверный URL";
+      needFullRedraw = true;
+    }
+  }
+}
 bool standbyOnBoot = false;
 bool standbyWasPlaying = true;
 bool standbyLedPwmReady = false;
@@ -2064,6 +2190,14 @@ bool          weatherCoordsOk   = true;
 float         weatherTempC      = 0.0f;
 int           weatherCode       = -1;
 bool          weatherValid      = false;
+int           weatherHumidity   = -1;     // % (-1 = нет данных)
+int           weatherPressureMm = -1;     // мм рт. ст. (-1 = нет данных)
+float         weatherWindMs     = -1.0f;  // м/с (<0 = нет данных)
+uint8_t       weatherProvider   = 0;      // 0=Open-Meteo, 1=Narodmon, 2=OpenWeatherMap, 3=MQTT
+String        weatherApiKey     = "";     // Ключ OWM или Narodmon
+uint32_t      weatherSensorId   = 0;      // ID датчика Narodmon
+String        weatherMqttTopic  = "";     // Топик MQTT температуры
+unsigned long weatherMqttLastMs = 0;
 bool          weatherReqNow     = true;
 unsigned long lastWeatherMs     = 0;
 // --- Автоопределение и ремонт кодировок (CP1251, CP1251-как-Latin1, двойной UTF-8, NFD) ---
@@ -2430,10 +2564,14 @@ return decoded;
 // --- Сохранение и загрузка настроек погоды в LittleFS ---
 void saveWeatherConfig() {
 File f = LittleFS.open("/weather.txt", "w");
-if (!f) return;
-f.println(weatherCity);
-f.printf("%.4f|%.4f|%d\n", weatherLat, weatherLon, weatherCoordsOk ? 1 : 0);
-f.close();
+if (f) {
+  f.println(weatherCity);
+  f.printf("%.4f|%.4f|%d\n", weatherLat, weatherLon, weatherCoordsOk ? 1 : 0);
+  f.printf("%u|%lu|%s|%s\n", (unsigned)weatherProvider, (unsigned long)weatherSensorId,
+           weatherApiKey.c_str(), weatherMqttTopic.c_str());
+  f.close();
+}
+mqttHa.setWeatherTopic(weatherProvider == 3 ? weatherMqttTopic : String(""));
 }
 void loadWeatherConfig() {
 if (!LittleFS.exists("/weather.txt")) return;
@@ -2443,19 +2581,34 @@ String city = f.readStringUntil('\n');
 city.trim();
 String coords = f.readStringUntil('\n');
 coords.trim();
+String extra = f.available() ? f.readStringUntil('\n') : String("");
+extra.trim();
 f.close();
 if (city.length() > 0) {
-weatherCity = city;
-int s1 = coords.indexOf('|');
-int s2 = coords.indexOf('|', s1 + 1);
-if (s1 > 0 && s2 > s1) {
-weatherLat = coords.substring(0, s1).toFloat();
-weatherLon = coords.substring(s1 + 1, s2).toFloat();
-weatherCoordsOk = (coords.substring(s2 + 1).toInt() == 1);
-} else {
-weatherCoordsOk = false;
+  weatherCity = city;
+  int s1 = coords.indexOf('|');
+  int s2 = coords.indexOf('|', s1 + 1);
+  if (s1 > 0 && s2 > s1) {
+    weatherLat = coords.substring(0, s1).toFloat();
+    weatherLon = coords.substring(s1 + 1, s2).toFloat();
+    weatherCoordsOk = (coords.substring(s2 + 1).toInt() == 1);
+  } else {
+    weatherCoordsOk = false;
+  }
 }
+if (extra.length() > 0) {
+  int p1 = extra.indexOf('|');
+  int p2 = (p1 >= 0) ? extra.indexOf('|', p1 + 1) : -1;
+  int p3 = (p2 >= 0) ? extra.indexOf('|', p2 + 1) : -1;
+  if (p1 > 0 && p2 > p1 && p3 > p2) {
+    int pv = extra.substring(0, p1).toInt();
+    weatherProvider  = (uint8_t)constrain(pv, 0, 3);
+    weatherSensorId  = (uint32_t)extra.substring(p1 + 1, p2).toInt();
+    weatherApiKey    = extra.substring(p2 + 1, p3); weatherApiKey.trim();
+    weatherMqttTopic = extra.substring(p3 + 1);     weatherMqttTopic.trim();
+  }
 }
+mqttHa.setWeatherTopic(weatherProvider == 3 ? weatherMqttTopic : String(""));
 }
 void setWeatherCity(const String& newCity) {
 String c = newCity;
@@ -3094,57 +3247,169 @@ vTaskDelay(pdMS_TO_TICKS(5));
 http.end();
 return body;
 }
+static int owmIdToWmoCode(int id) {
+  if (id == 800) return 0;
+  if (id == 801 || id == 802) return 2;
+  if (id == 803 || id == 804) return 3;
+  if (id >= 700 && id < 800) return 45;
+  if (id >= 600 && id < 700) return 71;
+  if (id >= 300 && id < 600) return 61;
+  if (id >= 200 && id < 300) return 95;
+  return 2;
+}
+
+static bool fetchOpenMeteoHttp(float lat, float lon, float& outTemp, int& outCode,
+                               int& outHum, int& outPresMm, float& outWind) {
+  char urlBuf[240];
+  snprintf(urlBuf, sizeof(urlBuf),
+    "http://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
+    "&current=temperature_2m,relative_humidity_2m,surface_pressure,wind_speed_10m,weather_code"
+    "&wind_speed_unit=ms&timezone=auto",
+    lat, lon);
+  String wJson = httpGetShort(String(urlBuf), 3072);
+  int curIdx = wJson.indexOf("\"current\":{");
+  if (curIdx < 0) curIdx = wJson.indexOf("\"current\":");
+  if (curIdx < 0) return false;
+  float temp = 0.0f, wcode = -1.0f, hum = -1.0f, pres = -1.0f, wind = -1.0f;
+  if (!extractJsonFloat(wJson, "temperature_2m", temp, curIdx)) return false;
+  extractJsonFloat(wJson, "weather_code", wcode, curIdx);
+  extractJsonFloat(wJson, "relative_humidity_2m", hum, curIdx);
+  extractJsonFloat(wJson, "surface_pressure", pres, curIdx);
+  extractJsonFloat(wJson, "wind_speed_10m", wind, curIdx);
+  outTemp   = temp;
+  outCode   = (int)wcode;
+  outHum    = (hum >= 0.0f && hum <= 100.0f) ? (int)roundf(hum) : -1;
+  outPresMm = (pres > 500.0f && pres < 1200.0f) ? (int)roundf(pres * 0.75006f) : -1;
+  outWind   = (wind >= 0.0f && wind < 100.0f) ? wind : -1.0f;
+  return true;
+}
+
+static bool fetchNarodmonHttp(const String& apiKey, uint32_t sensorId, float& outTemp) {
+  if (apiKey.length() < 4 || sensorId == 0) return false;
+  // Детерминированный 32-симв hex UUID из MAC-адреса платы (Narodmon требует 32 hex-символа)
+  uint64_t mac = ESP.getEfuseMac();
+  char uuid[33];
+  snprintf(uuid, sizeof(uuid), "%08lx%08lx%08lx%08lx",
+           (unsigned long)(mac & 0xFFFFFFFFUL), (unsigned long)((mac >> 32) & 0xFFFFFFFFUL),
+           (unsigned long)(mac ^ 0xA5A55A5AUL), (unsigned long)(sensorId ^ 0x55AA1234UL));
+  WiFiClient cli;
+  HTTPClient http;
+  http.setConnectTimeout(4500);
+  http.setTimeout(6000);
+  if (!http.begin(cli, "http://narodmon.ru/api")) return false;
+  http.addHeader("Content-Type", "application/json");
+  String body = String("{\"cmd\":\"sensorsValues\",\"uuid\":\"") + uuid +
+                "\",\"api_key\":\"" + apiKey + "\",\"sensors\":[" + String((unsigned long)sensorId) + "]}";
+  int code = http.POST(body);
+  String resp;
+  if (code == 200) resp = http.getString();
+  http.end();
+  if (code != 200 || resp.length() < 8) return false;
+  float v = 0.0f;
+  if (extractJsonFloat(resp, "value", v)) {
+    outTemp = v;
+    return true;
+  }
+  return false;
+}
+
 bool fetchWeatherOnce() {
-String city;
-float lat, lon;
-bool coordsOk;
-xSemaphoreTake(netMutex, portMAX_DELAY);
-city     = weatherCity;
-lat      = weatherLat;
-lon      = weatherLon;
-coordsOk = weatherCoordsOk;
-xSemaphoreGive(netMutex);
-if (!coordsOk) {
-String geoUrl = "https://geocoding-api.open-meteo.com/v1/search?name=" +
-urlEncodeUtf8(city) + "&count=1&language=ru&format=json";
-String geoJson = httpGetShort(geoUrl, 4096);
-float newLat = 0, newLon = 0;
-if (extractJsonFloat(geoJson, "latitude", newLat) &&
-extractJsonFloat(geoJson, "longitude", newLon)) {
-lat = newLat;
-lon = newLon;
-coordsOk = true;
-xSemaphoreTake(netMutex, portMAX_DELAY);
-weatherLat      = lat;
-weatherLon      = lon;
-weatherCoordsOk = true;
-xSemaphoreGive(netMutex);
-saveWeatherConfig();
-} else {
-return false;
-}
-}
-char urlBuf[180];
-snprintf(urlBuf, sizeof(urlBuf),
-"https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,weather_code&timezone=auto",
-lat, lon);
-String wJson = httpGetShort(String(urlBuf), 3072);
-int curIdx = wJson.indexOf("\"current\":{");
-if (curIdx < 0) curIdx = wJson.indexOf("\"current\":");
-if (curIdx < 0) return false;
-float temp = 0.0f, wcode = -1.0f;
-if (extractJsonFloat(wJson, "temperature_2m", temp, curIdx)) {
-extractJsonFloat(wJson, "weather_code", wcode, curIdx);
-xSemaphoreTake(netMutex, portMAX_DELAY);
-weatherTempC = temp;
-weatherCode  = (int)wcode;
-weatherValid = true;
-xSemaphoreGive(netMutex);
-needFullRedraw = true;
-Serial.printf("[Weather] %s: %.1f C\n", city.c_str(), temp);
-return true;
-}
-return false;
+  String city, apiKey;
+  float lat, lon;
+  bool coordsOk;
+  uint8_t prov;
+  uint32_t sensorId;
+  unsigned long mqttLast;
+  xSemaphoreTake(netMutex, portMAX_DELAY);
+  city     = weatherCity;
+  lat      = weatherLat;
+  lon      = weatherLon;
+  coordsOk = weatherCoordsOk;
+  prov     = weatherProvider;
+  apiKey   = weatherApiKey;
+  sensorId = weatherSensorId;
+  mqttLast = weatherMqttLastMs;
+  xSemaphoreGive(netMutex);
+
+  if (!coordsOk && city.length() > 0) {
+    String geoUrl = "http://geocoding-api.open-meteo.com/v1/search?name=" +
+                    urlEncodeUtf8(city) + "&count=1&language=ru&format=json";
+    String geoJson = httpGetShort(geoUrl, 4096);
+    float newLat = 0, newLon = 0;
+    if (extractJsonFloat(geoJson, "latitude", newLat) &&
+        extractJsonFloat(geoJson, "longitude", newLon)) {
+      lat = newLat;
+      lon = newLon;
+      coordsOk = true;
+      xSemaphoreTake(netMutex, portMAX_DELAY);
+      weatherLat      = lat;
+      weatherLon      = lon;
+      weatherCoordsOk = true;
+      xSemaphoreGive(netMutex);
+      saveWeatherConfig();
+    } else if (prov == 0 || prov == 2) {
+      return false;
+    }
+  }
+
+  float temp = 0.0f, wind = -1.0f;
+  int wcode = -1, hum = -1, presMm = -1;
+  bool ok = false;
+
+  if (prov == 2 && apiKey.length() >= 8) {
+    // OpenWeatherMap (чистый HTTP, 0 байт TLS)
+    char urlBuf[220];
+    snprintf(urlBuf, sizeof(urlBuf),
+      "http://api.openweathermap.org/data/2.5/weather?lat=%.4f&lon=%.4f&appid=%s&units=metric&lang=ru",
+      lat, lon, apiKey.c_str());
+    String j = httpGetShort(String(urlBuf), 3072);
+    float t = 0, h = -1, p = -1, w = -1, wid = -1;
+    int mainIdx = j.indexOf("\"main\"");
+    if (mainIdx >= 0 && extractJsonFloat(j, "temp", t, mainIdx)) {
+      extractJsonFloat(j, "humidity", h, mainIdx);
+      extractJsonFloat(j, "pressure", p, mainIdx);
+      int windIdx = j.indexOf("\"wind\"");
+      if (windIdx >= 0) extractJsonFloat(j, "speed", w, windIdx);
+      int wIdx = j.indexOf("\"weather\"");
+      if (wIdx >= 0 && extractJsonFloat(j, "id", wid, wIdx)) wcode = owmIdToWmoCode((int)wid);
+      temp = t;
+      hum = (h >= 0 && h <= 100) ? (int)roundf(h) : -1;
+      presMm = (p > 500 && p < 1200) ? (int)roundf(p * 0.75006f) : -1;
+      wind = (w >= 0 && w < 100) ? w : -1.0f;
+      ok = true;
+    }
+  }
+
+  if (!ok) {
+    // Базовый Open-Meteo (чистый HTTP) — основной для prov==0 и фоновый (иконка/давление/ветер) для Narodmon/MQTT
+    ok = fetchOpenMeteoHttp(lat, lon, temp, wcode, hum, presMm, wind);
+  }
+
+  bool overrideTemp = false;
+  float sensorTemp = temp;
+  if (prov == 1 && fetchNarodmonHttp(apiKey, sensorId, sensorTemp)) {
+    overrideTemp = true;
+    ok = true;
+  }
+
+  if (!ok) return false;
+
+  xSemaphoreTake(netMutex, portMAX_DELAY);
+  // Для MQTT-режима не перетираем температуру, если свежие данные от MQTT-датчика приходили за последние 60 мин
+  bool keepMqttTemp = (prov == 3 && mqttLast > 0 && (millis() - mqttLast < 3600000UL));
+  if (!keepMqttTemp) {
+    weatherTempC = overrideTemp ? sensorTemp : temp;
+  }
+  weatherCode       = wcode;
+  weatherHumidity   = hum;
+  weatherPressureMm = presMm;
+  weatherWindMs     = wind;
+  weatherValid      = true;
+  xSemaphoreGive(netMutex);
+  needFullRedraw = true;
+  Serial.printf("[Weather prov=%u] %s: %.1f C, %d%%, %d mmHg, %.1f m/s\n",
+                (unsigned)prov, city.c_str(), weatherTempC, hum, presMm, wind);
+  return true;
 }
 // Лёгкий поиск обложки по чистому HTTP (Deezer API — 0 байт TLS, работает даже на https:// радиостанциях!)
 String searchDeezerArtworkUrl(const String& query) {
@@ -3901,6 +4166,10 @@ needFullRedraw = true;
 void netBackgroundTask(void* param) {
 uint8_t* localBuf = (uint8_t*)ps_malloc(COVER_MAX_BYTES);
 for (;;) {
+if (iptvSource.active) {
+  vTaskDelay(pdMS_TO_TICKS(200));
+  continue;
+}
 String tokenToSave;
 uint32_t tokenGen = 0;
 bool saveTokenPending = false;
@@ -4654,7 +4923,17 @@ if (bookPendingCmd != BOOK_CMD_NONE) {
 }
 xSemaphoreGive(netMutex);
 if (bCmd != BOOK_CMD_NONE) {
-  if (bCmd == BOOK_CMD_FETCH_CHAPTERS) {
+  if (bCmd == BOOK_CMD_SEARCH) {
+    std::vector<BookSearchItem> res;
+    bool ok = bookSource.searchBooks(bUrl, res, 16);
+    String err = ok ? "" : bookSource.getLastError();
+    xSemaphoreTake(netMutex, portMAX_DELAY);
+    bookSearchQuery   = bUrl;
+    bookSearchErr     = err;
+    bookSearchResults = std::move(res);
+    bookSearchBusy    = false;
+    xSemaphoreGive(netMutex);
+  } else if (bCmd == BOOK_CMD_FETCH_CHAPTERS) {
     std::vector<BookChapter> chs;
     String ttl;
     bool ok = bookSource.fetchChaptersList(bUrl, chs, ttl);
@@ -4788,7 +5067,7 @@ weatherReqNow = false;
 }
 xSemaphoreGive(netMutex);
 if (needWeather) {
-if (ESP.getFreeHeap() < 65000) {
+if (ESP.getFreeHeap() < 14000) {
 // Не открываем второй TLS, если сейчас мало внутренней DRAM — отложим на 30 сек
 lastWeatherMs = millis() - WEATHER_REFRESH_MS + 30000UL;
 } else {
@@ -4805,7 +5084,7 @@ String directUrl, artist, track, saveDir;
 bool saveIsUsb = false;
 uint32_t staroeId = 0;
 uint32_t gen = 0;
-if (localBuf && uiState != STATE_STANDBY && !ymStreamReady && !mrStreamReady && !bookBusy && ESP.getFreeHeap() >= 28000) {
+if (localBuf && uiState != STATE_STANDBY && !ymStreamReady && !mrStreamReady && !bookBusy && ESP.getFreeHeap() >= 14000) {
 xSemaphoreTake(netMutex, portMAX_DELAY);
 if (coverReqPending && millis() >= coverNotBeforeMs) {
 doCover         = true;
@@ -5916,7 +6195,20 @@ if (playerMarqueeRange > 0 && millis() >= playerMarqueePauseUntil) {
 playerMarqueeRange = 0;  // renderPlayerSkin пересчитает заново
 
 canvas.startWrite();
-if (activeMode == MODE_BOOK) {
+if (state.skinId == 27 && (activeMode == MODE_BOOK || activeMode == MODE_LBOOK || activeMode == MODE_PODCAST)) {
+  if (activeMode == MODE_BOOK) {
+    state.stationName = "Книга в ухе";
+    if (state.artist.length() == 0) state.artist = bookSource.getBookAuthor();
+  } else if (activeMode == MODE_LBOOK) {
+    state.stationName = lbookSource.isBookUsb() ? "Аудиокниги (USB)" : "Аудиокниги (SD)";
+  } else {
+    state.stationName = "Подкасты";
+    const PodcastEpisode* pep = podcastSource.getCurrentEpisode();
+    if (pep && state.title.length() == 0) state.title = pep->title;
+    if (state.artist.length() == 0) state.artist = podcastSource.getTitle();
+  }
+  renderPlayerSkin(canvas, state);
+} else if (activeMode == MODE_BOOK) {
   BookSkinState bs;
   bs.bookTitle = bookSource.getBookTitle();
   bs.bookAuthor = bookSource.getBookAuthor();
@@ -6158,6 +6450,7 @@ void updateBookLiveBar(bool updateDeck) {
   if (musicSaverActive || (uiState != STATE_BOOK && uiState != STATE_LBOOK && uiState != STATE_PODCAST)) return;
   if (toastUntilMs > 0 && millis() < toastUntilMs) return;
   AppMode curM = (uiState == STATE_LBOOK) ? MODE_LBOOK : ((uiState == STATE_PODCAST) ? MODE_PODCAST : MODE_BOOK);
+  if (activeSourceSkin() == 27) return;
   int pStyle = activeSpokenSkinStyle(curM);
   if (pStyle < 0 && !updateDeck) return;
 
@@ -6563,6 +6856,9 @@ staroeEofPending = true;
 torrEofPending = true;
 } else if (activeMode == MODE_MDS && mdsSource.playingArchive) {
 mdsEofPending = true;
+}
+if (uiState == STATE_TV || uiState == STATE_TV_MENU) {
+  tvAudioForceReconnect = true;
 }
 break;
 }
@@ -8269,12 +8565,14 @@ vuSmoothL = vuSmoothR = vuPeakL = vuPeakR = 0.0f;
 bufPercent = 0;
 marqueeOffset = 0;
 audio.stopSong();
+resetRadioWatchdog(true);
 if (WiFi.status() == WL_CONNECTED) {
   String stUrl = stations[currentStation].url;
   stUrl.trim();
   if (stUrl.startsWith("http://") || stUrl.startsWith("https://")) {
     audio.connecttohost(stUrl.c_str());
   } else {
+    radioDeadStopped = true;
     trackName = "Неверный URL";
   }
 }
@@ -8288,6 +8586,10 @@ static void togglePlaybackPause() {
   else if (activeMode == MODE_PODCAST) saveCurrentPodcastProgressSafe();
   audio.pauseResume();
   audioPaused = !audioPaused;
+  radioNextRetryMs = 0;
+  radioDeadStopped = false;
+  radioLastAudioActiveMs = millis();
+  radioConnectStartMs = millis();
   if (audioPaused) {
     vuTargetL = vuTargetR = vuPeakTargetL = vuPeakTargetR = 0.0f;
     vuSmoothL = vuSmoothR = vuPeakL = vuPeakR = 0.0f;
@@ -8511,6 +8813,21 @@ String normalizeBookUrl(String url) {
 // Поставить фоновую загрузку книги в netBackgroundTask (без блокировки loop/WebServer)
 void queueBookCmd(int cmdInt, const String& rawUrl, int chapterIdx) {
   BookCmdType cmd = (BookCmdType)cmdInt;
+  if (cmd == BOOK_CMD_SEARCH) {
+    String q = rawUrl;
+    q.trim();
+    if (q.length() < 2) return;
+    if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
+    bookSearchBusy     = true;
+    bookSearchQuery    = "";
+    bookSearchErr      = "";
+    bookSearchResults.clear();
+    bookPendingCmd     = BOOK_CMD_SEARCH;
+    bookPendingUrl     = q;
+    bookPendingChapter = -1;
+    if (netMutex) xSemaphoreGive(netMutex);
+    return;
+  }
   String url = normalizeBookUrl(rawUrl);
   if (url.length() == 0) return;
 
@@ -9387,6 +9704,7 @@ void enterTorrentMode() {
   needFullRedraw = true;
 }
 void switchMode(AppMode target) {
+if (iptvSource.active) iptvSource.stop();
 if (radioRec.active && target != MODE_RADIO) radioRec.stop();
 if (activeMode == MODE_LBOOK && target != MODE_LBOOK) {
   saveCurrentLbookProgressSafe();
@@ -9434,6 +9752,7 @@ switchMode((AppMode)next);
 }
 void enterStandby() {
 flushVolumeSave();
+if (iptvSource.active) iptvSource.stop();
 if (radioRec.active) radioRec.stop();
 standbyWasPlaying = !audioPaused && (audio.isRunning() || activeMode == MODE_RADIO || (activeMode == MODE_BOOK && bookBusy) || (activeMode == MODE_YANDEX && ymBusy) || (activeMode == MODE_MAILRU && mrBusy));
 if (activeMode == MODE_BOOK && audio.isRunning() && bookSource.hasChapters()) {
@@ -9733,12 +10052,32 @@ server.sendHeader("Cache-Control", "public, max-age=604800");
 server.send_P(200, "image/jpeg", (const char*)kBrandLogoJpg, kBrandLogoJpgLen);
 });
 server.on("/", HTTP_GET, []() {
+#if defined(WEB_UI_GZIP)
+if (apPortalActive) {
+  server.sendHeader("Content-Encoding", "gzip");
+  server.sendHeader("Cache-Control", "no-cache");
+  server.send_P(200, "text/html; charset=utf-8", (const char*)AP_PORTAL_HTML_GZ, AP_PORTAL_HTML_GZ_LEN);
+  return;
+}
+// Отдаём сжатый Gzip INDEX_HTML чанками по 4 КБ с yield() и audio.loop() (~70 КБ вместо ~320 КБ!)
+const size_t totalLen = INDEX_HTML_GZ_LEN;
+server.sendHeader("Content-Encoding", "gzip");
+server.sendHeader("Cache-Control", "no-cache");
+server.setContentLength(totalLen);
+server.send(200, "text/html; charset=utf-8", "");
+size_t sent = 0;
+while (sent < totalLen) {
+  size_t chunk = min((size_t)4096, totalLen - sent);
+  server.sendContent_P((const char*)(INDEX_HTML_GZ + sent), chunk);
+  sent += chunk;
+  if (audio.isRunning() && uiState != STATE_STANDBY) audio.loop();
+  yield();
+}
+#else
 if (apPortalActive) {
   server.send_P(200, "text/html; charset=utf-8", AP_PORTAL_HTML);
   return;
 }
-// Отдаём большой INDEX_HTML чанками по 4 КБ с yield() и audio.loop(),
-// чтобы страница никогда не обрывалась на половине при активном аудиопотоке.
 const size_t totalLen = strlen_P(INDEX_HTML);
 server.sendHeader("Cache-Control", "no-cache");
 server.setContentLength(totalLen);
@@ -9751,6 +10090,7 @@ while (sent < totalLen) {
   if (audio.isRunning() && uiState != STATE_STANDBY) audio.loop();
   yield();
 }
+#endif
 });
 // --- API настройки Wi-Fi (работает и в режиме AP 192.168.4.1, и в обычном режиме) ---
 server.on("/api/wifi/scan", HTTP_GET, []() {
@@ -10084,6 +10424,15 @@ json += "\"city\":\"" + jsonEscape(weatherCity) + "\",";
 json += "\"weatherOk\":" + String(weatherValid ? "true" : "false") + ",";
 json += "\"temp\":\"" + jsonEscape(formatTempString()) + "\",";
 json += "\"weatherCode\":" + String(weatherCode) + ",";
+json += "\"weatherHum\":" + String(weatherHumidity) + ",";
+json += "\"weatherPres\":" + String(weatherPressureMm) + ",";
+json += "\"weatherWind\":" + String(weatherWindMs, 1) + ",";
+json += "\"weatherProv\":" + String((int)weatherProvider) + ",";
+json += "\"weatherLat\":" + String(weatherLat, 4) + ",";
+json += "\"weatherLon\":" + String(weatherLon, 4) + ",";
+json += "\"weatherSensor\":" + String((unsigned long)weatherSensorId) + ",";
+json += "\"weatherHasKey\":" + String(weatherApiKey.length() > 0 ? "true" : "false") + ",";
+json += "\"weatherMqttTopic\":\"" + jsonEscape(weatherMqttTopic) + "\",";
 // Статус Яндекс Музыки (потокобезопасный снимок)
 bool ymAccOkCopy = false, ymPlusCopy = false, ymBusyCopy = false;
 String ymLoginCopy, ymErrCopy;
@@ -10502,6 +10851,52 @@ for (size_t i = 0; i < shelf.size(); ++i) {
 json += "]}";
 server.send(200, "application/json", json);
 });
+server.on("/api/book/search", HTTP_GET, []() {
+  String q = server.hasArg("q") ? server.arg("q") : "";
+  q.trim();
+  if (q.length() < 2) {
+    server.send(400, "application/json", "{\"ok\":false,\"err\":\"Слишком короткий запрос\"}");
+    return;
+  }
+  bool busyNow = false;
+  bool readyNow = false;
+  String err;
+  std::vector<BookSearchItem> items;
+  if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
+  if (bookSearchBusy) {
+    busyNow = true;
+  } else if (bookSearchQuery == q) {
+    readyNow = true;
+    err = bookSearchErr;
+    items = bookSearchResults;
+  }
+  if (netMutex) xSemaphoreGive(netMutex);
+  if (busyNow) {
+    server.send(200, "application/json", "{\"ok\":true,\"busy\":true}");
+    return;
+  }
+  if (!readyNow) {
+    queueBookCmd(BOOK_CMD_SEARCH, q, -1);
+    server.send(200, "application/json", "{\"ok\":true,\"busy\":true}");
+    return;
+  }
+  if (err.length() > 0) {
+    server.send(200, "application/json", "{\"ok\":false,\"busy\":false,\"err\":\"" + jsonEscape(err) + "\"}");
+    return;
+  }
+  String json = "{\"ok\":true,\"busy\":false,\"items\":[";
+  for (size_t i = 0; i < items.size(); ++i) {
+    if (i) json += ",";
+    json += "{\"title\":\"" + jsonEscape(items[i].title) +
+            "\",\"author\":\"" + jsonEscape(items[i].author) +
+            "\",\"reader\":\"" + jsonEscape(items[i].reader) +
+            "\",\"dur\":\"" + jsonEscape(items[i].duration) +
+            "\",\"url\":\"" + jsonEscape(items[i].url) +
+            "\",\"cover\":\"" + jsonEscape(items[i].coverUrl) + "\"}";
+  }
+  json += "]}";
+  server.send(200, "application/json", json);
+});
 server.on("/api/book/chapters", HTTP_GET, []() {
 String url = server.hasArg("url") ? server.arg("url") : "";
 if (url.length() == 0) { server.send(400, "text/plain", "No url"); return; }
@@ -10752,6 +11147,37 @@ server.on("/api/city", HTTP_POST, []() {
 if (server.hasArg("name")) setWeatherCity(server.arg("name"));
 server.send(200, "text/plain", "OK");
 });
+server.on("/api/weather", HTTP_POST, []() {
+  xSemaphoreTake(netMutex, portMAX_DELAY);
+  if (server.hasArg("city")) {
+    String c = server.arg("city"); c.trim();
+    if (c.length() > 0) weatherCity = c;
+  }
+  if (server.hasArg("lat") && server.hasArg("lon") &&
+      server.arg("lat").length() > 0 && server.arg("lon").length() > 0) {
+    weatherLat = server.arg("lat").toFloat();
+    weatherLon = server.arg("lon").toFloat();
+    weatherCoordsOk = true;
+  } else if (server.hasArg("city")) {
+    weatherCoordsOk = false;
+  }
+  if (server.hasArg("prov")) weatherProvider = (uint8_t)constrain(server.arg("prov").toInt(), 0, 3);
+  if (server.hasArg("sensor")) weatherSensorId = (uint32_t)server.arg("sensor").toInt();
+  if (server.hasArg("key")) {
+    String k = server.arg("key"); k.trim();
+    if (k.length() > 0) weatherApiKey = k;
+  }
+  if (server.hasArg("clearKey") && server.arg("clearKey") == "1") weatherApiKey = "";
+  if (server.hasArg("mqttTopic")) {
+    String mt = server.arg("mqttTopic"); mt.trim();
+    weatherMqttTopic = mt;
+  }
+  weatherReqNow = true;
+  xSemaphoreGive(netMutex);
+  saveWeatherConfig();
+  needFullRedraw = true;
+  server.send(200, "text/plain", "OK");
+});
 server.on("/api/stations", HTTP_GET, []() {
 server.setContentLength(CONTENT_LENGTH_UNKNOWN);
 server.send(200, "application/json", "");
@@ -10821,6 +11247,21 @@ if (idx >= 0 && idx < (int)stations.size()) {
   needFullRedraw = true;
 }
 server.send(200, "text/plain", "OK");
+});
+server.on("/api/stations/reset", HTTP_POST, []() {
+  stations.clear();
+  for (size_t i = 0; i < DEFAULT_STATIONS_COUNT; i++) {
+    stations.push_back({DEFAULT_STATIONS[i].name, DEFAULT_STATIONS[i].url, false, ""});
+  }
+  currentStation = 0;
+  saveStations();
+  stationsVer++;
+  if (activeMode == MODE_RADIO && uiState != STATE_STANDBY) {
+    pendingRadioPlayIdx = 0;
+    pendingRadioKeepMenu = false;
+  }
+  needFullRedraw = true;
+  server.send(200, "text/plain", "OK");
 });
 server.on("/api/stations/clear", HTTP_POST, []() {
 stations.clear();
@@ -11537,6 +11978,63 @@ server.on("/api/mds/search/res", HTTP_GET, []() {
              ",\"items\":" + items + "}";
   server.send(200, "application/json", j);
 });
+// --- Интернет-ТВ (IPTV: HLS + MPEG-TS + LibAvc H.264) ---
+server.on("/api/tv/list", HTTP_GET, []() {
+  String j = "{\"active\":" + String(((uiState == STATE_TV || uiState == STATE_TV_MENU) && iptvSource.active) ? "true" : "false") +
+             ",\"cur\":" + String(iptvSource.currentIndex) +
+             ",\"w\":" + String((int)iptvSource.videoW) +
+             ",\"h\":" + String((int)iptvSource.videoH) +
+             ",\"fps\":" + String(iptvSource.currentFps, 1) +
+             ",\"srvReady\":" + String(iptvSource.audioSrvReady ? "true" : "false") +
+             ",\"srvRestarts\":" + String((unsigned long)iptvSource.audioSrvRestarts) +
+             ",\"decMs\":" + String(iptvSource.lastDecodeMs, 1) +
+             ",\"renMs\":" + String(iptvSource.lastRenderMs, 1) +
+             ",\"dlMs\":" + String(iptvSource.lastDownloadMs, 1) +
+             ",\"status\":\"" + jsonEscape(iptvSource.statusText) + "\",\"channels\":[";
+  for (size_t i = 0; i < iptvSource.channels.size(); ++i) {
+    if (i) j += ",";
+    j += "{\"name\":\"" + jsonEscape(iptvSource.channels[i].name) +
+         "\",\"url\":\"" + jsonEscape(iptvSource.channels[i].url) + "\"}";
+  }
+  j += "]}";
+  server.send(200, "application/json", j);
+});
+server.on("/api/tv/play", HTTP_POST, []() {
+  int idx = server.hasArg("idx") ? server.arg("idx").toInt() : iptvSource.currentIndex;
+  server.send(200, "application/json", "{\"ok\":true}");
+  enterTvMode(idx);
+});
+server.on("/api/tv/stop", HTTP_POST, []() {
+  exitTvMode();
+  server.send(200, "application/json", "{\"ok\":true}");
+});
+server.on("/api/tv/add", HTTP_POST, []() {
+  String nm = server.hasArg("name") ? server.arg("name") : "";
+  String ur = server.hasArg("url") ? server.arg("url") : "";
+  nm.trim(); ur.trim();
+  if (!nm.length() || !ur.length()) {
+    server.send(400, "application/json", "{\"err\":\"Укажите название и URL канала\"}");
+    return;
+  }
+  iptvSource.channels.push_back({nm, ur});
+  iptvSource.saveChannels();
+  server.send(200, "application/json", "{\"ok\":true}");
+});
+server.on("/api/tv/del", HTTP_POST, []() {
+  int idx = server.hasArg("idx") ? server.arg("idx").toInt() : -1;
+  if (idx >= 0 && idx < (int)iptvSource.channels.size()) {
+    iptvSource.channels.erase(iptvSource.channels.begin() + idx);
+    if (iptvSource.currentIndex >= (int)iptvSource.channels.size())
+      iptvSource.currentIndex = max(0, (int)iptvSource.channels.size() - 1);
+    iptvSource.saveChannels();
+  }
+  server.send(200, "application/json", "{\"ok\":true}");
+});
+server.on("/api/tv/reset", HTTP_POST, []() {
+  iptvSource.loadDefaultChannels();
+  iptvSource.saveChannels();
+  server.send(200, "application/json", "{\"ok\":true}");
+});
 server.on("/api/mds/seek", HTTP_POST, []() {
   if (activeMode != MODE_MDS || !mdsSource.playingArchive || !audio.isRunning()) {
     server.send(400, "text/plain", "Not playing MDS archive");
@@ -11760,7 +12258,8 @@ server.on("/api/station/logo", HTTP_GET, []() {
   }
   File f = LittleFS.open(path.c_str(), "r");
   if (!f) { server.send(500, "text/plain", "Open failed"); return; }
-  server.sendHeader("Cache-Control", "no-cache, must-revalidate");
+  server.sendHeader("Cache-Control", "public, max-age=604800");
+  server.sendHeader("Connection", "close");
   server.streamFile(f, "image/jpeg");
   f.close();
 });
@@ -11985,17 +12484,50 @@ server.on("/api/ir/state", HTTP_GET, []() {
   j += "\"learnIdx\":" + String(irLearnCursor) + ",";
   unsigned long rem = (irLearning && millis() - irLearnStartMs < 15000UL) ? (15000UL - (millis() - irLearnStartMs)) : 0UL;
   j += "\"remainMs\":" + String((unsigned long)rem) + ",";
+  j += "\"lastSeen\":\"" + jsonEscape(irLastSeenText) + "\",";
   j += "\"keys\":[";
   for (int i = 0; i < IR_ACTION_COUNT; ++i) {
     if (i) j += ",";
+    String pName = irKeys[i].valid ? typeToString((decode_type_t)irKeys[i].protocol) : String("");
+    String cHex  = irKeys[i].valid ? uint64ToString(irKeys[i].code, 16) : String("");
     j += "{\"idx\":" + String(i) + ",\"name\":\"" + jsonEscape(irActionNames[i]) + "\",";
     j += "\"valid\":" + String(irKeys[i].valid ? "true" : "false") + ",";
     j += "\"proto\":" + String((unsigned)irKeys[i].protocol) + ",";
-    j += "\"addr\":" + String((unsigned)irKeys[i].address) + ",";
-    j += "\"cmd\":" + String((unsigned)irKeys[i].command) + "}";
+    j += "\"protoName\":\"" + jsonEscape(pName) + "\",";
+    j += "\"code\":\"" + cHex + "\"}";
   }
   j += "]}";
   server.send(200, "application/json", j);
+});
+server.on("/api/ir/import", HTTP_POST, []() {
+  String data = server.hasArg("data") ? server.arg("data") : "";
+  if (data.length() == 0) { server.send(400, "application/json", "{\"ok\":false}"); return; }
+  // Сначала очищаем старые привязки, затем восстанавливаем из строк idx|proto|hexCode
+  for (int i = 0; i < IR_ACTION_COUNT; ++i) clearIrBinding(i);
+  int start = 0;
+  int restored = 0;
+  while (start < (int)data.length()) {
+    int nl = data.indexOf('\n', start);
+    if (nl < 0) nl = data.length();
+    String line = data.substring(start, nl);
+    line.trim();
+    start = nl + 1;
+    int p1 = line.indexOf('|');
+    int p2 = (p1 > 0) ? line.indexOf('|', p1 + 1) : -1;
+    if (p1 > 0 && p2 > p1) {
+      int idx = line.substring(0, p1).toInt();
+      uint16_t pr = (uint16_t)line.substring(p1 + 1, p2).toInt();
+      String hexS = line.substring(p2 + 1); hexS.trim();
+      if (hexS.startsWith("0x") || hexS.startsWith("0X")) hexS = hexS.substring(2);
+      uint64_t code = strtoull(hexS.c_str(), nullptr, 16);
+      if (idx >= 0 && idx < IR_ACTION_COUNT && code != 0) {
+        saveIrBindingRaw(idx, pr, code, true);
+        restored++;
+      }
+    }
+  }
+  needFullRedraw = true;
+  server.send(200, "application/json", "{\"ok\":true,\"count\":" + String(restored) + "}");
 });
 server.on("/api/ir/learn", HTTP_POST, []() {
   if (!pinCfg.irEn || pinCfg.irPin < 0) {
@@ -12635,6 +13167,25 @@ server.send(404, "text/plain", "Not Found");
 });
 server.on("/api/ota/check", HTTP_POST, []() {
   if (ghOtaRunning) { server.send(409, "text/plain", "OTA уже выполняется"); return; }
+  if (server.hasArg("ver")) {
+    String ver = server.arg("ver"); ver.trim();
+    String url = server.arg("url"); url.trim();
+    bool avail = (server.arg("avail") == "1");
+    if (avail && url.startsWith("https://github.com/greenmine2002-svg/wifi_radio_esp32s3/")) {
+      ghLatestVer = ver;
+      ghLatestUrl = url;
+      ghUpdateAvail = true;
+      ghCheckMsg = "Доступна новая версия: " + ver;
+    } else {
+      ghLatestVer = ver.length() ? ver : String(FW_VERSION);
+      ghLatestUrl = "";
+      ghUpdateAvail = false;
+      ghCheckMsg = "Установлена актуальная версия (" + String(FW_VERSION) + ")";
+    }
+    ghLastCheckMs = millis();
+    server.send(200, "text/plain", "OK");
+    return;
+  }
   ghCheckPending = true;
   server.send(200, "text/plain", "OK");
 });
@@ -13120,6 +13671,355 @@ if (!drawMusicScreensaver(true)) {
 }
 }
 
+// =========================================================================
+// Интернет-ТВ (IPTV: HLS + MPEG-TS + LibAvc H.264, без автостарта)
+// =========================================================================
+IptvSource iptvSource;
+extern "C" void tv_audio_clock(uint32_t consumed, uint32_t pending, uint32_t rate) {
+  if (iptvSource.active) iptvSource.updateAudioClock(consumed, pending, rate);
+}
+static TvTime::FramePacer tvPacer;
+static uint32_t tvLastRenderedSeq = 0;
+static unsigned long tvOsdUntilMs = 0;
+static int tvMenuCursor = 0;
+static String tvAudioUrlPending = "";
+static bool tvAudioConnected = false;
+static unsigned long tvAudioConnectAtMs = 0;
+static unsigned long tvAudioLastConnectMs = 0;
+static uint32_t tvAudioPrevRestarts = 0;
+static unsigned long tvAudioLastBytesMs = 0;
+static uint32_t tvAudioLastFilled = 0;
+volatile bool tvAudioForceReconnect = false;
+
+void enterTvMode(int chIdx) {
+  if (radioRec.active) radioRec.stop();
+  if (uiState == STATE_STANDBY) {
+    saveStandbySettings(false);
+    scheduleAmpOn(AMP_ON_DELAY_MS);
+  }
+  cancelCoverArt();
+  audio.stopSong();
+  audioPaused = false;
+  // Освобождаем неиспользуемые в режиме ТВ буферы PSRAM (~743 КБ), чтобы libfaad SBR + LibAvcS3 не упирались в OOM
+  ym.releaseApiBuf();
+  mr.releaseApiBuf();
+  if (brandLogoBigSprite.getBuffer()) brandLogoBigSprite.deleteSprite();
+  if (coverJpgBuf) { free(coverJpgBuf); coverJpgBuf = nullptr; coverJpgLen = 0; }
+  Serial.printf("[TV] Pre-start PSRAM=%uK DRAM=%uK\n",
+                (unsigned)(ESP.getFreePsram() / 1024), (unsigned)(ESP.getFreeHeap() / 1024));
+  musicSaverActive = false;
+  isScreenDimmed = false;
+  tft.setBrightness(activeBrightness);
+
+  if (iptvSource.channels.empty()) iptvSource.loadChannels();
+  int cnt = (int)iptvSource.channels.size();
+  int target = (chIdx >= 0) ? chIdx : iptvSource.currentIndex;
+  if (cnt > 0) {
+    target = ((target % cnt) + cnt) % cnt;
+  } else {
+    target = 0;
+  }
+
+  uiState = STATE_TV;
+  tvLastRenderedSeq = 0;
+  tvPacer = {};
+  tvOsdUntilMs = millis() + 4500UL;
+  drawTvScreen();
+
+  String tvAudioUrl;
+  if (iptvSource.startChannel(target, tvAudioUrl)) {
+    tvAudioUrlPending = tvAudioUrl;
+    tvAudioConnected = false;
+    tvAudioForceReconnect = false;
+    tvAudioConnectAtMs = millis() + 250UL;
+    scheduleAmpOn(AMP_ON_DELAY_MS);
+  }
+  tvOsdUntilMs = millis() + 4500UL;
+  needFullRedraw = true;
+}
+
+void exitTvMode() {
+  tvAudioUrlPending = "";
+  tvAudioConnected = false;
+  tvAudioForceReconnect = false;
+  iptvSource.stop();
+  audio.stopSong();
+  // Восстанавливаем освобождённые PSRAM-буферы обложек и заставки
+  if (!coverJpgBuf) coverJpgBuf = (uint8_t*)ps_malloc(COVER_MAX_BYTES);
+  if (!tft.isHeadless && !brandLogoBigSprite.getBuffer()) {
+    brandLogoBigSprite.setPsram(true);
+    brandLogoBigSprite.setColorDepth(16);
+    if (brandLogoBigSprite.createSprite(232, 232) != nullptr) {
+      brandLogoBigSprite.fillScreen(TFT_BLACK);
+      brandLogoBigSprite.drawJpg(kBrandLogoJpg, kBrandLogoJpgLen, 0, 0);
+    }
+  }
+  switchMode(activeMode);
+}
+
+void serviceTvAudio() {
+  if (iptvSource.cleanupPending && !iptvSource.workers.load()) iptvSource.stop();
+  if ((uiState != STATE_TV && uiState != STATE_TV_MENU) || !iptvSource.active) return;
+  const unsigned long now = millis();
+  if (audioPaused) { tvAudioForceReconnect = false; return; }
+
+  if (!tvAudioConnected) {
+    if (!iptvSource.audioSrvReady) {
+      if (now - tvAudioConnectAtMs > 3000UL) tvAudioConnectAtMs = now - 200UL;
+      return;
+    }
+    if ((long)(now - tvAudioConnectAtMs) < 0) return;
+    if ((long)(now - tvAudioLastConnectMs) < 1500UL) return;
+    tvAudioLastConnectMs = now;
+    audio.stopSong();
+    tvAudioConnected = true;
+    tvAudioPrevRestarts = iptvSource.audioSrvRestarts;
+    tvAudioLastBytesMs = now;
+    tvAudioLastFilled = audio.inBufferFilled();
+    Serial.printf("[TV] audio -> %s (srv ready, restarts=%lu)\n",
+                  tvAudioUrlPending.c_str(), (unsigned long)iptvSource.audioSrvRestarts);
+    audio.connecttohost(tvAudioUrlPending.c_str());
+    return;
+  }
+
+  if (iptvSource.audioSrvRestarts != tvAudioPrevRestarts) {
+    tvAudioPrevRestarts = iptvSource.audioSrvRestarts;
+    if ((long)(now - tvAudioLastConnectMs) >= 1500UL) {
+      tvAudioLastConnectMs = now;
+      audio.stopSong();
+      audio.connecttohost(tvAudioUrlPending.c_str());
+      tvAudioLastBytesMs = now;
+      tvAudioLastFilled = audio.inBufferFilled();
+      Serial.println("[TV] audio reconnect (bridge restarted)");
+    }
+    return;
+  }
+
+  if (tvAudioForceReconnect) {
+    tvAudioForceReconnect = false;
+    if ((long)(now - tvAudioLastConnectMs) >= 800UL) {
+      tvAudioLastConnectMs = now;
+      tvAudioLastBytesMs = now;
+      audio.stopSong();
+      audio.connecttohost(tvAudioUrlPending.c_str());
+      tvAudioLastFilled = audio.inBufferFilled();
+      Serial.println("[TV] audio reconnect (eof)");
+    }
+    return;
+  }
+
+  uint32_t filled = audio.inBufferFilled();
+  if (filled != tvAudioLastFilled) {
+    tvAudioLastFilled = filled;
+    tvAudioLastBytesMs = now;
+  } else if (!audioPaused && (now - tvAudioLastBytesMs) > 10000UL &&
+             (long)(now - tvAudioLastConnectMs) >= 8000UL) {
+    tvAudioLastConnectMs = now;
+    tvAudioLastBytesMs = now;
+    audio.stopSong();
+    audio.connecttohost(tvAudioUrlPending.c_str());
+    Serial.printf("[TV] audio stall -> reconnect (buf=%u, running=%d)\n",
+                  (unsigned)filled, (int)audio.isRunning());
+  }
+}
+
+void drawTvOsd(bool toCanvas) {
+  int vPct = constrain((volume * 100 + 10) / 21, 0, 100);
+  String left = String(iptvSource.currentIndex + 1) + "/" + String((int)iptvSource.channels.size()) + " " + iptvSource.currentName();
+  String right = (iptvSource.videoW > 0 ? (String((int)iptvSource.currentFps) + "fps ") : "") + String(vPct) + "%";
+  int barW = constrain((volume * 44) / 21, 0, 44);
+
+  if (toCanvas) {
+    canvas.fillRect(0, 206, 320, 34, 0x0842);
+    canvas.drawFastHLine(0, 206, 320, 0x3F9F);
+    setSkinFont(canvas, 14);
+    canvas.setTextDatum(ML_DATUM);
+    canvas.setTextColor(0xFFFF);
+    canvas.drawString(PodcastSkin::trimToWidth(canvas, left, 206), 8, 223);
+    // Мини-полоска громкости + FPS/процент
+    canvas.fillRoundRect(220, 219, 44, 7, 3, 0x2149);
+    if (barW > 0) canvas.fillRoundRect(220, 219, barW, 7, 3, 0x3F9F);
+    setSkinFont(canvas, 12);
+    canvas.setTextDatum(MR_DATUM);
+    canvas.setTextColor(0x7FE0);
+    canvas.drawString(right, 314, 223);
+    canvas.setTextDatum(TL_DATUM);
+    return;
+  }
+
+  tft.startWrite();
+  tft.fillRect(0, 206, 320, 34, 0x0842);
+  tft.drawFastHLine(0, 206, 320, 0x3F9F);
+  setSkinFont(tft, 14);
+  tft.setTextDatum(ML_DATUM);
+  tft.setTextColor(0xFFFF);
+  tft.drawString(PodcastSkin::trimToWidth(canvas, left, 206), 8, 223);
+  tft.fillRoundRect(220, 219, 44, 7, 3, 0x2149);
+  if (barW > 0) tft.fillRoundRect(220, 219, barW, 7, 3, 0x3F9F);
+  setSkinFont(tft, 12);
+  tft.setTextDatum(MR_DATUM);
+  tft.setTextColor(0x7FE0);
+  tft.drawString(right, 314, 223);
+  tft.setTextDatum(TL_DATUM);
+  tft.endWrite();
+}
+
+void drawTvScreen() {
+  if (tft.isHeadless) return;
+  static uint32_t shown = 0, windowStart = 0, synced = 0;
+  static uint32_t lastPush = 0, minGap = UINT32_MAX, maxGap = 0, onTime = 0;
+  static uint32_t prevPts = 0, steps = 0, regular = 0, jumps = 0;
+  static int32_t maxStep = 0;
+  static bool havePts = false;
+  static int32_t sumLag = 0, minLag = INT32_MAX, maxLag = INT32_MIN;
+  if (!tvLastRenderedSeq) {
+    shown = synced = onTime = maxGap = 0;
+    havePts = false;
+    steps = regular = jumps = maxStep = 0;
+    minGap = UINT32_MAX;
+    windowStart = millis();
+    sumLag = 0; minLag = INT32_MAX; maxLag = INT32_MIN;
+  }
+  const bool osdNow = ((long)(millis() - tvOsdUntilMs) < 0);
+  bool hasFrame = false;
+  if (iptvSource.frontBuf && iptvSource.frameSeq > 0 && iptvSource.bufMutex) {
+    static bool tvPrevOsdActive = true;
+    const bool fullClear = (tvLastRenderedSeq == 0 || osdNow || tvPrevOsdActive);
+    tvPrevOsdActive = osdNow;
+    if (xSemaphoreTake(iptvSource.bufMutex, pdMS_TO_TICKS(40)) == pdTRUE) {
+      const uint32_t pushStart = millis();
+      if (tvLastRenderedSeq != iptvSource.frameSeq && tvPacer.waitMs(pushStart)) {
+        xSemaphoreGive(iptvSource.bufMutex);
+        return;
+      }
+      int yOff = fullClear ? 0 : (int)iptvSource.videoOffY;
+      int dstH = fullClear ? 240 : (int)iptvSource.videoDstH;
+      if (canvas.pushFrameDirect(iptvSource.frontBuf, yOff, dstH)) {
+        hasFrame = true;
+      } else if (tft.isLarge480) {
+        // На 480x320 рисуем кадр + OSD в canvas 320x240 и масштабируем целиком в 480x320
+        memcpy(canvas.getBuffer(), iptvSource.frontBuf, 320 * 240 * 2);
+        if (osdNow) drawTvOsd(true);
+        canvas.pushSprite(0, 0);
+        hasFrame = true;
+      }
+      if (hasFrame && tvLastRenderedSeq != iptvSource.frameSeq) {
+        if (tvPacer.started) {
+          const uint32_t gap = pushStart - lastPush;
+          minGap = min(minGap, gap);
+          maxGap = max(maxGap, gap);
+          if (gap <= 180) ++onTime;
+        }
+        ++shown;
+        lastPush = pushStart;
+        tvPacer.presented(pushStart);
+        tvLastRenderedSeq = iptvSource.frameSeq;
+        iptvSource.displayedSeq.store(tvLastRenderedSeq);
+        if (havePts && iptvSource.frontTimed) {
+          const int32_t step = TvTime::deltaMs(iptvSource.frontPts, prevPts);
+          ++steps;
+          if (step >= 120 && step <= 160) ++regular;
+          if (step > 200 || step <= 0) ++jumps;
+          maxStep = max(maxStep, step);
+        }
+        havePts = iptvSource.frontTimed;
+        prevPts = iptvSource.frontPts;
+        uint32_t played;
+        if (iptvSource.frontTimed && iptvSource.audioPosition(played)) {
+          int32_t lag = TvTime::deltaMs(played, iptvSource.frontPts);
+          sumLag += lag;
+          minLag = min(minLag, lag);
+          maxLag = max(maxLag, lag);
+          ++synced;
+        }
+      }
+      xSemaphoreGive(iptvSource.bufMutex);
+      const uint32_t now = millis();
+      if (now - windowStart >= 6000UL) {
+        if (synced && synced * 4 >= shown * 3 && minLag > -600 && maxLag < 600) {
+          iptvSource.advanceMs.store(TvTime::adjustAdvance(iptvSource.advanceMs.load(),
+              sumLag / (int32_t)synced, now - windowStart, shown));
+        }
+        shown = synced = onTime = maxGap = 0;
+        steps = regular = jumps = maxStep = 0;
+        minGap = UINT32_MAX;
+        windowStart = now;
+        sumLag = 0; minLag = INT32_MAX; maxLag = INT32_MIN;
+      }
+    }
+  }
+  if (hasFrame) {
+    if (osdNow && !tft.isLarge480) {
+      drawTvOsd(false);
+    }
+    return;
+  }
+  canvas.fillScreen(0x0000);
+  setSkinFont(canvas, 18);
+  canvas.setTextDatum(MC_DATUM);
+  canvas.setTextColor(0x3F9F);
+  canvas.drawString(iptvSource.currentName(), 160, 92);
+  setSkinFont(canvas, 14);
+  canvas.setTextColor(0xAD55);
+  canvas.drawString(iptvSource.statusText.length() ? iptvSource.statusText : "Подключение к ТВ...", 160, 128);
+  setSkinFont(canvas, 12);
+  canvas.setTextColor(0x6B6D);
+  canvas.drawString("OK: список каналов  •  Долго OK: выход", 160, 162);
+  drawTvOsd(true);
+  canvas.pushSprite(0, 0);
+}
+
+void drawTvMenuScreen() {
+  if (tft.isHeadless) return;
+  canvas.fillScreen(0x0842);
+  canvas.fillRect(0, 0, 320, 28, 0x10A5);
+  canvas.drawFastHLine(0, 28, 320, 0x3F9F);
+  canvas.fillRect(8, 7, 4, 14, 0x3F9F);
+  canvas.setTextDatum(ML_DATUM);
+  setSkinFont(canvas, 16);
+  canvas.setTextColor(0xF7BE);
+  canvas.drawString("ТВ каналы (IPTV)", 18, 14);
+  drawMiniWiFi(254, 7, false);
+  const int nCh = (int)iptvSource.channels.size();
+  const int total = nCh + 2; // 0 = Назад, 1..nCh = каналы, nCh+1 = Выйти из ТВ
+  if (tvMenuCursor < 0) tvMenuCursor = 0;
+  if (tvMenuCursor >= total) tvMenuCursor = total - 1;
+  canvas.setTextDatum(MR_DATUM);
+  canvas.setFont(&fonts::DejaVu12);
+  canvas.setTextColor(0x9DFB);
+  canvas.drawString(String(tvMenuCursor + 1) + "/" + String(total), 312, 14);
+  canvas.setTextDatum(TL_DATUM);
+
+  const int rowH = 28;
+  const int maxVis = 7;
+  int startIdx = max(0, min(tvMenuCursor - maxVis / 2, max(0, total - maxVis)));
+  for (int v = 0; v < maxVis && (startIdx + v) < total; ++v) {
+    int idx = startIdx + v;
+    int y = 32 + v * rowH;
+    bool sel = (idx == tvMenuCursor);
+    bool isPlaying = (idx >= 1 && idx <= nCh && (idx - 1) == iptvSource.currentIndex && iptvSource.active);
+    uint16_t bg = sel ? 0x2230 : ((v & 1) ? 0x0883 : 0x0842);
+    canvas.fillRoundRect(6, y, 308, rowH - 2, 6, bg);
+    if (sel) canvas.drawRoundRect(6, y, 308, rowH - 2, 6, 0x3F9F);
+    setSkinFont(canvas, 14);
+    canvas.setTextDatum(ML_DATUM);
+    if (idx == 0) {
+      canvas.setTextColor(sel ? TFT_WHITE : 0x7FE0);
+      canvas.drawString("← Вернуться к просмотру", 14, y + rowH / 2 - 1);
+    } else if (idx == nCh + 1) {
+      canvas.setTextColor(sel ? 0xFBE0 : 0xF9A6);
+      canvas.drawString("✕ Выйти из ТВ", 14, y + rowH / 2 - 1);
+    } else {
+      int ch = idx - 1;
+      canvas.setTextColor(isPlaying ? 0x7FE0 : (sel ? TFT_WHITE : 0xD6BA));
+      String label = (isPlaying ? "▶ " : (String(ch + 1) + ". ")) + iptvSource.channels[ch].name;
+      canvas.drawString(PodcastSkin::trimToWidth(canvas, label, 290), 14, y + rowH / 2 - 1);
+    }
+  }
+  canvas.setTextDatum(TL_DATUM);
+  canvas.pushSprite(0, 0);
+}
+
 // --- Полная перерисовка экрана ---
 void renderFullScreen() {
 if (tft.isHeadless) { needFullRedraw = false; return; }
@@ -13192,6 +14092,14 @@ if (uiState == STATE_MDS_ACTION) {
   drawMdsActionScreen();
   return;
 }
+if (uiState == STATE_TV) {
+  drawTvScreen();
+  return;
+}
+if (uiState == STATE_TV_MENU) {
+  drawTvMenuScreen();
+  return;
+}
 if (uiState == STATE_STANDBY) {
 drawThemeBg(THEME_RADIO);
 drawMiniWiFi(288, 10, true);
@@ -13219,11 +14127,24 @@ int x0    = max(8, 160 - totW / 2);
 drawWeatherIcon(x0, 174, weatherCode);
 canvas.setTextDatum(ML_DATUM);
 canvas.setTextColor(sbTempCol);
-canvas.drawString(cityLbl, x0 + 23, 182);
-drawTempGraphic(x0 + 23 + lblW, 182, sbTempCol);
+canvas.drawString(cityLbl, x0 + 23, 180);
+drawTempGraphic(x0 + 23 + lblW, 180, sbTempCol);
+String wxExtra;
+if (weatherValid) {
+  if (weatherPressureMm > 0) wxExtra += String(weatherPressureMm) + " мм";
+  if (weatherHumidity >= 0) { if (wxExtra.length()) wxExtra += " · "; wxExtra += String(weatherHumidity) + "%"; }
+  if (weatherWindMs >= 0.0f) { if (wxExtra.length()) wxExtra += " · "; wxExtra += String((int)roundf(weatherWindMs)) + " м/с"; }
+}
+if (wxExtra.length() > 0) {
+  setSkinFont(canvas, 12);
+  canvas.setTextDatum(MC_DATUM);
+  canvas.setTextColor(0x6B7D);
+  canvas.drawString(wxExtra, 160, 202);
+}
+canvas.setTextDatum(MC_DATUM);
 canvas.setFont(&fonts::DejaVu12);
 canvas.setTextColor(wifiOk ? 0x4A8E : TFT_RED);
-canvas.drawString(wifiOk ? WiFi.localIP().toString() : "OFFLINE", 160, 218);
+canvas.drawString(wifiOk ? WiFi.localIP().toString() : "OFFLINE", 160, 224);
 canvas.pushSprite(0, 0);
 return;
 }
@@ -13812,7 +14733,9 @@ bufPercent = 0;
 }
 if ((activeSourceSkin() != SOURCE_SKIN_CURRENT &&
     (uiState == STATE_RADIO || uiState == STATE_YANDEX ||
-     uiState == STATE_MAILRU || uiState == STATE_MP3)) || uiState == STATE_STAROE || uiState == STATE_TORRENT || uiState == STATE_MDS) {
+     uiState == STATE_MAILRU || uiState == STATE_MP3)) ||
+    ((uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST) && activeSourceSkin() == 27) ||
+    uiState == STATE_STAROE || uiState == STATE_TORRENT || uiState == STATE_MDS) {
 struct tm timeinfo;
 char hmBuf[10] = "--:--";
 if (getFastLocalTime(&timeinfo)) strftime(hmBuf, sizeof(hmBuf), "%H:%M", &timeinfo);
@@ -14019,11 +14942,11 @@ static void syncAudioDspSettings() {
                      (ss == SCREEN_DIM_RANDOM && randomScreensaverSkin == SKIN_SPECTRUM);
     } else if (uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST) {
       AppMode curM = (uiState == STATE_LBOOK) ? MODE_LBOOK : ((uiState == STATE_PODCAST) ? MODE_PODCAST : MODE_BOOK);
-      needSpectrum = (activeSpokenSkinStyle(curM) >= 0);
+      needSpectrum = (activeSpokenSkinStyle(curM) >= 0) || (activeSourceSkin() == 27);
     } else if (uiState == STATE_RADIO || uiState == STATE_YANDEX ||
                uiState == STATE_MAILRU || uiState == STATE_MP3 || uiState == STATE_STAROE || uiState == STATE_TORRENT || uiState == STATE_MDS) {
       const uint8_t sk = activeSourceSkin();
-      needSpectrum = (sk == 1 || sk == 11 || sk == 12 || sk == 26) ||
+      needSpectrum = (sk == 1 || sk == 11 || sk == 12 || sk == 26 || sk == 27) ||
                      (sk >= 100 && sk < 100 + CustomSkin::MAX_SLOTS && CustomSkin::needsSpectrum());
     }
   }
@@ -14294,6 +15217,25 @@ void serviceMqttCommands() {
     String sub = cmd.subtopic; sub.trim(); sub.toLowerCase();
     String pl  = cmd.payload;  pl.trim();
     String plLo = pl; plLo.toLowerCase();
+    if (sub == "__weather") {
+      float mv = 0.0f;
+      bool parsed = false;
+      if (pl.startsWith("{")) {
+        parsed = extractJsonFloat(pl, "temperature", mv) || extractJsonFloat(pl, "temp", mv) || extractJsonFloat(pl, "value", mv);
+      } else if (pl.length() > 0 && (isdigit((unsigned char)pl[0]) || pl[0] == '-' || pl[0] == '+')) {
+        mv = pl.toFloat();
+        parsed = (mv > -80.0f && mv < 80.0f);
+      }
+      if (parsed) {
+        xSemaphoreTake(netMutex, portMAX_DELAY);
+        weatherTempC = mv;
+        weatherValid = true;
+        weatherMqttLastMs = millis();
+        xSemaphoreGive(netMutex);
+        needFullRedraw = true;
+      }
+      continue;
+    }
     noteUserActivity();
 
     if (sub == "power") {
@@ -14485,6 +15427,43 @@ void serviceTouchInput() {
       scheduleAmpOn(AMP_ON_DELAY_MS);
       needFullRedraw = true;
     }
+    return;
+  }
+
+  if (uiState == STATE_TV) {
+    if (ev.type == TOUCH_EV_SWIPE_LEFT) {
+      enterTvMode(iptvSource.currentIndex + 1);
+    } else if (ev.type == TOUCH_EV_SWIPE_RIGHT) {
+      enterTvMode(iptvSource.currentIndex - 1);
+    } else if (ev.type == TOUCH_EV_SWIPE_UP) {
+      volume = constrain(volume + 2, 0, 21);
+      audio.setVolume(volume); applyEqualizerSettings();
+      tvOsdUntilMs = millis() + 3500UL;
+      needFullRedraw = true;
+    } else if (ev.type == TOUCH_EV_SWIPE_DOWN) {
+      volume = constrain(volume - 2, 0, 21);
+      audio.setVolume(volume); applyEqualizerSettings();
+      tvOsdUntilMs = millis() + 3500UL;
+      needFullRedraw = true;
+    } else if (ev.type == TOUCH_EV_TAP) {
+      if ((long)(millis() - tvOsdUntilMs) < 0) tvOsdUntilMs = 0;
+      else tvOsdUntilMs = millis() + 4000UL;
+      needFullRedraw = true;
+    } else if (ev.type == TOUCH_EV_DOUBLE_TAP) {
+      tvMenuCursor = 1 + max(0, iptvSource.currentIndex);
+      uiState = STATE_TV_MENU;
+      menuLastActivity = millis();
+      needFullRedraw = true;
+    } else if (ev.type == TOUCH_EV_LONG_PRESS) {
+      exitTvMode();
+    }
+    return;
+  }
+  if (uiState == STATE_TV_MENU) {
+    if (ev.type == TOUCH_EV_SWIPE_UP) irInjectDownSteps += 1;
+    else if (ev.type == TOUCH_EV_SWIPE_DOWN) irInjectUpSteps += 1;
+    else if (ev.type == TOUCH_EV_TAP) irInjectOkEv = BTN_SHORT;
+    else if (ev.type == TOUCH_EV_LONG_PRESS) irInjectOkEv = BTN_LONG;
     return;
   }
 
@@ -15341,7 +16320,7 @@ bool isSourceSkinSupported(int skinId) {
 return skinId == 0 || skinId == 1 || skinId == 11 ||
        skinId == 12 || skinId == 20 || skinId == 21 ||
        skinId == 22 || skinId == 23 || skinId == 24 ||
-       skinId == 25 || skinId == 26 || skinId == 30 || skinId == 31 ||
+       skinId == 25 || skinId == 26 || skinId == 27 || skinId == 30 || skinId == 31 ||
        skinId == 32 || skinId == SOURCE_SKIN_CURRENT ||
        (skinId >= 100 && skinId < 100 + CustomSkin::MAX_SLOTS);
 }
@@ -15363,7 +16342,7 @@ uint8_t sid = sourceSkinId[constrain((int)mode, 0, 9)];
 if (sid == 30) return 0;
 if (sid == 31) return 1;
 if (sid == 32) return 2;
-if (sid == 23 || sid == 24 || sid == 25) return -1;
+if (sid == 23 || sid == 24 || sid == 25 || sid == 27) return -1;
 // Для Подкастов по умолчанию (включая старый 0 из NVS) — On-Air Studio (0)
 if (mode == MODE_PODCAST && sid != SOURCE_SKIN_CURRENT) return 0;
 return -1;
@@ -15384,28 +16363,28 @@ Serial.println("[IR] Раскладка обновлена — обучите п
 } else {
 for (int i = 0; i < IR_ACTION_COUNT; ++i) {
 String k = "k" + String(i) + "_";
-irKeys[i].address  = prefs.getUShort((k + "a").c_str(), 0);
-irKeys[i].command  = prefs.getUShort((k + "c").c_str(), 0);
+irKeys[i].code     = prefs.getULong64((k + "q").c_str(), 0ULL);
 irKeys[i].protocol = prefs.getUShort((k + "p").c_str(), 0);
-irKeys[i].valid    = prefs.getBool((k + "v").c_str(), false);
+irKeys[i].valid    = prefs.getBool((k + "v").c_str(), false) && (irKeys[i].code != 0ULL);
 }
 }
 prefs.end();
 }
-void saveIrBinding(int action, const IRData& d) {
+void saveIrBindingRaw(int action, uint16_t proto, uint64_t code, bool valid) {
 if (action < 0 || action >= IR_ACTION_COUNT) return;
-irKeys[action].address  = d.address;
-irKeys[action].command  = d.command;
-irKeys[action].protocol = (uint16_t)d.protocol;
-irKeys[action].valid    = true;
+irKeys[action].code     = code;
+irKeys[action].protocol = proto;
+irKeys[action].valid    = valid && (code != 0ULL);
 prefs.begin("irkeys", false);
 String k = "k" + String(action) + "_";
-prefs.putUShort((k + "a").c_str(), irKeys[action].address);
-prefs.putUShort((k + "c").c_str(), irKeys[action].command);
+prefs.putULong64((k + "q").c_str(), irKeys[action].code);
 prefs.putUShort((k + "p").c_str(), irKeys[action].protocol);
-prefs.putBool((k + "v").c_str(), true);
+prefs.putBool((k + "v").c_str(), irKeys[action].valid);
 prefs.putUShort("ver", IR_BINDINGS_VER);
 prefs.end();
+}
+void saveIrBinding(int action, const decode_results& r) {
+saveIrBindingRaw(action, (uint16_t)r.decode_type, r.value, true);
 }
 void clearIrBinding(int action) {
 if (action < 0 || action >= IR_ACTION_COUNT) return;
@@ -15593,7 +16572,15 @@ static void drawSourceTileIcon(int idx, int cx, int cy, bool sel, uint16_t bgOve
       canvas.fillRect(cx + 7, cy + 7, 4, 4, tip);
       break;
     }
-    case 9: { // Настройки
+    case 9: { // МДС (наушники / космос)
+      uint16_t c = sel ? TFT_WHITE : 0x92DF;
+      canvas.drawArc(cx, cy + 2, 8, 11, 180, 360, c);
+      canvas.fillRoundRect(cx - 12, cy + 1, 5, 9, 2, c);
+      canvas.fillRoundRect(cx + 7, cy + 1, 5, 9, 2, c);
+      canvas.fillCircle(cx, cy + 2, 3, sel ? 0xFE60 : 0x3F9F);
+      break;
+    }
+    case 10: { // Настройки
       uint16_t c = sel ? TFT_WHITE : 0x9CF3;
       for (int a = 0; a < 8; ++a) {
         float rad = a * 0.785398f;
@@ -15602,6 +16589,16 @@ static void drawSourceTileIcon(int idx, int cx, int cy, bool sel, uint16_t bgOve
       }
       canvas.fillCircle(cx, cy, 8, c);
       canvas.fillCircle(cx, cy, 4, tileBg);
+      break;
+    }
+    case 11: { // ТВ (IPTV)
+      uint16_t c = sel ? TFT_WHITE : 0x3F9F;
+      canvas.drawLine(cx - 5, cy - 11, cx, cy - 5, c);
+      canvas.drawLine(cx + 5, cy - 11, cx, cy - 5, c);
+      canvas.drawRoundRect(cx - 12, cy - 5, 24, 16, 3, c);
+      canvas.fillRect(cx - 9, cy - 2, 14, 10, sel ? 0x3F9F : 0x09CE);
+      canvas.fillCircle(cx + 8, cy + 1, 2, sel ? 0xFE60 : 0x7FE0);
+      canvas.fillCircle(cx + 8, cy + 6, 1, c);
       break;
     }
   }
@@ -15616,8 +16613,9 @@ void drawSourceMenuScreen() {
   canvas.setTextColor(0xF7BE);
   canvas.drawString("Выбор источника", 18, 14);
 
-  int visible[11], n = 0;
+  int visible[12], n = 0;
   for (int i = 0; i < 10; ++i) if (sourceEnabled[i]) visible[n++] = i;
+  visible[n++] = 11; // пункт «ТВ (IPTV)»
   visible[n++] = 10; // пункт «Настройки»
   if (sourceMenuCursor >= n) sourceMenuCursor = max(0, n - 1);
 
@@ -15628,7 +16626,7 @@ void drawSourceMenuScreen() {
   canvas.drawString(String(sourceMenuCursor + 1) + "/" + String(n), 312, 14);
   canvas.setTextDatum(TL_DATUM);
 
-  static const uint16_t tileAccent[11] = {
+  static const uint16_t tileAccent[12] = {
     0x2E7B, // 0 Радио
     0xFE60, // 1 Яндекс
     0x3C9F, // 2 Mail.ru
@@ -15639,9 +16637,10 @@ void drawSourceMenuScreen() {
     0xFCA0, // 7 Старое Радио
     0x3F9F, // 8 Торрент (TorrServer)
     0x92DF, // 9 МДС (Модель для сборки)
-    0x7BEF  // 10 Настройки
+    0x7BEF, // 10 Настройки
+    0x07FF  // 11 ТВ (IPTV)
   };
-  static const uint16_t tileDark[11] = {
+  static const uint16_t tileDark[12] = {
     0x09AD, // 0 Радио
     0x39E2, // 1 Яндекс
     0x09AE, // 2 Mail.ru
@@ -15652,10 +16651,11 @@ void drawSourceMenuScreen() {
     0x3922, // 7 Старое Радио
     0x09CE, // 8 Торрент (TorrServer)
     0x1865, // 9 МДС (Модель для сборки)
-    0x18E4  // 10 Настройки
+    0x18E4, // 10 Настройки
+    0x02B1  // 11 ТВ (IPTV)
   };
-  static const char* shortLabels[11] = {
-    "Радио", "Яндекс", "Облако", "SD / USB", "Подкасты", "Кн. в ухе", "Аудиокниги", "Старое рад.", "Торрент", "МДС", "Настройки"
+  static const char* shortLabels[12] = {
+    "Радио", "Яндекс", "Облако", "SD / USB", "Подкасты", "Кн. в ухе", "Аудиокниги", "Старое рад.", "Торрент", "МДС", "Настройки", "ТВ"
   };
 
   auto getSub = [&](int mode) -> String {
@@ -15670,6 +16670,7 @@ void drawSourceMenuScreen() {
       case 7: return String((int)staroeSource.shelf.size()) + " в архиве · 3 эфира";
       case 8: return torrSource.isConfigured() ? (torrSource.activeTitle.length() ? torrSource.activeTitle : "TorrServer готов") : "Укажите TorrServer";
       case 9: return String((int)mdsSource.shelf.size()) + " на полке · каталог + эфир";
+      case 11: return String((int)iptvSource.channels.size()) + " каналов · H.264 IPTV";
       default: return "Wi-Fi, звук, ИК, пины";
     }
   };
@@ -15692,7 +16693,7 @@ void drawSourceMenuScreen() {
   };
 
   int selectedMode = visible[sourceMenuCursor];
-  const char* selectedName = (selectedMode == 10) ? "Настройки устройства" : sourceNames[selectedMode];
+  const char* selectedName = (selectedMode == 10) ? "Настройки устройства" : (selectedMode == 11 ? "ТВ (IPTV)" : sourceNames[selectedMode]);
   uint16_t selAcc = tileAccent[selectedMode];
   uint16_t selDark = tileDark[selectedMode];
 
@@ -16432,6 +17433,7 @@ volume = constrain(volume + step, 0, 21);
 audio.setVolume(volume);
 applyEqualizerSettings();
 if (volume > 0) irMuteSavedVol = volume;
+if (uiState == STATE_TV) tvOsdUntilMs = millis() + 3500UL;
 needFullRedraw = true;
 break;
 case IR_VOL_DOWN:
@@ -16439,6 +17441,7 @@ volume = constrain(volume - step, 0, 21);
 audio.setVolume(volume);
 applyEqualizerSettings();
 if (volume > 0) irMuteSavedVol = volume;
+if (uiState == STATE_TV) tvOsdUntilMs = millis() + 3500UL;
 needFullRedraw = true;
 break;
 default: break;
@@ -16513,6 +17516,8 @@ case STATE_IR_LEARN:
 if (irLearning) { irLearning = false; showToast("Обучение отменено", false); }
 else uiState = STATE_SETTINGS;
 break;
+case STATE_TV_MENU: uiState = STATE_TV; tvLastRenderedSeq = 0; tvOsdUntilMs = millis() + 3500UL; break;
+case STATE_TV: exitTvMode(); return;
 case STATE_STANDBY: exitStandby(); return;
 default: uiState = STATE_SOURCE_MENU; sourceMenuCursor = 0; break;
 }
@@ -16590,6 +17595,7 @@ needFullRedraw = true;
 }
 void irDoSkip(int dir) {
 if (uiState == STATE_STANDBY) { exitStandby(); return; }
+if (uiState == STATE_TV) { enterTvMode(iptvSource.currentIndex + dir); return; }
 if (activeMode == MODE_RADIO) {
 playStation(currentStation + dir);
 } else if ((activeMode == MODE_MP3) && !mp3Tracks.empty()) {
@@ -16608,7 +17614,7 @@ needFullRedraw = true;
 void irOpenPlaylist() {
 if (uiState == STATE_STANDBY) { exitStandby(); return; }
 bool playback = (uiState == STATE_RADIO || uiState == STATE_MP3 ||
-uiState == STATE_YANDEX || uiState == STATE_MAILRU);
+uiState == STATE_YANDEX || uiState == STATE_MAILRU || uiState == STATE_TV);
 if (playback) irInjectOkEv = BTN_SHORT;
 else irDoBack();
 }
@@ -16660,25 +17666,37 @@ irLearning = false;
 showToast("Обучение отменено", false);
 needFullRedraw = true;
 }
-if (!pinCfg.irEn || pinCfg.irPin < 0) return;
-if (!IrReceiver.decode()) return;
-IRData d = IrReceiver.decodedIRData;
-bool isRepeat = (d.flags & IRDATA_FLAGS_IS_REPEAT) != 0;
-IrReceiver.resume();
+if (!pinCfg.irEn || pinCfg.irPin < 0 || !irRecv) return;
+if (!irRecv->decode(&irResults)) return;
+decode_results r = irResults;
+irRecv->resume();
+bool isRepeat = r.repeat || (r.value == kRepeat);
+if (!isRepeat && r.value == 0ULL) return;
+if (!isRepeat) {
+  irLastSeenText = typeToString(r.decode_type) + " · 0x" + uint64ToString(r.value, 16);
+  irLastSeenMs   = now;
+}
 if (irLearning) {
-if (isRepeat) return;
-saveIrBinding(irLearnCursor, d);
-irLearning = false;
-showToast("Кнопка сохранена", true);
-needFullRedraw = true;
-return;
+  if (isRepeat || r.value == 0ULL) return;
+  saveIrBinding(irLearnCursor, r);
+  irLearning = false;
+  showToast("Кнопка сохранена", true);
+  needFullRedraw = true;
+  return;
 }
 int action = -1;
-for (int i = 0; i < IR_ACTION_COUNT; ++i) {
-if (irKeys[i].valid &&
-irKeys[i].protocol == (uint8_t)d.protocol &&
-irKeys[i].address  == d.address &&
-irKeys[i].command  == d.command) { action = i; break; }
+if (isRepeat) {
+  if (irHoldAction >= 0 && irActionRepeatable(irHoldAction) && (now - irLastFrameMs) < 480UL) {
+    action = irHoldAction;
+  }
+} else {
+  for (int i = 0; i < IR_ACTION_COUNT; ++i) {
+    if (irKeys[i].valid && irKeys[i].code == r.value &&
+        (irKeys[i].protocol == (uint16_t)r.decode_type || r.decode_type == UNKNOWN)) {
+      action = i;
+      break;
+    }
+  }
 }
 if (action < 0) return;
 // Повторяемые действия: и NEC-повторы, и пульты, шлющие полные кадры подряд
@@ -16788,6 +17806,7 @@ if (screenDimSettingsNeedsMigration) {
 loadAutoOffSettings();
 loadAlarmSettings();
 mqttHa.begin();
+iptvSource.begin();
 loadMqttSettings();
 loadDlnaSettings();
 loadEqualizerSettings();
@@ -16807,7 +17826,10 @@ if (!sourceEnabled[(int)activeMode]) { for(int i=0;i<6;i++) if(sourceEnabled[i])
 #if ENABLE_IR_REMOTE
 loadIrBindings();
 if (pinCfg.irEn && pinCfg.irPin >= 0) {
-  IrReceiver.begin(pinCfg.irPin, DISABLE_LED_FEEDBACK);
+  pinMode(pinCfg.irPin, INPUT_PULLUP);
+  irRecv = new IRrecv((uint16_t)pinCfg.irPin, 1024, 15, true);
+  irRecv->setTolerance(30);
+  irRecv->enableIRIn();
 }
 #endif
 #if ENABLE_USB_HOST
@@ -16976,6 +17998,7 @@ static int spokenProgressiveSeek(int dir) {
 }
 void loop() {
 serviceSystemMonitor();
+serviceTvAudio();
 #if ENABLE_USB_HOST
 serviceUsbHost();
 #endif
@@ -17073,6 +18096,7 @@ if (wifiNow || apPortalActive) {
   }
 }
 syncAudioDspSettings();
+serviceRadioStreamWatchdog();
 bool clearYandexPlayer = false;
 if (netMutex) xSemaphoreTake(netMutex, portMAX_DELAY);
 clearYandexPlayer = ymTokenClearPending;
@@ -17652,7 +18676,7 @@ if (uiState != STATE_STANDBY && encDelta != 0) {
 static unsigned long lastEncMenuMs = 0;
 unsigned long nowEnc = millis();
 if (uiState == STATE_SOURCE_MENU) {
-int total=1; for(int i=0;i<10;i++) if(sourceEnabled[i]) total++;
+int total=2; for(int i=0;i<10;i++) if(sourceEnabled[i]) total++;
 sourceMenuCursor=((sourceMenuCursor+encDelta)%total+total)%total;
 needFullRedraw=true;
 } else if (uiState == STATE_SETTINGS) {
@@ -17767,6 +18791,22 @@ if (bCount > 0) {
   mdsActionCursor = ((mdsActionCursor + encDelta) % aCnt + aCnt) % aCnt;
   menuLastActivity = nowEnc;
   needFullRedraw = true;
+} else if (uiState == STATE_TV_MENU) {
+  int tCnt = (int)iptvSource.channels.size() + 2;
+  if (tCnt > 0) {
+    tvMenuCursor = ((tvMenuCursor + encDelta) % tCnt + tCnt) % tCnt;
+    menuLastActivity = nowEnc;
+    needFullRedraw = true;
+  }
+} else if (uiState == STATE_TV) {
+  int newVol = constrain(volume + encDelta, 0, 21);
+  if (newVol != volume) {
+    volume = newVol;
+    audio.setVolume(volume);
+    applyEqualizerSettings();
+  }
+  tvOsdUntilMs = millis() + 3500UL;
+  needFullRedraw = true;
 } else if (uiState == STATE_RADIO || uiState == STATE_MP3 ||
 uiState == STATE_YANDEX || uiState == STATE_MAILRU || uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST || uiState == STATE_STAROE || uiState == STATE_TORRENT || uiState == STATE_MDS) {
 // На экранах воспроизведения вращение энкодера плавно регулирует громкость (1 щелчок = 1 шаг)
@@ -17808,7 +18848,7 @@ lastEncMenuMs = nowEnc;
 }
 if (uiState != STATE_STANDBY) {
 bool isPlaybackScreen = (uiState == STATE_RADIO || uiState == STATE_MP3 ||
-uiState == STATE_YANDEX || uiState == STATE_MAILRU || uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST || uiState == STATE_STAROE || uiState == STATE_TORRENT || uiState == STATE_MDS);
+uiState == STATE_YANDEX || uiState == STATE_MAILRU || uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST || uiState == STATE_STAROE || uiState == STATE_TORRENT || uiState == STATE_MDS || uiState == STATE_TV);
 bool isTrackCtxPopup  = (uiState == STATE_YANDEX_ACTION || uiState == STATE_MAILRU_ACTION || uiState == STATE_MP3_ACTION);
 if (isPlaybackScreen) {
 if (uiState == STATE_PODCAST) {
@@ -17936,6 +18976,9 @@ else if (uiState == STATE_MDS) {
   if (mdsSource.playingArchive && upEv == BTN_SHORT) { mdsWatchPos = 0; mdsRestorePos = 0; mdsProgressAtMs = millis(); spokenProgressiveSeek(+1); }
   else mdsStepTrack(+1);
 }
+else if (uiState == STATE_TV) {
+  enterTvMode(iptvSource.currentIndex + 1);
+}
 else if ((uiState == STATE_MP3) && !mp3Tracks.empty()) playNextMp3Track();
 else if (uiState == STATE_YANDEX && ym.hasToken() && !ymBusy) { audio.stopSong(); cancelCoverArt(); queueYandexCmd(YM_CMD_NEXT,0,true); }
 else if (uiState == STATE_MAILRU && mr.hasPlayTracks() && !mrBusy) { audio.stopSong(); cancelCoverArt(); queueMailruCmd(MR_CMD_NEXT); }
@@ -17955,6 +18998,9 @@ else if (uiState == STATE_TORRENT && !torrSource.tracks.empty()) {
 else if (uiState == STATE_MDS) {
   if (mdsSource.playingArchive && dnEv == BTN_SHORT) { mdsWatchPos = 0; mdsRestorePos = 0; mdsProgressAtMs = millis(); spokenProgressiveSeek(-1); }
   else mdsStepTrack(-1);
+}
+else if (uiState == STATE_TV) {
+  enterTvMode(iptvSource.currentIndex - 1);
 }
 else if ((uiState == STATE_MP3) && !mp3Tracks.empty()) playPrevMp3Track();
 else if (uiState == STATE_YANDEX && ym.hasToken() && !ymBusy) { audio.stopSong(); cancelCoverArt(); queueYandexCmd(YM_CMD_PREV); }
@@ -18036,6 +19082,11 @@ int n = mdsActionCount();
 mdsActionCursor = (mdsActionCursor - (upStep % n) + n) % n;
 menuLastActivity = millis();
 needFullRedraw = true;
+} else if (uiState == STATE_TV_MENU) {
+int n = (int)iptvSource.channels.size() + 2;
+tvMenuCursor = (tvMenuCursor - (upStep % n) + n) % n;
+menuLastActivity = millis();
+needFullRedraw = true;
 }
 }
 int dnStep = btnDown.pollStepFast() + irDownSteps;
@@ -18091,6 +19142,11 @@ int n = mdsActionCount();
 mdsActionCursor = (mdsActionCursor + dnStep) % n;
 menuLastActivity = millis();
 needFullRedraw = true;
+} else if (uiState == STATE_TV_MENU) {
+int n = (int)iptvSource.channels.size() + 2;
+tvMenuCursor = (tvMenuCursor + dnStep) % n;
+menuLastActivity = millis();
+needFullRedraw = true;
 }
 }
 }
@@ -18121,7 +19177,17 @@ if (okEv == BTN_DOUBLE) {
     toggleCurrentFavorite();
   }
 } else if (okEv == BTN_LONG) {
-if (isPlaybackScreen) {
+if (uiState == STATE_TV) {
+exitTvMode();
+uiState=STATE_SOURCE_MENU;
+sourceMenuCursor=0;
+needFullRedraw=true;
+} else if (uiState == STATE_TV_MENU) {
+uiState = STATE_TV;
+tvLastRenderedSeq = 0;
+tvOsdUntilMs = millis() + 3500UL;
+needFullRedraw = true;
+} else if (isPlaybackScreen) {
 uiState=STATE_SOURCE_MENU;
 sourceMenuCursor=0;
 needFullRedraw=true;
@@ -18339,8 +19405,13 @@ cycleNextMode();
 }
 } else if (okEv == BTN_SHORT) {
 if (uiState == STATE_SOURCE_MENU) {
-int visible[11], n=0; for(int i=0;i<10;i++) if(sourceEnabled[i]) visible[n++]=i;
+int visible[12], n=0; for(int i=0;i<10;i++) if(sourceEnabled[i]) visible[n++]=i;
+visible[n++]=11; // ТВ (IPTV)
 if(sourceMenuCursor==n) { uiState=STATE_SETTINGS; settingsCursor=0; settingsScrollOffset=0; brightnessEditing=false; }
+else if(sourceMenuCursor < n && visible[sourceMenuCursor] == 11) {
+  startupSourceMenuActive = false;
+  enterTvMode(-1);
+}
 else if(n>0) {
   AppMode target = (AppMode)visible[sourceMenuCursor];
   if (startupSourceMenuActive) {
@@ -18680,6 +19751,23 @@ needFullRedraw = true;
   }
   menuLastActivity = millis();
   needFullRedraw = true;
+} else if (uiState == STATE_TV) {
+  tvMenuCursor = 1 + max(0, iptvSource.currentIndex);
+  uiState = STATE_TV_MENU;
+  menuLastActivity = millis();
+  needFullRedraw = true;
+} else if (uiState == STATE_TV_MENU) {
+  int nCh = (int)iptvSource.channels.size();
+  if (tvMenuCursor == 0) {
+    uiState = STATE_TV;
+    tvLastRenderedSeq = 0;
+    tvOsdUntilMs = millis() + 3500UL;
+    needFullRedraw = true;
+  } else if (tvMenuCursor == nCh + 1) {
+    exitTvMode();
+  } else if (tvMenuCursor >= 1 && tvMenuCursor <= nCh) {
+    enterTvMode(tvMenuCursor - 1);
+  }
 } else if (uiState == STATE_MDS) {
   mdsMenuInCatalog = false;
   mdsMenuCursor = 3; // сразу на «Каталог архива МДС»
@@ -19161,7 +20249,7 @@ if (audio.isRunning() && uiState != STATE_STANDBY) audio.loop();
 } else if (musicSaverActive) {
 serviceMusicScreensaver();
 if (audio.isRunning() && uiState != STATE_STANDBY) audio.loop();
-} else if (uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST) {
+} else if ((uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST) && activeSourceSkin() != 27) {
 AppMode curM = (uiState == STATE_LBOOK) ? MODE_LBOOK : ((uiState == STATE_PODCAST) ? MODE_PODCAST : MODE_BOOK);
 const bool liveSpoken = (activeSpokenSkinStyle(curM) >= 0);
 const unsigned long intervalMs = liveSpoken ? (unsigned long)VU_REFRESH_MS : 1000UL;
@@ -19174,18 +20262,24 @@ updateBookLiveBar(deckDue);
 if (audio.isRunning() && uiState != STATE_STANDBY) audio.loop();
 }
 } else if ((uiState == STATE_RADIO || uiState == STATE_YANDEX ||
-uiState == STATE_MAILRU || uiState == STATE_MP3 || uiState == STATE_STAROE || uiState == STATE_TORRENT || uiState == STATE_MDS) &&
+uiState == STATE_MAILRU || uiState == STATE_MP3 || uiState == STATE_STAROE || uiState == STATE_TORRENT || uiState == STATE_MDS || ((uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST) && activeSourceSkin() == 27)) &&
 (millis() - lastVuMs >= (audioPaused ? 500UL : ((uiState == STATE_RADIO && (activeSourceSkin() == 21 || activeSourceSkin() == 22)) ? 5000UL : (tft.isLarge480 ? 105UL : 85UL))))) {
 lastVuMs = millis();
 updateLiveElements();
 if (audio.isRunning() && uiState != STATE_STANDBY) audio.loop();
+} else if (uiState == STATE_TV) {
+  if ((iptvSource.frameSeq != tvLastRenderedSeq && !tvPacer.waitMs(millis())) ||
+      millis() - lastVuMs >= 500UL) {
+    lastVuMs = millis();
+    drawTvScreen();
+  }
 }
 // Всегда уступаем CPU, когда сокет пуст или буфер >= 32 КБ (убирает 100% спин-луп и шквал IPC в lwIP)
 serviceVolumeSave();
 {
   static uint32_t s_lastLoopYieldMs = 0;
   const bool isLocalMode = (activeMode == MODE_MP3 || activeMode == MODE_LBOOK);
-  const uint32_t yieldBufThresh = isLocalMode ? 32768UL : 655360UL;
+  const uint32_t yieldBufThresh = (uiState == STATE_TV) ? 16384UL : (isLocalMode ? 32768UL : 655360UL);
   const uint32_t nowY = millis();
   if (!audio.isRunning() || audioPaused || uiState == STATE_STANDBY || !gotNewAudioBytes ||
       audio.inBufferFilled() >= yieldBufThresh || (nowY - s_lastLoopYieldMs) >= 15UL) {

@@ -6,6 +6,7 @@
 #include "radio_skin.h"
 #include "staroe_radio_skin.h"
 #include "mds_skin.h"
+#include "matrix_skin.h"
 
 // ============================================================================
 // 1. СКИН 0: «СТУДИЙНЫЙ КОНТРОЛЛЕР» (ID: 0)
@@ -841,6 +842,9 @@ void renderPlayerSkin(LovyanGFX &gfx, const PlayerState &st) {
       break;
     case 26:
       MdsSkin::renderCyberOrbit(gfx, st);
+      break;
+    case 27:
+      MatrixSkin::renderMatrix(gfx, st);
       break;
     case 0:
     default:
