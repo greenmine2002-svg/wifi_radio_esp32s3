@@ -803,7 +803,7 @@ static IV_API_CALL_STATUS_T api_check_struct_sanity(iv_obj_t *ps_handle,
                                     || (ps_ip->i4_degrade_pics > 4)
                                     || (ps_ip->i4_nondegrade_interval < 0)
                                     || (ps_ip->i4_degrade_type < 0)
-                                    || (ps_ip->i4_degrade_type > 15))
+                                    || (ps_ip->i4_degrade_type > 31))
                     {
                         ps_op->u4_error_code |= 1 << IVD_UNSUPPORTEDPARAM;
                         return IV_FAIL;
@@ -1566,6 +1566,8 @@ WORD32 ih264d_allocate_static_bufs(iv_obj_t **dec_hdl, void *pv_api_ip, void *pv
     void *pv_mem_ctxt;
     WORD32 size;
 
+    extern void tv_pie_init(void);
+    tv_pie_init();
     ps_create_ip = (ih264d_create_ip_t *)pv_api_ip;
     ps_create_op = (ih264d_create_op_t *)pv_api_op;
 

@@ -19,6 +19,8 @@ tools/book_tts/python/
 tools/book_tts/models/
 tools/book_tts/output/
 tools/book_tts/__pycache__/
+tools/video_conv/output/
+tools/video_conv/__pycache__/
 
 
 # Релизные бинарники и временные README

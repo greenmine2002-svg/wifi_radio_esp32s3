@@ -267,6 +267,7 @@ void ih264_iquant_itrans_recon_4x4(WORD16 *pi2_src,
 *
 *******************************************************************************
 */
+#include "tv_pie.h"
 void IRAM_ATTR ih264_iquant_itrans_recon_4x4_dc(WORD16 *pi2_src,
                                       UWORD8 *pu1_pred,
                                       UWORD8 *pu1_out,
@@ -296,6 +297,7 @@ void IRAM_ATTR ih264_iquant_itrans_recon_4x4_dc(WORD16 *pi2_src,
         q0 = pi2_dc_ld_addr[0]; // Restoring dc value for intra case3
     }
     i_macro = ((q0 + 32) >> 6);
+    if (!i_macro && pu1_pred == pu1_out && pred_strd == out_strd) return;
     for(i = 0; i < SUB_BLK_WIDTH_4x4; i++)
     {
         pu1_pred_ptr = pu1_pred;
@@ -683,6 +685,7 @@ void IRAM_ATTR ih264_iquant_itrans_recon_8x8_dc(WORD16 *pi2_src,
     q = pi2_src[0];
     INV_QUANT(q, pu2_iscale_mat[0], pu2_weigh_mat[0], qp_div, rnd_fact, 6);
     i_macro = (q + 32) >> 6;
+    if (tv_add8(pu1_pred, pu1_out, pred_strd, out_strd, i_macro)) return;
     /* Perform Inverse transform */
     /*--------------------------------------------------------------------*/
     /* IDCT [ Horizontal transformation ]                                 */

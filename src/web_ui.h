@@ -1125,6 +1125,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <button id="tabTorrent" onclick="openTab('torrent')"><span class="tab-dot"></span>Торрент</button>
       <button id="tabMds" onclick="openTab('mds')"><span class="tab-dot"></span>МДС</button>
       <button id="tabTv" onclick="openTab('tv')"><span class="tab-dot"></span>📺 ТВ</button>
+      <button id="tabVideo" onclick="openTab('video')"><span class="tab-dot"></span>🎬 Видео</button>
       <button id="tabSettings" onclick="setSettingsView()">Настройки</button>
     </div>
   </div>
@@ -1391,8 +1392,11 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
   <div id="tvCard" class="card" style="display:none; background:linear-gradient(180deg,#0f1b2e 0%,#0b1322 100%); border-color:#264a78;">
     <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
       <h2 style="margin:0; color:#7dd3fc;">📺 Интернет-ТВ (IPTV H.264)</h2>
-      <div style="display:flex; gap:6px;">
+      <div style="display:flex; gap:6px; flex-wrap:wrap;">
         <button class="del" id="tvStopBtn" style="display:none;" onclick="tvStop()">⏹ Выйти из ТВ</button>
+        <input type="file" id="tvImportFile" accept=".m3u,.m3u8,.txt,.json" style="display:none;" onchange="tvImportPlaylist(this)">
+        <button class="sec-btn" onclick="document.getElementById('tvImportFile').click()" title="Импорт каналов (.m3u / .m3u8 / .json / .txt)">📂 Импорт</button>
+        <button class="sec-btn" onclick="tvExportM3u()" title="Экспорт каналов в .m3u">⬇ Экспорт .m3u</button>
         <button class="sec-btn" onclick="tvResetDefaults()" title="Вернуть 22 заводских канала РФ">↩ Заводские</button>
       </div>
     </div>
@@ -1414,6 +1418,22 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
         <button class="ok" onclick="tvAddChannel()">Добавить канал</button>
       </div>
     </details>
+  </div>
+
+  <!-- ВИДЕО С ФЛЕШКИ (microSD / USB .ts) -->
+  <div id="videoCard" class="card" style="display:none; background:linear-gradient(180deg,#1c1910 0%,#12100a 100%); border-color:#6b5b1e;">
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+      <h2 style="margin:0; color:#fde047;">🎬 Видео с microSD / USB (.ts)</h2>
+      <div style="display:flex; gap:6px;">
+        <button class="del" id="videoStopBtn" style="display:none;" onclick="tvStop()">⏹ Выйти из Видео</button>
+        <button class="sec-btn" onclick="loadTvVideos(true)">↻ Сканировать</button>
+      </div>
+    </div>
+    <div id="videoStatusLine" class="card-desc" style="margin-bottom:8px;">Локальное воспроизведение видео MPEG-TS (.ts, H.264 Baseline + AAC) с microSD или USB-флешки.</div>
+    <div style="background:rgba(251,191,36,0.09); border:1px solid rgba(251,191,36,0.32); border-radius:9px; padding:8px 10px; margin-bottom:10px; font-size:0.78rem; color:#fde68a; line-height:1.4;">
+      💡 <b>Формат:</b> MPEG-TS (<code>.ts</code>), H.264 Baseline <b>320×180 (12 fps)</b> или <b>256×144 (15 fps)</b>, звук AAC 44.1 кГц. ПК-конвертер находится в папке <code>tools/video_conv/</code> (<code>run.bat</code>). Управление: энкодер — громкость, Вверх/Вниз — пред/след файл, OK — список, долгое OK — выход.
+    </div>
+    <div id="tvVideosBox" style="max-height:380px; overflow-y:auto;"><div class="card-desc">Нажмите «Сканировать» для поиска .ts файлов</div></div>
   </div>
 
   <!-- РАЗДЕЛ НАСТРОЕК -->
@@ -1841,6 +1861,8 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
                   <option value="2">FT6336 (ёмкостный I2C 0x38)</option>
                   <option value="3">CST816 (ёмкостный I2C 0x15)</option>
                   <option value="4">GT911 (ёмкостный I2C 0x5D/0x14)</option>
+                  <option value="5">CST328 (ёмкостный I2C 0x1A, Waveshare v1)</option>
+                  <option value="6">CST3530 (ёмкостный I2C 0x58, Waveshare v2)</option>
                 </select>
               </label>
               <label class="pin-field">T_CS (XPT2046)<input type="number" id="p_touchCs" min="-1" max="48"></label>
@@ -1881,6 +1903,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
             <label class="pin-chk"><input type="checkbox" id="bkAccounts"> 🔑 Аккаунты (токен Яндекса, ссылка Mail.ru)</label>
             <label class="pin-chk"><input type="checkbox" id="bkPins" checked> 🔌 Пины и дисплей (GPIO)</label>
             <label class="pin-chk"><input type="checkbox" id="bkIr" checked> 📡 ИК-пульт (коды кнопок)</label>
+            <label class="pin-chk"><input type="checkbox" id="bkTv" checked> 📺 ТВ-каналы (IPTV)</label>
           </div>
           <div class="row" style="gap:8px;">
             <button class="play" style="flex:1; min-height:44px;" onclick="exportBackupJson()">⬇ Сохранить бэкап</button>
@@ -1898,7 +1921,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
 
     <div class="card">
       <details>
-        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.22</span></summary>
+        <summary><span>Обновление прошивки по Wi-Fi (OTA)</span><span class="st-url" id="fwVerBadge">v39.23</span></summary>
         <div class="form-group" style="margin-top:11px;">
           <div style="padding:10px; border-radius:10px; background:#0b172a; border:1px solid #22385c; margin-bottom:10px;">
             <div style="font-weight:600; color:#7dd3fc; margin-bottom:6px;">☁ Обновление по воздуху (GitHub)</div>
@@ -1915,6 +1938,10 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
               <button id="ghOtaInstallBtn" class="ok" style="flex:1; display:none;" onclick="startCloudOta()">⬇ Установить</button>
             </div>
             <div id="ghOtaChangelog" style="display:none; margin:6px 0 8px; padding:8px 10px; border-radius:8px; background:#071020; border:1px solid #29426b; font-size:0.78rem; color:#e2e8f0; white-space:pre-wrap; max-height:240px; overflow:auto; line-height:1.4;"></div>
+            <div class="setting-row" style="border-bottom:none; padding:2px 0;">
+              <span style="font-size:0.84rem;">Проверять обновления с GitHub</span>
+              <label class="switch"><input id="ghCheckChk" type="checkbox" checked onchange="saveDeviceSettings()"><span class="switch-track"></span></label>
+            </div>
             <div class="setting-row" style="border-bottom:none; padding:2px 0;">
               <span style="font-size:0.84rem;">Автообновление в режиме Standby (Сон)</span>
               <label class="switch"><input id="autoOtaChk" type="checkbox" onchange="saveDeviceSettings()"><span class="switch-track"></span></label>
@@ -2121,6 +2148,9 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
           <input type="text" id="rbQuery" placeholder="Название или жанр (например: Retro, Jazz, Rock)..." onkeydown="if(event.key==='Enter')searchRadioBrowser()">
           <select id="rbCountry" style="max-width:110px;">
             <option value="RU" selected>Россия</option>
+            <option value="BY">Беларусь</option>
+            <option value="KZ">Казахстан</option>
+            <option value="UA">Украина</option>
             <option value="">Все страны</option>
             <option value="US">США</option>
             <option value="DE">Германия</option>
@@ -2159,7 +2189,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     <div style="margin-top:12px; padding-top:10px; border-top:1px solid rgba(255,255,255,0.08); display:flex; flex-direction:column; gap:8px;">
       <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
         <input type="file" id="radioPlaylistFile" accept=".m3u,.m3u8,.pls,.txt,.csv,.json" style="display:none;" onchange="importRadioPlaylist(this)">
-        <button class="sec-btn" onclick="document.getElementById('radioPlaylistFile').click()">📂 Загрузить плейлист (.m3u / .pls / .txt)</button>
+        <button class="sec-btn" onclick="document.getElementById('radioPlaylistFile').click()">📂 Загрузить плейлист (.m3u / .pls / .txt / .csv / .json)</button>
         <button class="sec-btn" onclick="exportRadioPlaylist()">⬇ Экспорт .m3u</button>
         <button class="sec-btn" onclick="resetDefaultStations()">↩ Заводские</button>
         <button class="sec-btn" style="color:#feb2b2; border-color:rgba(245,101,101,0.45);" onclick="clearAllStations()">🗑 Очистить все</button>
@@ -2181,6 +2211,11 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     <div id="srProgWrap" style="display:none; margin-bottom:10px;">
       <div class="book-prog-track" style="height:10px; cursor:pointer;" title="Нажмите для перемотки" onclick="seekByBar(event, this, 'srProgFill')"><div class="book-prog-fill" id="srProgFill"></div></div>
       <div class="book-prog-time"><span id="srTimeCur">00:00</span><span id="srTimeDur">00:00</span></div>
+    </div>
+    <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px;">
+      <button id="srLive0" style="flex:1; min-width:96px; background:#593d1c; color:#fef3c7; border:1px solid #8c6230;" onclick="staroePlayLive(0)">📡 Эфир</button>
+      <button id="srLive1" style="flex:1; min-width:96px; background:#593d1c; color:#fef3c7; border:1px solid #8c6230;" onclick="staroePlayLive(1)">🧸 Детское</button>
+      <button id="srLive2" style="flex:1; min-width:96px; background:#593d1c; color:#fef3c7; border:1px solid #8c6230;" onclick="staroePlayLive(2)">🎵 Музыка</button>
     </div>
     <div class="book-shelf-head"><span>🔍 Поиск по архиву (40 000+ записей)</span></div>
     <div class="book-add-row">
@@ -2466,6 +2501,7 @@ function openTab(m) {
   if (m === 'mailru') mrLastVer = -1;
   if (m === 'mp3' || m === 'usb') sdLastVer = -1;
   if (m === 'tv') loadTvList();
+  if (m === 'video') { loadTvList(); loadTvVideos(false); }
   fetchState();
 }
 
@@ -2563,8 +2599,9 @@ async function exportBackupJson() {
   const msg = $('bkStatusMsg');
   const wantUi = $('bkUi').checked, wantSt = $('bkStations').checked,
         wantSh = $('bkShelves').checked, wantAcc = $('bkAccounts').checked,
-        wantPins = $('bkPins').checked, wantIr = $('bkIr') && $('bkIr').checked;
-  if (!wantUi && !wantSt && !wantSh && !wantAcc && !wantPins && !wantIr) {
+        wantPins = $('bkPins').checked, wantIr = $('bkIr') && $('bkIr').checked,
+        wantTv = $('bkTv') && $('bkTv').checked;
+  if (!wantUi && !wantSt && !wantSh && !wantAcc && !wantPins && !wantIr && !wantTv) {
     if (msg) msg.textContent = 'Отметьте хотя бы один раздел для сохранения.';
     return;
   }
@@ -2612,6 +2649,13 @@ async function exportBackupJson() {
         }));
       }
     }
+    if (wantTv) {
+      const r = await fetch('/api/tv/list', { cache: 'no-store' });
+      if (r.ok) {
+        const tv = await r.json();
+        out.tvChannels = Array.isArray(tv.channels) ? tv.channels.map(c => ({ name: c.name || '', url: c.url || '' })) : [];
+      }
+    }
     const parts = [];
     if (wantSt)   parts.push('playList');
     if (wantSh)   parts.push('bookList');
@@ -2619,12 +2663,14 @@ async function exportBackupJson() {
     if (wantUi)   parts.push('options');
     if (wantAcc)  parts.push('token');
     if (wantIr)   parts.push('ircodes');
-    const allSel = (wantUi && wantSt && wantSh && wantAcc && wantPins && wantIr);
-    const onlyIr = (wantIr && !wantUi && !wantSt && !wantSh && !wantAcc && !wantPins);
+    if (wantTv)   parts.push('tvlist');
+    const allSel = (wantUi && wantSt && wantSh && wantAcc && wantPins && wantIr && wantTv);
+    const onlyIr = (wantIr && !wantUi && !wantSt && !wantSh && !wantAcc && !wantPins && !wantTv);
+    const onlyTv = (wantTv && !wantUi && !wantSt && !wantSh && !wantAcc && !wantPins && !wantIr);
     const dateStr = new Date().toISOString().slice(0,10);
     const fileName = onlyIr
       ? `ircodes_backup_${dateStr}.json`
-      : `${allSel ? 'all' : parts.join('_')}_radio_backup_${dateStr}.json`;
+      : (onlyTv ? `tvlist_backup_${dateStr}.json` : `${allSel ? 'all' : parts.join('_')}_radio_backup_${dateStr}.json`);
     const blob = new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -2646,13 +2692,15 @@ function previewBackupFile(inp) {
       loadedBackupObj = obj;
       const hasUi = !!obj.ui, hasSt = (obj.stationsTxt !== undefined),
             hasSh = !!obj.shelves, hasAcc = !!obj.accounts, hasPins = !!obj.pins,
-            hasIr = Array.isArray(obj.irKeys) && obj.irKeys.length > 0;
+            hasIr = Array.isArray(obj.irKeys) && obj.irKeys.length > 0,
+            hasTv = Array.isArray(obj.tvChannels) && obj.tvChannels.length > 0;
       $('bkUi').checked = hasUi;
       $('bkStations').checked = hasSt;
       $('bkShelves').checked = hasSh;
       $('bkAccounts').checked = hasAcc;
       $('bkPins').checked = hasPins;
       if ($('bkIr')) $('bkIr').checked = hasIr;
+      if ($('bkTv')) $('bkTv').checked = hasTv;
       const found = [];
       if (hasUi) found.push('Интерфейс');
       if (hasSt) found.push('Станции');
@@ -2660,6 +2708,7 @@ function previewBackupFile(inp) {
       if (hasAcc) found.push('Аккаунты');
       if (hasPins) found.push('Пины');
       if (hasIr) found.push('ИК-пульт (' + obj.irKeys.length + ')');
+      if (hasTv) found.push('ТВ-каналы (' + obj.tvChannels.length + ')');
       $('bkFileInfo').textContent = found.length
         ? ('Файл «' + f.name + '» — найдено: ' + found.join(', ') + '. Снимите галочки с лишнего и нажмите «Восстановить».')
         : 'В файле не найдено знакомых разделов бэкапа.';
@@ -2717,6 +2766,13 @@ async function applyBackupRestore() {
       if (lines) {
         await fetch('/api/ir/import', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'data=' + encodeURIComponent(lines) });
         done.push('ИК-пульт');
+      }
+    }
+    if ($('bkTv') && $('bkTv').checked && Array.isArray(obj.tvChannels) && obj.tvChannels.length) {
+      const lines = obj.tvChannels.filter(c => c && c.name && c.url).map(c => `${c.name}|${c.url}`).join('\n');
+      if (lines) {
+        await fetch('/api/tv/import', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'replace=1&data=' + encodeURIComponent(lines) });
+        done.push('ТВ-каналы');
       }
     }
     if ($('bkPins').checked && obj.pins) {
@@ -2819,6 +2875,11 @@ async function staroeStepShelf(dir) {
   if (idx < 0) idx = 0;
   else idx = (idx + dir + staroeShelfCache.length) % staroeShelfCache.length;
   await staroePlay(staroeShelfCache[idx].id);
+}
+async function staroePlayLive(ch) {
+  await fetch(`/api/staroe/live?ch=${ch}`, { method: 'POST' });
+  staroeListLoaded = false;
+  fetchState();
 }
 async function staroePlay(id) {
   const prev = staroeShelfCache.find(x => x.id === id);
@@ -3407,7 +3468,8 @@ async function fetchState() {
       ['tabStaroe', 'staroe', 'active-ym'],
       ['tabTorrent', 'torrent', 'active'],
       ['tabMds', 'mds', 'active'],
-      ['tabTv', 'tv', 'active']
+      ['tabTv', 'tv', 'active'],
+      ['tabVideo', 'video', 'active-ym']
     ];
     const specialView = settingsView || pinsView;
     tabMap.forEach(([id, modeKey, activeCls]) => {
@@ -3436,7 +3498,7 @@ async function fetchState() {
     $('modeHeader').textContent = hdr;
     if (data.fwVersion && $('fwVerBadge')) $('fwVerBadge').textContent = data.fwVersion + ' ▼';
     if ($('ghUpdateBanner')) {
-      const showBan = !!data.ghUpdateAvail && !data.ghOtaRunning;
+      const showBan = (data.ghCheckEn !== false) && !!data.ghUpdateAvail && !data.ghOtaRunning;
       $('ghUpdateBanner').style.display = showBan ? 'flex' : 'none';
       if (showBan && $('ghUpdateBannerText')) {
         $('ghUpdateBannerText').textContent = '🚀 Доступна новая прошивка ' + (data.ghLatestVer || '') + '!';
@@ -3450,6 +3512,9 @@ async function fetchState() {
     if ($('ghOtaProgWrap')) {
       $('ghOtaProgWrap').style.display = data.ghOtaRunning ? 'block' : 'none';
       if (data.ghOtaRunning && $('ghOtaProgFill')) $('ghOtaProgFill').style.width = (data.ghOtaPct || 0) + '%';
+    }
+    if ($('ghCheckChk') && document.activeElement !== $('ghCheckChk') && data.ghCheckEn !== undefined) {
+      $('ghCheckChk').checked = !!data.ghCheckEn;
     }
     if ($('autoOtaChk') && document.activeElement !== $('autoOtaChk') && data.ghAutoUpdate !== undefined) {
       $('autoOtaChk').checked = !!data.ghAutoUpdate;
@@ -3699,7 +3764,9 @@ async function fetchState() {
     if ($('torrentCard')) $('torrentCard').style.display = (!specialView && vTorrent) ? 'block' : 'none';
     if ($('mdsCard')) $('mdsCard').style.display = (!specialView && vMds) ? 'block' : 'none';
     if ($('tvCard')) $('tvCard').style.display = (!specialView && viewMode === 'tv') ? 'block' : 'none';
+    if ($('videoCard')) $('videoCard').style.display = (!specialView && viewMode === 'video') ? 'block' : 'none';
     if (!specialView && viewMode === 'tv') loadTvList();
+    if (!specialView && viewMode === 'video') { loadTvList(); loadTvVideos(false); }
 
     $('btnActivateRadio').style.display = (data.standby || activeMode !== 'radio')   ? 'inline-block' : 'none';
     $('btnActivateYm').style.display    = (data.standby || activeMode !== 'yandex')  ? 'inline-block' : 'none';
@@ -4032,6 +4099,7 @@ async function saveDeviceSettings() {
   if ($('menuStyle')) body.set('menuStyle', $('menuStyle').value);
   if ($('tftRotate180')) body.set('tftRotate180', $('tftRotate180').checked ? '1' : '0');
   if ($('tftInvert')) body.set('tftInvert', $('tftInvert').checked ? '1' : '0');
+  if ($('ghCheckChk')) body.set('ghChk', $('ghCheckChk').checked ? '1' : '0');
   if ($('autoOtaChk')) body.set('autoOta', $('autoOtaChk').checked ? '1' : '0');
   if ($('prebufPct')) body.set('prebufPct', $('prebufPct').value);
   const globalSs = $('ssGlobal').value;
@@ -6684,26 +6752,65 @@ async function loadTvList() {
     if (!r.ok) return;
     const d = await r.json();
     window._tvActive = !!d.active;
-    if ($('tvStopBtn')) $('tvStopBtn').style.display = d.active ? 'inline-flex' : 'none';
+    const isTvNow = d.active && !d.localMode;
+    const isVidNow = d.active && d.localMode;
+    if ($('tvStopBtn')) $('tvStopBtn').style.display = isTvNow ? 'inline-flex' : 'none';
+    if ($('videoStopBtn')) $('videoStopBtn').style.display = isVidNow ? 'inline-flex' : 'none';
     if ($('tvStatusLine')) {
-      $('tvStatusLine').textContent = d.active
+      $('tvStatusLine').textContent = isTvNow
         ? ('▶ В эфире: ' + (d.channels[d.cur] ? d.channels[d.cur].name : '') +
            (d.w ? ` (${d.w}×${d.h}, ${d.fps} fps` : ' (') +
            ` · звук: ${d.srvReady ? 'OK' : 'подкл.'} · дек ${d.decMs || 0}мс)` +
            (d.w ? '' : ' — ' + (d.status || 'загрузка...')))
         : 'Нажмите на любой канал — видео H.264 пойдёт на экран ESP32, звук на I²S ЦАП.';
     }
+    if ($('videoStatusLine')) {
+      $('videoStatusLine').textContent = isVidNow
+        ? ('▶ Идёт: ' + (d.localName || '') +
+           (d.w ? ` (${d.w}×${d.h}, ${d.fps} fps` : ' (') +
+           ` · звук: ${d.srvReady ? 'OK' : 'подкл.'} · дек ${d.decMs || 0}мс)` +
+           (d.w ? '' : ' — ' + (d.status || 'открытие...')))
+        : 'Выберите любой .ts файл на microSD / USB для просмотра на экране ESP32.';
+    }
     const box = $('tvChannelsBox');
     if (box && Array.isArray(d.channels)) {
       box.innerHTML = d.channels.map((c, i) => {
-        const on = d.active && d.cur === i;
+        const on = d.active && !d.localMode && d.cur === i;
         return `<div class="station-item" style="${on ? 'border-left:3px solid #38bdf8;background:rgba(56,189,248,0.1);border-radius:8px;padding:7px 8px;' : 'padding:7px 4px;'}">` +
           `<div onclick="tvPlay(${i})" style="flex:1;cursor:pointer;min-width:0;"><div class="st-name">${i + 1}. ${escapeHtml(c.name)}${on ? ' <span class="active-badge">●</span>' : ''}</div></div>` +
           `<button class="play" style="min-height:32px;padding:0 10px;" onclick="tvPlay(${i})">▶</button>` +
           `<button class="del" style="min-height:32px;padding:0 8px;margin-left:4px;" onclick="tvDel(${i})" title="Удалить">✕</button></div>`;
       }).join('') || '<div class="card-desc">Список каналов пуст</div>';
     }
+    if (!window._tvVideosLoaded) { window._tvVideosLoaded = true; loadTvVideos(false); }
   } catch (_) {}
+}
+async function loadTvVideos(rescan) {
+  const box = $('tvVideosBox');
+  if (box && rescan) box.innerHTML = '<div class="card-desc">Сканирование SD / USB...</div>';
+  try {
+    const r = await fetch('/api/tv/videos' + (rescan ? '?rescan=1' : ''), { cache: 'no-store' });
+    if (!r.ok) return;
+    const d = await r.json();
+    if (!box) return;
+    if (!Array.isArray(d.files) || !d.files.length) {
+      box.innerHTML = '<div class="card-desc">Файлы .ts на microSD / USB не найдены.</div>';
+      return;
+    }
+    box.innerHTML = d.files.map((f) => {
+      const on = d.playing && d.cur === f.idx;
+      const tag = f.isUsb ? '<span style="color:#38bdf8;font-weight:700;">[USB]</span> ' : '<span style="color:#4ade80;font-weight:700;">[SD]</span> ';
+      const mb = f.mb ? ` <span class="st-url">(${f.mb} МБ)</span>` : '';
+      return `<div class="station-item" style="${on ? 'border-left:3px solid #fde047;background:rgba(253,224,71,0.1);border-radius:8px;padding:6px 8px;' : 'padding:6px 4px;'}">` +
+        `<div onclick="tvPlayFile(${f.idx})" style="flex:1;cursor:pointer;min-width:0;"><div class="st-name">${tag}${escapeHtml(f.name)}${mb}${on ? ' <span class="active-badge">●</span>' : ''}</div></div>` +
+        `<button class="play" style="min-height:30px;padding:0 10px;" onclick="tvPlayFile(${f.idx})">▶</button></div>`;
+    }).join('');
+  } catch (_) {}
+}
+async function tvPlayFile(idx) {
+  window._tvActive = true;
+  await fetch('/api/tv/playfile?idx=' + idx, { method: 'POST' });
+  setTimeout(() => { loadTvList(); loadTvVideos(false); }, 900);
 }
 async function tvPlay(idx) {
   window._tvActive = true;
@@ -6735,6 +6842,67 @@ async function tvResetDefaults() {
   if (!confirm('Сбросить список на 22 федеральных канала РФ?')) return;
   await fetch('/api/tv/reset', { method: 'POST' });
   loadTvList();
+}
+async function tvExportM3u() {
+  try {
+    const r = await fetch('/api/tv/list', { cache: 'no-store' });
+    if (!r.ok) return;
+    const d = await r.json();
+    const ch = Array.isArray(d.channels) ? d.channels : [];
+    if (!ch.length) { alert('Список ТВ-каналов пуст'); return; }
+    let txt = '#EXTM3U\n';
+    ch.forEach(c => { txt += `#EXTINF:-1,${c.name}\n${c.url}\n`; });
+    const blob = new Blob([txt], { type: 'audio/x-mpegurl;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `tv_channels_${new Date().toISOString().slice(0,10)}.m3u`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  } catch (_) {}
+}
+function tvImportPlaylist(inp) {
+  const f = inp && inp.files && inp.files[0];
+  if (!f) return;
+  const rd = new FileReader();
+  rd.onload = async () => {
+    const raw = String(rd.result || '');
+    const items = [];
+    const low = f.name.toLowerCase();
+    if (low.endsWith('.json')) {
+      try {
+        const j = JSON.parse(raw);
+        const arr = Array.isArray(j) ? j : (Array.isArray(j.tvChannels) ? j.tvChannels : []);
+        arr.forEach(c => { if (c && c.name && c.url) items.push(`${String(c.name).trim()}|${String(c.url).trim()}`); });
+      } catch (_) {}
+    } else {
+      let pendingName = '';
+      raw.split(/\r?\n/).forEach(l => {
+        const s = l.trim();
+        if (!s) return;
+        if (s.startsWith('#EXTINF:')) {
+          const comma = s.lastIndexOf(',');
+          pendingName = (comma >= 0) ? s.slice(comma + 1).trim() : '';
+        } else if (!s.startsWith('#')) {
+          if (s.includes('|')) {
+            items.push(s);
+          } else if (s.startsWith('http://') || s.startsWith('https://')) {
+            items.push(`${pendingName || ('Канал ' + (items.length + 1))}|${s}`);
+          }
+          pendingName = '';
+        }
+      });
+    }
+    inp.value = '';
+    if (!items.length) { alert('Не найдено ни одного ТВ-канала в файле'); return; }
+    const replace = confirm(`Найдено каналов: ${items.length}.\nОК — заменить текущий список, Отмена — добавить к текущему.`);
+    await fetch('/api/tv/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: `replace=${replace ? 1 : 0}&data=` + encodeURIComponent(items.join('\n'))
+    });
+    loadTvList();
+  };
+  rd.readAsText(f);
 }
 
 fetchState();

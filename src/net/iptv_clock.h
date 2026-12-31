@@ -5,14 +5,26 @@
 
 namespace TvTime {
 // Display clock in milliseconds. Carry the fractional period across frames
-// so that seven ticks take exactly a second, even across millis() wrap.
+// so that fps ticks take exactly a second, even across millis() wrap.
 struct FramePacer {
-  static constexpr uint32_t fps = 7;
+  static constexpr uint32_t fps = 13;
+  static constexpr uint32_t period = (1000 + fps / 2) / fps;
+  static constexpr bool onTime(uint32_t gap) {
+    return gap >= period - 15 && gap <= period + 15;
+  }
   uint32_t next = 0, fraction = 0;
   bool started = false;
 
   constexpr uint32_t waitMs(uint32_t now) const {
     return started && int32_t(next - now) > 0 ? next - now : 0;
+  }
+
+  // If audio is already ahead, allow a shorter interval. Do not
+  // schedule a burst on a discontinuity or when timestamps are stale.
+  constexpr void catchUp(uint32_t now, int32_t lag) {
+    if (!started || lag <= 0 || lag > 450) return;
+    const uint32_t deadline = now + (lag >= 120 ? 62 : 72);
+    if (int32_t(next - deadline) > 0) next = deadline;
   }
 
   constexpr void presented(uint32_t now) {
@@ -35,7 +47,27 @@ constexpr int32_t deltaMs(uint32_t a, uint32_t b) {
 
 // Keep this threshold signed. A frame just behind audio must never wait.
 constexpr int32_t renderLeadLimit(int32_t advance) {
-  return 335 + int32_t(2000 / FramePacer::fps) + advance;
+  return 245 + int32_t(2000 / FramePacer::fps) + advance;
+}
+
+// Limit the uncovered tail of a one-second GOP. At 25 fps each
+// reference B handled without rendering frees about 80 ms of source
+// time. Leave the last anchors visible to cover decoding of the next IDR.
+constexpr unsigned hiddenBudget = 1;
+constexpr int32_t keyLeadMs(unsigned hidden, int32_t advance) {
+  return 820 - 80 * int32_t(hidden) + advance;
+}
+
+// With visible reference B frames, leave time for reordering and the next IDR.
+constexpr int32_t referenceLeadMs(int32_t advance) {
+  return 640 + advance;
+}
+
+// A stalled download can put the nominal playlist clock seconds ahead
+// of playback. When audio timestamps go stale, allow the new segment
+// its own time budget. Preserve any scheduled start still in the future.
+constexpr uint32_t fallbackStart(uint32_t scheduled, uint32_t acquired) {
+  return int32_t(acquired - scheduled) > 0 ? acquired : scheduled;
 }
 
 // At 25 fps the encoder may shorten an anchor interval at a cut. Test

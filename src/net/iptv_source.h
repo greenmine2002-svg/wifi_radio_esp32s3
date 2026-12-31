@@ -5,6 +5,9 @@
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <LittleFS.h>
+#include <SD.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <esp_heap_caps.h>
 #include <atomic>
 #include <vector>
@@ -21,6 +24,16 @@ extern "C" {
 // 0 возвращает полную обработку межкадровых поправок и всех строк RGB.
 #ifndef IPTV_FAST_VIDEO
 #define IPTV_FAST_VIDEO 1
+#endif
+
+// Q13 keeps the fast display path, but reconstructs reference pictures
+// with both predictors and all coded coefficients. Set to 1 for H13.
+#ifndef IPTV_COARSE_PREDICTION
+#define IPTV_COARSE_PREDICTION 0
+#endif
+
+#ifndef IPTV_ATS247_DEGRADE
+#define IPTV_ATS247_DEGRADE 0
 #endif
 
 struct TvChannel {
@@ -55,6 +68,16 @@ public:
   String statusText = "";
   String activeMediaUrl = "";
 
+  // Режим локального .ts видеофайла (microSD / USB)
+  volatile bool localFileMode = false;
+  bool localIsUsb = false;
+  String localFilePath = "";
+  String localFileName = "";
+  volatile bool localEof = false;
+  volatile bool localFinished = false;
+  volatile uint32_t localFileSize = 0;
+  volatile uint32_t localBytesRead = 0;
+
   // Готовый RGB565 для DMA. Дополнительные буферы принадлежат DecCtx.
   uint16_t* frontBuf = nullptr;
   SemaphoreHandle_t bufMutex = nullptr;
@@ -64,6 +87,8 @@ public:
   std::atomic<unsigned> workers{0};
   bool cleanupPending = false;
   TaskHandle_t dlWithCaps = nullptr;
+  TaskHandle_t audioWithCaps = nullptr;
+  TaskHandle_t videoWithCaps = nullptr;
 
   // Двойной PSRAM-буфер HLS-сегментов:
   // iptvDlTask (Core 0) качает следующий .ts и сразу кладёт 100% AAC в audRing,
@@ -190,6 +215,7 @@ public:
   }
 
   String currentName() const {
+    if (localFileMode) return localFileName.length() ? localFileName : "Видео";
     if (currentIndex >= 0 && currentIndex < (int)channels.size()) return channels[currentIndex].name;
     return "Нет каналов";
   }
@@ -331,19 +357,47 @@ public:
   bool startChannel(int idx, String& outLocalAudioUrl) {
     if (!stop()) return false;
     if (channels.empty()) return false;
+    currentIndex = constrain(idx, 0, (int)channels.size() - 1);
+    localFileMode = false;
+    localFilePath = "";
+    localFileName = "";
+    localEof = false;
+    localFinished = false;
+    localFileSize = 0;
+    localBytesRead = 0;
+    activeMediaUrl = channels[currentIndex].url;
+    statusText = "Подключение к каналу...";
+    return startPlaybackInternal(outLocalAudioUrl);
+  }
+
+  bool startLocalFile(bool isUsb, const String& path, const String& name, String& outLocalAudioUrl) {
+    if (!stop()) return false;
+    if (path.isEmpty()) return false;
+    localFileMode = true;
+    localIsUsb = isUsb;
+    localFilePath = path;
+    localFileName = name.length() ? name : path;
+    localEof = false;
+    localFinished = false;
+    localFileSize = 0;
+    localBytesRead = 0;
+    activeMediaUrl = path;
+    statusText = "Открытие видео...";
+    return startPlaybackInternal(outLocalAudioUrl);
+  }
+
+  bool startPlaybackInternal(String& outLocalAudioUrl) {
     if (!bufMutex) bufMutex = xSemaphoreCreateMutex();
     if (!audMutex) audMutex = xSemaphoreCreateMutex();
     if (!segMutex) segMutex = xSemaphoreCreateMutex();
-    currentIndex = constrain(idx, 0, (int)channels.size() - 1);
 
     connecting = true;
-    statusText = "Подключение к каналу...";
     videoW = 0; videoH = 0; videoOffY = 0; videoDstH = 240; currentFps = 0.0f;
     lastDecodeMs = lastRenderMs = lastDownloadMs = lastSegWaitMs = 0.0f;
     audioSrvReady = false;
     audioSrvRestarts = 0;
 
-    if (!frontBuf) frontBuf = (uint16_t*)heap_caps_calloc(320 * 240, sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!frontBuf) frontBuf = (uint16_t*)heap_caps_aligned_calloc(64, 320 * 240, sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!audRing)  audRing  = (uint8_t*)heap_caps_malloc(AUD_RING_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     for (int i = 0; i < 2; ++i) {
       if (!segSlots[i].data) segSlots[i].data = (uint8_t*)heap_caps_malloc(SEG_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -370,12 +424,11 @@ public:
     audioIndex.reset();
     audioWritten = streamBase = 0;
     clockMs.store(0);
-    advanceMs.store(-90);
+    advanceMs.store(localFileMode ? 0 : -90);
 
-    activeMediaUrl = channels[currentIndex].url;
     stopRequested = false;
     active = true;
-    statusText = "Загрузка эфира...";
+    statusText = localFileMode ? "Чтение видео..." : "Загрузка эфира...";
     bufSwapCount = 0;
 
     // Основные задачи:
@@ -394,9 +447,21 @@ public:
       --workers;
       dlWithCaps = nullptr;
     }
+    ++workers;
+    if (xTaskCreatePinnedToCoreWithCaps(audioSrvTrampoline, "iptvAudSrv", 6144, this, 2, &audioWithCaps, 0,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+      --workers;
+      audioWithCaps = nullptr;
+    }
+    ++workers;
+    if (xTaskCreatePinnedToCoreWithCaps(videoTaskTrampoline, "iptvVideo", 10240, this, 1, &videoWithCaps, 1,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+      --workers;
+      videoWithCaps = nullptr;
+    }
     if ((!dlWithCaps && !spawn(dlTaskTrampoline, "iptvDl", 8192, 1, 0)) ||
-        !spawn(audioSrvTrampoline, "iptvAudSrv", 6144, 2, 0) ||
-        !spawn(videoTaskTrampoline, "iptvVideo", 10240, 1, 1)) {
+        (!audioWithCaps && !spawn(audioSrvTrampoline, "iptvAudSrv", 6144, 2, 0)) ||
+        (!videoWithCaps && !spawn(videoTaskTrampoline, "iptvVideo", 10240, 1, 1))) {
       statusText = "Нет памяти для задач ТВ";
       stop();
       return false;
@@ -410,7 +475,9 @@ public:
     active = false;
     audioSrvReady = false;
     unsigned long t0 = millis();
-    while (workers.load() || (dlWithCaps && eTaskGetState(dlWithCaps) != eSuspended)) {
+    while (workers.load() || (audioWithCaps && eTaskGetState(audioWithCaps) != eSuspended) ||
+           (videoWithCaps && eTaskGetState(videoWithCaps) != eSuspended) ||
+           (dlWithCaps && eTaskGetState(dlWithCaps) != eSuspended)) {
       // HTTP GET может ждать дольше 5 с. Нельзя освобождать буферы под работающей задачей.
       if (millis() - t0 >= 5000UL) {
         cleanupPending = true;
@@ -418,6 +485,14 @@ public:
         return false;
       }
       vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    if (videoWithCaps) {
+      vTaskDeleteWithCaps(videoWithCaps);
+      videoWithCaps = nullptr;
+    }
+    if (audioWithCaps) {
+      vTaskDeleteWithCaps(audioWithCaps);
+      audioWithCaps = nullptr;
     }
     if (dlWithCaps) {
       vTaskDeleteWithCaps(dlWithCaps);
@@ -434,6 +509,8 @@ public:
     }
     audHead = audTail = 0;
     connecting = false;
+    localEof = false;
+    localFinished = false;
     frameSeq = 0;
     videoW = 0; videoH = 0; currentFps = 0.0f;
     lastDecodeMs = lastRenderMs = lastDownloadMs = lastSegWaitMs = 0.0f;
@@ -478,32 +555,32 @@ private:
     sYuvInit = true;
   }
 
-  // Самые горячие мелкие структуры LibAvcS3 (<= 2500 Б: CABAC-контексты, строки интра-предсказания,
-  // временный буфер MC, bitstream, текущий срез) кладём в быстрый внутренний SRAM, сохраняя >= 20 КБ DRAM.
+  // LibAvc allocates its handle followed by the main decoder state.
+  // Reserve internal space for that state and the small working tables.
   static void* avcAlignedAlloc(void* /*ctxt*/, WORD32 alignment, WORD32 size) {
     if (size <= 0) size = 16;
-    size_t al = (alignment < 16) ? 16 : (size_t)alignment;
-    size_t total = (size_t)size + al + sizeof(void*);
+    const size_t al = alignment < 16 ? 16 : size_t(alignment);
+    constexpr uint32_t local = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    constexpr uint32_t external = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    const bool state = (sAllocCount == 1);
+    const size_t total = size_t(size);
     void* raw = nullptr;
-    bool usedInt = false;
-    if (size <= 2500) {
-      size_t freeInt = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-      if (freeInt > (26UL * 1024UL + total)) {
-        raw = heap_caps_malloc(total, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-        if (raw) usedInt = true;
-      }
+    if ((state || size <= 2500) &&
+        heap_caps_get_free_size(local) > 23 * 1024 + total + al) {
+      raw = heap_caps_aligned_alloc(al, total, local);
     }
-    if (!raw) raw = heap_caps_malloc(total, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!raw) {
-      raw = heap_caps_malloc(total, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-      if (raw) usedInt = true;
+    bool usedInt = (raw != nullptr);
+    if (!raw) raw = heap_caps_aligned_alloc(al, total, external);
+    if (!raw && total + al < heap_caps_get_largest_free_block(local)) {
+      raw = heap_caps_aligned_alloc(al, total, local);
+      usedInt = (raw != nullptr);
     }
     if (!raw) {
       sAllocFailSz = size;
       Serial.printf("[TVMEM] FAIL size=%d freePs=%uK maxPs=%uK freeInt=%uK\n", (int)size,
                     (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
                     (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) / 1024),
-                    (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024));
+                    (unsigned)(heap_caps_get_free_size(local) / 1024));
       return nullptr;
     }
     if (size >= 32768) {
@@ -513,24 +590,21 @@ private:
     sAllocCount++;
     if (usedInt) sAllocIntBytes += (uint32_t)total;
     else         sAllocPsramBytes += (uint32_t)total;
-    uintptr_t addr = ((uintptr_t)raw + sizeof(void*) + al - 1) & ~(uintptr_t)(al - 1);
-    ((void**)addr)[-1] = raw;
-    return (void*)addr;
+    return raw;
   }
 
   static void avcAlignedFree(void* /*ctxt*/, void* ptr) {
-    if (ptr) {
-      void* raw = ((void**)ptr)[-1];
-      if (raw) heap_caps_free(raw);
-    }
+    heap_caps_free(ptr);
   }
 
   // --- Локальный HTTP-сервер AAC (127.0.0.1:8089) на Core 0 ---
   static void audioSrvTrampoline(void* arg) {
     IptvSource* self = static_cast<IptvSource*>(arg);
     self->runAudioServer();
+    const bool withCaps = (self->audioWithCaps != nullptr);
     --self->workers;
-    vTaskDelete(nullptr);
+    if (withCaps) vTaskSuspend(nullptr);
+    else vTaskDelete(nullptr);
   }
 
   void runAudioServer() {
@@ -569,7 +643,8 @@ private:
       unsigned long lastSentMs = millis();
       while (!stopRequested && cli.connected()) {
         // Дать декодеру время заполнить очередь переупорядочивания первых кадров.
-        if (audioBuffered() && millis() - firstAudioPushMs < 900UL) {
+        const unsigned long preDelay = localFileMode ? 220UL : 900UL;
+        if (audioBuffered() && millis() - firstAudioPushMs < preDelay) {
           vTaskDelay(pdMS_TO_TICKS(10));
           continue;
         }
@@ -584,6 +659,7 @@ private:
           if (sent != got) break;
           lastSentMs = millis();
         } else {
+          if (localFileMode && localEof) break;
           if (millis() - lastSentMs > 12000UL) break;
           vTaskDelay(pdMS_TO_TICKS(6));
         }
@@ -657,6 +733,7 @@ private:
     uint8_t* renderBuf = nullptr;
     uint16_t* rgbBack = nullptr;
     TaskHandle_t renderTask = nullptr;
+    bool renderWithCaps = false;
     SemaphoreHandle_t renderIdle = nullptr;
     IptvSource* owner = nullptr;
     bool finishRender = false;
@@ -670,7 +747,7 @@ private:
     uint16_t mapX[320];
     uint16_t mapU[320];
 
-    bool init(String& errOut) {
+    bool init(String& errOut, bool isLocal = false) {
       if (!sramLineBuf) {
         sramLineBuf = (uint8_t*)heap_caps_malloc(480 + 240 + 240 + 640, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
       }
@@ -715,15 +792,18 @@ private:
       ncip.u4_size = sizeof(ncip); ncop.u4_size = sizeof(ncop);
       ih264d_api_function(handle, &ncip, &ncop);
 
-      // Отключаем deblocking-фильтр (0x2) + быстрый целочисленный MC без 6-tap FIR (0x8)
+      // Отключаем deblocking-фильтр (0x2) + быстрый целочисленный MC (0x8) + Q13 SPARSE_216
       ih264d_ctl_degrade_ip_t dip;
       ih264d_ctl_degrade_op_t dop;
       memset(&dip, 0, sizeof(dip)); memset(&dop, 0, sizeof(dop));
       dip.e_cmd = IVD_CMD_VIDEO_CTL;
       dip.e_sub_cmd = (IVD_CONTROL_API_COMMAND_TYPE_T)IH264D_CMD_CTL_DEGRADE;
       dip.i4_degrade_type = 0x2 | 0x8;
-      if (IPTV_FAST_VIDEO) dip.i4_degrade_type |= IH264D_S3_INTER_DC;
-      dip.i4_nondegrade_interval = 0;
+      if (!IPTV_ATS247_DEGRADE && IPTV_FAST_VIDEO) {
+        dip.i4_degrade_type |= IH264D_S3_SPARSE_216;
+        if (IPTV_COARSE_PREDICTION) dip.i4_degrade_type |= IH264D_S3_INTER_DC;
+      }
+      dip.i4_nondegrade_interval = IPTV_ATS247_DEGRADE ? 1 : 0;
       dip.i4_degrade_pics = 4;
       dip.u4_size = sizeof(dip); dop.u4_size = sizeof(dop);
       ih264d_api_function(handle, &dip, &dop);
@@ -758,9 +838,12 @@ private:
         if (ctx->finishRender) break;
         ctx->renderFrame(ctx->renderBuf);
         xSemaphoreGive(ctx->renderIdle);
+        vTaskDelay(1);
       }
+      const bool withCaps = ctx->renderWithCaps;
       xSemaphoreGive(ctx->renderIdle);
-      vTaskDelete(nullptr);
+      if (withCaps) vTaskSuspend(nullptr);
+      else vTaskDelete(nullptr);
     }
 
     void startRenderer(IptvSource* self, size_t bytes) {
@@ -769,13 +852,25 @@ private:
       // под сеть и аудиоплеер. Без него продолжаем синхронный вывод.
       constexpr size_t rgbBytes = 320 * 240 * sizeof(uint16_t);
       if (bytes > rgbBytes || ESP.getFreePsram() < bytes + rgbBytes + 80 * 1024) return;
-      rgbBack = (uint16_t*)heap_caps_calloc(1, rgbBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+      rgbBack = (uint16_t*)heap_caps_aligned_calloc(64, 1, rgbBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
       if (!rgbBack) return;
       renderBuf = (uint8_t*)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
       if (renderBuf) renderIdle = xSemaphoreCreateBinary();
-      if (renderIdle && xTaskCreatePinnedToCore(renderWorker, "iptvRGB", 4096, this, 2, &renderTask, 0) == pdPASS) {
+      renderWithCaps = false;
+      bool spawned = false;
+      if (renderIdle) {
+        // Приоритет 1 (ниже audioI2S и iptvAudSrv), чтобы звук никогда не голодал и IDLE0 сбрасывал WDT
+        if (xTaskCreatePinnedToCoreWithCaps(renderWorker, "iptvRGB", 4096, this, 1, &renderTask, 0,
+                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) {
+          renderWithCaps = true;
+          spawned = true;
+        } else if (xTaskCreatePinnedToCore(renderWorker, "iptvRGB", 4096, this, 1, &renderTask, 0) == pdPASS) {
+          spawned = true;
+        }
+      }
+      if (spawned) {
         xSemaphoreGive(renderIdle);
-        Serial.println("[TV] NV12 renderer on core 0");
+        Serial.printf("[TV] NV12 renderer on core 0 (psramStack=%d)\n", (int)renderWithCaps);
       } else {
         renderTask = nullptr;
         heap_caps_free(rgbBack);
@@ -789,13 +884,17 @@ private:
       // Не показываем кадр заранее, если декодер догнал звук на лёгкой сцене.
       uint32_t audioPts;
       uint32_t start = millis();
+      if (owner->localFileMode && !owner->audioPosition(audioPts)) {
+        vTaskDelay(pdMS_TO_TICKS(15));
+      }
       while (renderTimed && !owner->stopRequested && owner->audioPosition(audioPts)) {
         int32_t lead = TvTime::deltaMs(renderPts, audioPts);
         // После обрыва сети в очереди H.264 могут остаться кадры прошлого сегмента.
         if (lead < -500) return;
         // Пока TFT показывает предыдущий кадр, держим в запасе готовый RGB и NV12.
-        if (lead <= TvTime::renderLeadLimit(owner->advanceMs.load()) ||
-            lead > 1800 || millis() - start > 1000) break;
+        const int32_t leadLimit = owner->localFileMode ? 45 : TvTime::renderLeadLimit(owner->advanceMs.load());
+        if (lead <= leadLimit ||
+            lead > 2500 || millis() - start > 1000) break;
         vTaskDelay(pdMS_TO_TICKS(5));
       }
       renderYuvToRgb565(owner, frame, frame + (size_t)stride * height, width, height, stride);
@@ -803,10 +902,16 @@ private:
 
     void destroy(IptvSource* /*self*/) {
       if (renderTask) {
-        xSemaphoreTake(renderIdle, portMAX_DELAY);
+        xSemaphoreTake(renderIdle, pdMS_TO_TICKS(1500));
         finishRender = true;
         xTaskNotifyGive(renderTask);
-        xSemaphoreTake(renderIdle, portMAX_DELAY);
+        xSemaphoreTake(renderIdle, pdMS_TO_TICKS(1500));
+        if (renderWithCaps) {
+          unsigned long wt = millis();
+          while (eTaskGetState(renderTask) != eSuspended && millis() - wt < 500UL) vTaskDelay(pdMS_TO_TICKS(5));
+          vTaskDeleteWithCaps(renderTask);
+          renderWithCaps = false;
+        }
         renderTask = nullptr;
       }
       if (renderIdle) { vSemaphoreDelete(renderIdle); renderIdle = nullptr; }
@@ -878,7 +983,7 @@ private:
 
       int prevUvSy = -1;
       uint32_t syFP = 0;
-      // Сохраняем ширину, в быстром режиме конвертируем одну строку из пары.
+      // Сохраняем ширину, в быстром режиме конвертируем одну строку из пары (~18мс вместо 42мс).
       constexpr int rowStep = IPTV_FAST_VIDEO ? 2 : 1;
       for (int dy = 0; dy < dstH; dy += rowStep) {
         const int sy = (int)(syFP >> 16);
@@ -1179,17 +1284,116 @@ private:
     }
   }
 
-  // --- Фоновая задача скачивания HLS-сегментов (Core 0) ---
+  // --- Фоновая задача скачивания HLS-сегментов / чтения локального .ts (Core 0) ---
   static void dlTaskTrampoline(void* arg) {
     IptvSource* self = static_cast<IptvSource*>(arg);
     Serial.println("[TV] dl task start");
-    self->runDownloadLoop();
+    if (self->localFileMode) self->runLocalFileLoop();
+    else self->runDownloadLoop();
     Serial.println("[TV] dl task end");
     // Стек в PSRAM освобождает stop() после приостановки задачи на другом ядре.
     const bool withCaps = self->dlWithCaps != nullptr;
     --self->workers;
     if (withCaps) vTaskSuspend(nullptr);
     else vTaskDelete(nullptr);
+  }
+
+  void runLocalFileLoop() {
+    // ~481 КБ кратно 188 байтам (2560 TS-пакетов ≈ 9..11 сек видео и ~80 КБ AAC в каждом слоте —
+    // исключает провалы звука между слотами)
+    static constexpr size_t LOCAL_CHUNK = 2560 * 188;
+    int usbFd = -1;
+    File sdFile;
+    if (localIsUsb) {
+      String fullPath = localFilePath.startsWith("/usb") ? localFilePath : (String("/usb") + (localFilePath.startsWith("/") ? "" : "/") + localFilePath);
+      usbFd = ::open(fullPath.c_str(), O_RDONLY);
+      if (usbFd < 0) {
+        statusText = "USB файл не найден";
+        connecting = false;
+        localEof = true;
+        localFinished = true;
+        return;
+      }
+      off_t sz = ::lseek(usbFd, 0, SEEK_END);
+      localFileSize = (sz > 0) ? (uint32_t)sz : 0;
+      ::lseek(usbFd, 0, SEEK_SET);
+      Serial.printf("[VIDEO] USB open '%s' (%u B)\n", fullPath.c_str(), (unsigned)localFileSize);
+    } else {
+      sdFile = SD.open(localFilePath, FILE_READ);
+      if (!sdFile || sdFile.isDirectory()) {
+        if (sdFile) sdFile.close();
+        statusText = "SD файл не найден";
+        connecting = false;
+        localEof = true;
+        localFinished = true;
+        return;
+      }
+      localFileSize = (uint32_t)sdFile.size();
+      Serial.printf("[VIDEO] SD open '%s' (%u B)\n", localFilePath.c_str(), (unsigned)localFileSize);
+    }
+
+    localBytesRead = 0;
+    while (!stopRequested) {
+      // Не переполняем audRing (192 КБ): один слот ~80 КБ AAC, ждём пока свободно > 90 КБ
+      while (!stopRequested && audioBuffered() > 98304UL) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+      }
+      if (stopRequested) break;
+
+      int slotIdx = -1;
+      while (!stopRequested && (slotIdx = pickFreeWriteSlot()) < 0) {
+        vTaskDelay(pdMS_TO_TICKS(15));
+      }
+      if (stopRequested || slotIdx < 0) break;
+
+      unsigned long tRd0 = millis();
+      size_t got = 0;
+      uint8_t* dst = segSlots[slotIdx].data;
+      const size_t target = min(LOCAL_CHUNK, SEG_CAP);
+      while (got < target && !stopRequested) {
+        size_t req = min((size_t)16384, target - got);
+        ssize_t n = 0;
+        if (localIsUsb) {
+          n = ::read(usbFd, dst + got, req);
+        } else {
+          n = (ssize_t)sdFile.read(dst + got, req);
+        }
+        if (n <= 0) break;
+        got += (size_t)n;
+        vTaskDelay(1);
+      }
+      unsigned long dtRd = millis() - tRd0;
+      lastDownloadMs = (lastDownloadMs == 0.0f) ? (float)dtRd : (lastDownloadMs * 0.8f + (float)dtRd * 0.2f);
+
+      if (got < 188) {
+        localEof = true;
+        break;
+      }
+      localBytesRead += (uint32_t)got;
+
+      extractAudioAndPids(segSlots[slotIdx], got);
+      if (!nextStartMs) nextStartMs = millis();
+
+      if (segMutex && xSemaphoreTake(segMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        uint32_t newSeq = ++segSeqCounter;
+        segSlots[slotIdx].len = got;
+        segSlots[slotIdx].seq = newSeq;
+        segSlots[slotIdx].audioStartMs = nextStartMs;
+        nextStartMs += 4000UL;
+        segSlots[slotIdx].ready = true;
+        xSemaphoreGive(segMutex);
+      }
+
+      if (got < target) {
+        localEof = true;
+        break;
+      }
+    }
+
+    if (usbFd >= 0) ::close(usbFd);
+    if (sdFile) sdFile.close();
+    localEof = true;
+    Serial.printf("[VIDEO] read done (%u/%u B)\n", (unsigned)localBytesRead, (unsigned)localFileSize);
   }
 
   int pickFreeWriteSlot() {
@@ -1321,8 +1525,10 @@ private:
     Serial.println("[TV] video task start");
     self->runVideoLoop();
     Serial.println("[TV] video task end");
+    const bool withCaps = (self->videoWithCaps != nullptr);
     --self->workers;
-    vTaskDelete(nullptr);
+    if (withCaps) vTaskSuspend(nullptr);
+    else vTaskDelete(nullptr);
   }
 
   int acquireReadySlot(uint32_t& outSeq, size_t& outLen, unsigned long& outAudioStartMs) {
@@ -1350,7 +1556,7 @@ private:
   void runVideoLoop() {
     DecCtx dec;
     String decErr;
-    if (!dec.init(decErr)) {
+    if (!dec.init(decErr, localFileMode)) {
       statusText = decErr.length() ? decErr : "Ошибка H.264 декодера";
       Serial.printf("[TV] dec.init FAILED: %s\n", statusText.c_str());
       dec.destroy(this);
@@ -1365,21 +1571,49 @@ private:
       return;
     }
 
-    bool allowSpacing = IPTV_FAST_VIDEO;
+    bool allowSpacing = IPTV_FAST_VIDEO && !localFileMode;
+    size_t localPesLen = 0;
+    bool localOverflow = false;
+    bool localSkipToIdr = false;
+    constexpr size_t tailCapacity = 128 * 1024;
+    uint8_t* tail = nullptr;
     while (!stopRequested) {
       uint32_t curSeq = 0;
       size_t segLen = 0;
       unsigned long segStartMs = 0;
       int slotIdx = acquireReadySlot(curSeq, segLen, segStartMs);
       if (slotIdx < 0) {
+        if (localFileMode && localEof) {
+          // Сбрасываем последний накопленный PES при конце файла
+          if (!localOverflow && localPesLen >= 10 && pesBuf[0] == 0 && pesBuf[1] == 0 && pesBuf[2] == 1) {
+            size_t hdr = 9 + size_t(pesBuf[8]);
+            if (hdr < localPesLen) {
+              uint32_t pts = UINT32_MAX;
+              TvTime::readPts(pesBuf, localPesLen, pts);
+              dec.decodeAccessUnit(this, pesBuf + hdr, localPesLen - hdr, pts);
+            }
+          }
+          localPesLen = 0;
+          // Доигрываем остаток звука (макс 4 сек)
+          unsigned long tEnd = millis();
+          while (!stopRequested && audioBuffered() > 0 && millis() - tEnd < 4000UL) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+          }
+          localFinished = true;
+          break;
+        }
         vTaskDelay(pdMS_TO_TICKS(15));
         continue;
       }
 
-      const SegSlot& slot = segSlots[slotIdx];
+      const SegSlot slot = segSlots[slotIdx];
+      bool released = false;
+      bool triedTail = false;
       const uint8_t* segData = slot.data;
       const int videoPid = tsVideoPid;
-      if (segStartMs == 0) segStartMs = millis();
+      const uint32_t acquiredMs = millis();
+      if (segStartMs == 0) segStartMs = acquiredMs;
+      const uint32_t fallbackBase = TvTime::fallbackStart(segStartMs, acquiredMs);
 
       if (videoPid > 0 && segLen >= 188) {
         auto nextTsOff = [&](size_t cur) -> size_t {
@@ -1390,14 +1624,15 @@ private:
           return segLen;
         };
 
-        size_t pesLen = 0;
+        size_t pesLen = localFileMode ? localPesLen : 0;
         int frameTick = 0;
-        bool skipToNextIdr = false;
-        bool haveDeadline = false, overflow = false;
+        bool skipToNextIdr = localFileMode ? localSkipToIdr : false;
+        bool haveDeadline = false, overflow = localFileMode ? localOverflow : false;
         bool oneSecond = false;
         // Резерв на декодирование следующего IDR. Не скрываем последние
         // опорные кадры перед ним, иначе очередь показа успеет опустеть.
-        const unsigned maxHidden = segLen < 440 * 1024 ? 3 : 2;
+        constexpr unsigned maxHidden = IPTV_COARSE_PREDICTION && !IPTV_ATS247_DEGRADE
+                                       ? TvTime::hiddenBudget : 0;
         unsigned hiddenInGop = 0;
         uint32_t keyPts = 0, anchorPts = 0, nextKey = 0;
         uint32_t deadline = 0, fallbackDeadline = 0;
@@ -1412,12 +1647,29 @@ private:
           const bool timed = TvTime::readPts(pesBuf, pesLen, pts);
           if (pts == IH264D_S3_HIDDEN_TS) --pts;
           const bool idr = isIdrAccessUnit(au, len);
+          if (localFileMode) {
+            if (idr) skipToNextIdr = false;
+            if (skipToNextIdr) { ++dbgSkipIdr; return; }
+            if (!idr && timed && dec.headerDone) {
+              uint32_t audioPts;
+              if (audioPosition(audioPts)) {
+                int32_t late = TvTime::deltaMs(audioPts, pts);
+                if (late > 280 && late < 12000) {
+                  skipToNextIdr = true;
+                  ++dbgSkipIdr;
+                  return;
+                }
+              }
+            }
+            dec.decodeAccessUnit(this, au, len, pts);
+            return;
+          }
           if (idr) {
             skipToNextIdr = false;
             hiddenInGop = 0;
             keyPts = anchorPts = pts;
             oneSecond = false;
-            fallbackDeadline = segStartMs + (++gop * 1000UL);
+            fallbackDeadline = fallbackBase + (++gop * 1000UL);
             haveDeadline = timed && slot.timed;
             if (haveDeadline) {
               // Отводим время на декодирование и перестановку кадров до показа IDR.
@@ -1430,9 +1682,11 @@ private:
               // Начинаем подготовку на один экранный интервал раньше.
               int32_t lead = constrain(int(lastDecodeMs * 3.0f + 610), 840, 1250) +
                              int32_t(1000 / TvTime::FramePacer::fps) + advanceMs.load();
+              if (!maxHidden && oneSecond && dec.width == 384 && dec.height == 216)
+                lead = TvTime::referenceLeadMs(advanceMs.load());
               if (!dec.headerDone) lead = 1050;
               deadline = nextKey - lead * 90;
-              if (slot.keyCount) fallbackDeadline = segStartMs + TvTime::deltaMs(nextKey, slot.keys[0]);
+              if (slot.keyCount) fallbackDeadline = fallbackBase + TvTime::deltaMs(nextKey, slot.keys[0]);
               if (span < 250 || span > 12000) haveDeadline = false;
             }
           }
@@ -1465,6 +1719,25 @@ private:
         };
 
         for (size_t off = nextTsOff(0); off + 188 <= segLen && !stopRequested; off = nextTsOff(off + 188)) {
+          if (!localFileMode && !triedTail && segLen - off <= tailCapacity && off >= tailCapacity &&
+              dec.width == 384 && dec.height == 216 && segMutex) {
+            triedTail = true;
+            if (!tail && heap_caps_get_free_size(MALLOC_CAP_SPIRAM) > tailCapacity + 128 * 1024) {
+              tail = (uint8_t*)heap_caps_malloc(tailCapacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            }
+            if (tail) {
+              const size_t left = segLen - off;
+              memcpy(tail, segData + off, left);
+              if (xSemaphoreTake(segMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+                segData = tail;
+                segLen = left;
+                off = 0;
+                segSlots[slotIdx].decoding = false;
+                released = true;
+                xSemaphoreGive(segMutex);
+              }
+            }
+          }
           const uint8_t* pkt = segData + off;
           if (pkt[0] != 0x47) continue;
           int pid = ((pkt[1] & 0x1F) << 8) | pkt[2];
@@ -1488,9 +1761,16 @@ private:
             pesLen += payLen;
           } else overflow = true;
         }
-        if (!stopRequested) consumePes();
+        if (localFileMode) {
+          localPesLen = pesLen;
+          localOverflow = overflow;
+          localSkipToIdr = skipToNextIdr;
+        } else if (!stopRequested) {
+          consumePes();
+        }
       }
 
+      segLen = slot.len;
       uint32_t played;
       Serial.printf("[TV] keyframes=%u hidden=%u remaining=%ldms\n", slot.keyCount, dec.hidden,
                     slot.timed && audioPosition(played) ? (long)TvTime::deltaMs(slot.endPts, played) : -1L);
@@ -1505,12 +1785,13 @@ private:
                     (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024));
       dec.hidden = 0;
       dbgAu = dbgSkipNonRef = dbgSkipIdr = dbgOut = dbgNoOut = dbgErr = 0;
-      if (segMutex && xSemaphoreTake(segMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+      if (!released && segMutex && xSemaphoreTake(segMutex, portMAX_DELAY) == pdTRUE) {
         segSlots[slotIdx].decoding = false;
         xSemaphoreGive(segMutex);
       }
     }
 
+    heap_caps_free(tail);
     heap_caps_free(pesBuf);
     dec.destroy(this);
   }

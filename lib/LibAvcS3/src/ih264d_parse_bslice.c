@@ -33,6 +33,7 @@
  **************************************************************************
  */
 
+#include "esp_attr.h"
 #include <string.h>
 #include "ih264_defs.h"
 #include "ih264d_bitstrm.h"

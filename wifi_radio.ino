@@ -141,7 +141,7 @@ MODE_STAROE  = 7,   // Старое Радио (staroeradio.ru / staroeradio.com
 MODE_TORRENT = 8,   // Торрент-раздачи через TorrServer (HTTP стриминг + загрузка на SD)
 MODE_MDS     = 9    // МДС — Модель для сборки (x-c.su/mds/ каталог + mds-station.com эфир)
 };
-static constexpr const char* FW_VERSION = "v39.22";
+static constexpr const char* FW_VERSION = "v39.23";
 static constexpr const char* GH_OTA_REPO = "greenmine2002-svg/wifi_radio_esp32s3";
 constexpr uint8_t SOURCE_SKIN_CURRENT = 255;
 enum UIState {
@@ -597,10 +597,22 @@ void flushVolumeSave();
 void serviceVolumeSave();
 extern IptvSource iptvSource;
 extern volatile bool tvAudioForceReconnect;
+struct LocalVideoItem {
+  bool isUsb = false;
+  String path;
+  String name;
+  uint32_t sizeMb = 0;
+};
+extern std::vector<LocalVideoItem> localVideos;
+extern int localVideoIndex;
 void enterTvMode(int chIdx = -1);
-void exitTvMode();
+void enterLocalVideoMode(int fileIdx = 0);
+void tvStepItem(int dir);
+void scanLocalVideos();
+int tvMenuTotalItems();
+void exitTvMode(bool resumePrev = true);
 void drawTvScreen();
-void drawTvOsd(bool toCanvas);
+void drawTvOsd(bool toCanvas, bool volOnly = false);
 void drawTvMenuScreen();
 void serviceTvAudio();
 void drawWifiApSettingsScreen();
@@ -957,7 +969,7 @@ static void loadPinConfig() {
   pinCfg.irPin      = rdPin("irPin", pinCfg.irPin, true);
   pinCfg.ledPin     = rdPin("ledPin", pinCfg.ledPin, true);
   uint8_t tchT      = p.getUChar("tType", pinCfg.touchType);
-  pinCfg.touchType  = (tchT <= TOUCH_TYPE_GT911) ? tchT : TOUCH_TYPE_NONE;
+  pinCfg.touchType  = (tchT <= TOUCH_TYPE_CST3530) ? tchT : TOUCH_TYPE_NONE;
   pinCfg.touchCs    = rdPin("tCs", pinCfg.touchCs, true);
   pinCfg.touchMiso  = rdPin("tMiso", pinCfg.touchMiso, true);
   pinCfg.touchIrq   = rdPin("tIrq", pinCfg.touchIrq, true);
@@ -1128,7 +1140,12 @@ public:
     if (yOff < 0 || h <= 0 || yOff + h > 240) { yOff = 0; h = 240; }
     _targetTft->startWrite();
     _targetTft->setAddrWindow(0, yOff, 320, h);
-    _targetTft->writePixelsDMA(reinterpret_cast<const lgfx::swap565_t*>(src + (size_t)yOff * 320), (size_t)320 * (size_t)h);
+    // At most 28800 bytes per transfer, below the S3 SPI transaction limit.
+    for (int line = 0; line < h; line += 45) {
+      const int n = min(45, h - line);
+      _targetTft->writePixelsDMA(reinterpret_cast<const lgfx::swap565_t*>(src + (size_t)(yOff + line) * 320), (size_t)320 * n);
+      while (_targetTft->dmaBusy()) vTaskDelay(1);
+    }
     _targetTft->endWrite();
     return true;
   }
@@ -1879,6 +1896,7 @@ String            torrDlMsg            = "";
 String            ghLatestVer          = "";
 String            ghLatestUrl          = "";
 bool              ghUpdateAvail        = false;
+bool              ghCheckEnabled       = true;
 bool              ghAutoUpdate         = false;
 volatile bool     ghCheckPending       = false;
 volatile bool     ghOtaStartPending    = false;
@@ -2086,7 +2104,7 @@ static void resetRadioWatchdog(bool startingConnect) {
 }
 
 static void serviceRadioStreamWatchdog() {
-  if (activeMode != MODE_RADIO || uiState == STATE_STANDBY || audioPaused || stations.empty()) {
+  if (activeMode != MODE_RADIO || uiState == STATE_STANDBY || uiState == STATE_TV || iptvSource.active || audioPaused || stations.empty()) {
     radioNextRetryMs = 0;
     return;
   }
@@ -4712,8 +4730,9 @@ if (torrPendingCmd != TORR_CMD_NONE) {
 // 0.6. Облачное OTA с GitHub Releases (проверка и скачивание)
 {
   const unsigned long nowMs = millis();
-  bool autoCheckDue = (ghLastCheckMs == 0 && nowMs > 45000UL) ||
-                      (ghLastCheckMs > 0 && (nowMs - ghLastCheckMs) >= 86400000UL);
+  bool autoCheckDue = ghCheckEnabled &&
+                      ((ghLastCheckMs == 0 && nowMs > 45000UL) ||
+                       (ghLastCheckMs > 0 && (nowMs - ghLastCheckMs) >= 86400000UL));
   if (ghCheckPending || (autoCheckDue && ESP.getFreeHeap() >= 65000 && !ghOtaRunning)) {
     bool manual = ghCheckPending;
     ghCheckPending = false;
@@ -6129,6 +6148,7 @@ if (activeMode == MODE_RADIO) {
   state.totalTracks = (int)mr.playCount();
   if (netMutex) xSemaphoreGive(netMutex);
 } else if (activeMode == MODE_MP3) {
+  state.stationName = activeLocalUsb ? "Музыка (USB)" : "Музыка (SD)";
   state.trackIndex = currentMp3 + 1;
   state.totalTracks = (int)mp3Tracks.size();
 } else if (activeMode == MODE_STAROE) {
@@ -6195,7 +6215,8 @@ if (playerMarqueeRange > 0 && millis() >= playerMarqueePauseUntil) {
 playerMarqueeRange = 0;  // renderPlayerSkin пересчитает заново
 
 canvas.startWrite();
-if (state.skinId == 27 && (activeMode == MODE_BOOK || activeMode == MODE_LBOOK || activeMode == MODE_PODCAST)) {
+if ((activeMode == MODE_BOOK || activeMode == MODE_LBOOK || activeMode == MODE_PODCAST) &&
+    state.skinId != SOURCE_SKIN_CURRENT && activeSpokenSkinStyle(activeMode) < 0) {
   if (activeMode == MODE_BOOK) {
     state.stationName = "Книга в ухе";
     if (state.artist.length() == 0) state.artist = bookSource.getBookAuthor();
@@ -6450,7 +6471,7 @@ void updateBookLiveBar(bool updateDeck) {
   if (musicSaverActive || (uiState != STATE_BOOK && uiState != STATE_LBOOK && uiState != STATE_PODCAST)) return;
   if (toastUntilMs > 0 && millis() < toastUntilMs) return;
   AppMode curM = (uiState == STATE_LBOOK) ? MODE_LBOOK : ((uiState == STATE_PODCAST) ? MODE_PODCAST : MODE_BOOK);
-  if (activeSourceSkin() == 27) return;
+  if (activeSourceSkin() != SOURCE_SKIN_CURRENT && activeSpokenSkinStyle(curM) < 0) return;
   int pStyle = activeSpokenSkinStyle(curM);
   if (pStyle < 0 && !updateDeck) return;
 
@@ -6691,14 +6712,16 @@ void drawMdsActionScreen() {
 void drawStaroeShelfScreen() {
   canvas.startWrite();
   std::vector<String> items;
-  String header = "СТАРОЕ РАДИО — ПОЛКА";
+  String header = "СТАРОЕ РАДИО";
   items.push_back("◀ К плееру");
+  for (int ch = 0; ch < StaroeRadioSource::kLiveCount; ++ch) {
+    String prefix = (!staroeSource.playingArchive && staroeSource.liveIndex == ch) ? "▶ " : "📡 ";
+    items.push_back(prefix + String(StaroeRadioSource::liveName(ch)));
+  }
   for (size_t i = 0; i < staroeSource.shelf.size(); ++i) {
     items.push_back(String((int)i + 1) + ". " + staroeSource.shelf[i].title);
   }
-  String footer = staroeSource.shelf.empty()
-    ? "Полка пуста — найдите записи в вебе"
-    : "OK: слушать   УДЕРЖ.: к плееру";
+  String footer = "OK: слушать   УДЕРЖ.: к плееру";
   int cnt = (int)items.size();
   if (staroeMenuCursor >= cnt) staroeMenuCursor = max(0, cnt - 1);
   BookSkin::renderBookList(canvas, header, items, staroeMenuCursor, footer);
@@ -9337,6 +9360,7 @@ void saveCurrentStaroeProgressSafe() {
   uint32_t dur = audio.isRunning() ? audio.getAudioFileDuration() : 0;
   if (pos > 0) staroeSource.saveProgress(staroeSource.activeArchId, pos, dur);
 }
+void staroeStepItem(int dir);
 void staroePlayLive(int chIdx) {
   chIdx = ((chIdx % StaroeRadioSource::kLiveCount) + StaroeRadioSource::kLiveCount) % StaroeRadioSource::kLiveCount;
   saveCurrentStaroeProgressSafe();
@@ -9704,7 +9728,16 @@ void enterTorrentMode() {
   needFullRedraw = true;
 }
 void switchMode(AppMode target) {
-if (iptvSource.active) iptvSource.stop();
+if (iptvSource.active) { audio.stopSong(); iptvSource.stop(); }
+if (!coverJpgBuf) coverJpgBuf = (uint8_t*)ps_malloc(COVER_MAX_BYTES);
+if (!tft.isHeadless && !brandLogoBigSprite.getBuffer()) {
+  brandLogoBigSprite.setPsram(true);
+  brandLogoBigSprite.setColorDepth(16);
+  if (brandLogoBigSprite.createSprite(232, 232) != nullptr) {
+    brandLogoBigSprite.fillScreen(TFT_BLACK);
+    brandLogoBigSprite.drawJpg(kBrandLogoJpg, kBrandLogoJpgLen, 0, 0);
+  }
+}
 if (radioRec.active && target != MODE_RADIO) radioRec.stop();
 if (activeMode == MODE_LBOOK && target != MODE_LBOOK) {
   saveCurrentLbookProgressSafe();
@@ -9726,6 +9759,7 @@ enterYandexMode();
 enterMailruMode();
 } else if (target == MODE_MP3) {
 activeMode = MODE_MP3;
+streamStationName = activeLocalUsb ? "Музыка (USB)" : "Музыка (SD)";
 enterMp3Mode();
 if (activeLocalUsb && !usbMounted) localModeStartPending = true;
 } else if (target == MODE_PODCAST) {
@@ -9782,6 +9816,7 @@ tft.setBrightness(STANDBY_BRIGHT);
 needFullRedraw = true;
 }
 void exitStandby() {
+lastUserActivityMs = millis();
 if (standbyWasPlaying) {
   switchMode(activeMode);
   scheduleAmpOn(AMP_ON_DELAY_MS);
@@ -10239,7 +10274,7 @@ json += "{";
 json += "\"fwVersion\":\"" + String(FW_VERSION) + "\",";
 json += "\"ghLatestVer\":\"" + jsonEscape(ghLatestVer) + "\",";
 json += "\"ghUpdateAvail\":" + String(ghUpdateAvail ? "true" : "false") + ",";
-json += "\"ghAutoUpdate\":" + String(ghAutoUpdate ? "true" : "false") + ",";
+json += "\"ghCheckEn\":" + String(ghCheckEnabled ? "true" : "false") + ",\"ghAutoUpdate\":" + String(ghAutoUpdate ? "true" : "false") + ",";
 json += "\"ghOtaRunning\":" + String(ghOtaRunning ? "true" : "false") + ",";
 json += "\"ghOtaPct\":" + String((int)ghOtaPct) + ",";
 json += "\"ghCheckMsg\":\"" + jsonEscape(ghCheckMsg) + "\",";
@@ -11978,9 +12013,12 @@ server.on("/api/mds/search/res", HTTP_GET, []() {
              ",\"items\":" + items + "}";
   server.send(200, "application/json", j);
 });
-// --- Интернет-ТВ (IPTV: HLS + MPEG-TS + LibAvc H.264) ---
+// --- Интернет-ТВ и локальное видео .ts (IPTV + SD/USB + LibAvc H.264) ---
 server.on("/api/tv/list", HTTP_GET, []() {
   String j = "{\"active\":" + String(((uiState == STATE_TV || uiState == STATE_TV_MENU) && iptvSource.active) ? "true" : "false") +
+             ",\"localMode\":" + String(iptvSource.localFileMode ? "true" : "false") +
+             ",\"localIdx\":" + String(localVideoIndex) +
+             ",\"localName\":\"" + jsonEscape(iptvSource.localFileName) + "\"" +
              ",\"cur\":" + String(iptvSource.currentIndex) +
              ",\"w\":" + String((int)iptvSource.videoW) +
              ",\"h\":" + String((int)iptvSource.videoH) +
@@ -11998,6 +12036,27 @@ server.on("/api/tv/list", HTTP_GET, []() {
   }
   j += "]}";
   server.send(200, "application/json", j);
+});
+server.on("/api/tv/videos", HTTP_GET, []() {
+  if (localVideos.empty() || server.hasArg("rescan")) scanLocalVideos();
+  String j = "{\"cur\":" + String(localVideoIndex) +
+             ",\"playing\":" + String((iptvSource.active && iptvSource.localFileMode) ? "true" : "false") +
+             ",\"files\":[";
+  for (size_t i = 0; i < localVideos.size(); ++i) {
+    if (i) j += ",";
+    j += "{\"idx\":" + String((int)i) +
+         ",\"isUsb\":" + String(localVideos[i].isUsb ? "true" : "false") +
+         ",\"name\":\"" + jsonEscape(localVideos[i].name) +
+         "\",\"path\":\"" + jsonEscape(localVideos[i].path) +
+         "\",\"mb\":" + String((unsigned long)localVideos[i].sizeMb) + "}";
+  }
+  j += "]}";
+  server.send(200, "application/json", j);
+});
+server.on("/api/tv/playfile", HTTP_POST, []() {
+  int idx = server.hasArg("idx") ? server.arg("idx").toInt() : 0;
+  server.send(200, "application/json", "{\"ok\":true}");
+  enterLocalVideoMode(idx);
 });
 server.on("/api/tv/play", HTTP_POST, []() {
   int idx = server.hasArg("idx") ? server.arg("idx").toInt() : iptvSource.currentIndex;
@@ -12034,6 +12093,35 @@ server.on("/api/tv/reset", HTTP_POST, []() {
   iptvSource.loadDefaultChannels();
   iptvSource.saveChannels();
   server.send(200, "application/json", "{\"ok\":true}");
+});
+server.on("/api/tv/import", HTTP_POST, []() {
+  String data = server.hasArg("data") ? server.arg("data") : "";
+  bool replace = server.hasArg("replace") && server.arg("replace") == "1";
+  if (replace) iptvSource.channels.clear();
+  int added = 0;
+  int pos = 0;
+  while (pos < (int)data.length() && iptvSource.channels.size() < 200) {
+    int nl = data.indexOf('\n', pos);
+    if (nl < 0) nl = data.length();
+    String line = data.substring(pos, nl);
+    pos = nl + 1;
+    line.trim();
+    int sep = line.indexOf('|');
+    if (sep > 0) {
+      String nm = line.substring(0, sep);
+      String ur = line.substring(sep + 1);
+      nm.trim(); ur.trim();
+      if (nm.length() && (ur.startsWith("http://") || ur.startsWith("https://"))) {
+        iptvSource.channels.push_back({nm, ur});
+        added++;
+      }
+    }
+  }
+  if (iptvSource.channels.empty()) iptvSource.loadDefaultChannels();
+  if (iptvSource.currentIndex >= (int)iptvSource.channels.size())
+    iptvSource.currentIndex = max(0, (int)iptvSource.channels.size() - 1);
+  iptvSource.saveChannels();
+  server.send(200, "application/json", "{\"ok\":true,\"added\":" + String(added) + "}");
 });
 server.on("/api/mds/seek", HTTP_POST, []() {
   if (activeMode != MODE_MDS || !mdsSource.playingArchive || !audio.isRunning()) {
@@ -12889,7 +12977,8 @@ if (server.hasArg("saverSeconds")) screensaverSeconds = normalizeScreensaverSeco
 if (server.hasArg("autoEnabled")) autoOffEnabled = (server.arg("autoEnabled") == "1");
 if (server.hasArg("autoMinutes")) autoOffMinutes = constrain(server.arg("autoMinutes").toInt(), 10, 180);
 if (server.hasArg("advFolder")) { sdAutoAdvanceFolder = (server.arg("advFolder") == "1"); saveSourceSettings(); }
-if (server.hasArg("autoOta")) { ghAutoUpdate = (server.arg("autoOta") == "1"); saveSourceSettings(); }
+if (server.hasArg("ghChk")) { ghCheckEnabled = (server.arg("ghChk") == "1"); if (!ghCheckEnabled) { ghUpdateAvail = false; ghCheckMsg = "Проверка обновлений отключена"; } saveSourceSettings(); }
+  if (server.hasArg("autoOta")) { ghAutoUpdate = (server.arg("autoOta") == "1"); saveSourceSettings(); }
 if (server.hasArg("prebufPct")) {
   int pb = server.arg("prebufPct").toInt();
   if (pb != 0 && pb != 30 && pb != 50 && pb != 70) pb = 0;
@@ -13031,7 +13120,7 @@ server.on("/api/pins", HTTP_POST, []() {
   nc.irEn       = argBool("irEn", nc.irEn);
   nc.irPin      = (int8_t)argInt("irPin", nc.irPin);
   nc.ledPin     = (int8_t)argInt("ledPin", nc.ledPin);
-  nc.touchType  = (uint8_t)constrain(argInt("touchType", nc.touchType), 0, (int)TOUCH_TYPE_GT911);
+  nc.touchType  = (uint8_t)constrain(argInt("touchType", nc.touchType), 0, (int)TOUCH_TYPE_CST3530);
   nc.touchCs    = (int8_t)argInt("touchCs", nc.touchCs);
   nc.touchMiso  = (int8_t)argInt("touchMiso", nc.touchMiso);
   nc.touchIrq   = (int8_t)argInt("touchIrq", nc.touchIrq);
@@ -13681,7 +13770,11 @@ extern "C" void tv_audio_clock(uint32_t consumed, uint32_t pending, uint32_t rat
 static TvTime::FramePacer tvPacer;
 static uint32_t tvLastRenderedSeq = 0;
 static unsigned long tvOsdUntilMs = 0;
+static unsigned long tvVolOsdUntilMs = 0;
 static int tvMenuCursor = 0;
+static bool tvMenuShowFiles = false;
+std::vector<LocalVideoItem> localVideos;
+int localVideoIndex = 0;
 static String tvAudioUrlPending = "";
 static bool tvAudioConnected = false;
 static unsigned long tvAudioConnectAtMs = 0;
@@ -13691,7 +13784,61 @@ static unsigned long tvAudioLastBytesMs = 0;
 static uint32_t tvAudioLastFilled = 0;
 volatile bool tvAudioForceReconnect = false;
 
-void enterTvMode(int chIdx) {
+static void scanLocalVideosDir(fs::FS& fs, bool isUsb, const String& dirPath, int depth) {
+  if (depth > 2 || localVideos.size() >= 100) return;
+  File dir = fs.open(dirPath);
+  if (!dir || !dir.isDirectory()) { if (dir) dir.close(); return; }
+  File f = dir.openNextFile();
+  int guard = 0;
+  while (f && localVideos.size() < 100 && ++guard < 250) {
+    String rawName = String(f.name());
+    String base = rawName;
+    int sl = base.lastIndexOf('/');
+    if (sl >= 0) base = base.substring(sl + 1);
+    String fullPath = rawName.startsWith("/") ? rawName : (dirPath == "/" ? ("/" + base) : (dirPath + "/" + base));
+    if (base.length() > 0 && !base.startsWith(".") && !base.startsWith("._") && base != "System Volume Information") {
+      if (f.isDirectory()) {
+        scanLocalVideosDir(fs, isUsb, fullPath, depth + 1);
+      } else {
+        String low = base;
+        low.toLowerCase();
+        if (low.endsWith(".ts")) {
+          LocalVideoItem it;
+          it.isUsb = isUsb;
+          it.path = fullPath;
+          it.name = LocalBookSource::stripExt(base);
+          it.sizeMb = (uint32_t)((f.size() + 524287UL) / 1048576UL);
+          localVideos.push_back(it);
+        }
+      }
+    }
+    f.close();
+    f = dir.openNextFile();
+  }
+  dir.close();
+}
+
+void scanLocalVideos() {
+  localVideos.clear();
+  if (!sdMounted) mountAndScanSD();
+  if (sdMounted) scanLocalVideosDir(SD, false, "/", 0);
+  if (usbMounted) scanLocalVideosDir(USBMSCFS, true, "/", 0);
+  std::sort(localVideos.begin(), localVideos.end(), [](const LocalVideoItem& a, const LocalVideoItem& b) {
+    if (a.isUsb != b.isUsb) return !a.isUsb;
+    return LocalBookSource::naturalLess(a.name, b.name);
+  });
+  if (localVideoIndex < 0 || localVideoIndex >= (int)localVideos.size()) localVideoIndex = 0;
+  Serial.printf("[VIDEO] Found %u .ts files (sd=%d usb=%d)\n",
+                (unsigned)localVideos.size(), (int)sdMounted, (int)usbMounted);
+}
+
+int tvMenuTotalItems() {
+  if (tvMenuShowFiles) return (int)localVideos.size() + 3; // 0:Назад 1:Обновить 2..N+1:файлы N+2:Выход
+  return (int)iptvSource.channels.size() + 2;              // 0:Назад 1..N:каналы N+1:Выход
+}
+
+static void prepareTvPsram() {
+  autoNormResetPending = true;
   if (radioRec.active) radioRec.stop();
   if (uiState == STATE_STANDBY) {
     saveStandbySettings(false);
@@ -13700,7 +13847,7 @@ void enterTvMode(int chIdx) {
   cancelCoverArt();
   audio.stopSong();
   audioPaused = false;
-  // Освобождаем неиспользуемые в режиме ТВ буферы PSRAM (~743 КБ), чтобы libfaad SBR + LibAvcS3 не упирались в OOM
+  // Освобождаем неиспользуемые в режиме ТВ/Видео буферы PSRAM (~743 КБ), чтобы libfaad SBR + LibAvcS3 не упирались в OOM
   ym.releaseApiBuf();
   mr.releaseApiBuf();
   if (brandLogoBigSprite.getBuffer()) brandLogoBigSprite.deleteSprite();
@@ -13710,7 +13857,10 @@ void enterTvMode(int chIdx) {
   musicSaverActive = false;
   isScreenDimmed = false;
   tft.setBrightness(activeBrightness);
+}
 
+void enterTvMode(int chIdx) {
+  prepareTvPsram();
   if (iptvSource.channels.empty()) iptvSource.loadChannels();
   int cnt = (int)iptvSource.channels.size();
   int target = (chIdx >= 0) ? chIdx : iptvSource.currentIndex;
@@ -13720,6 +13870,7 @@ void enterTvMode(int chIdx) {
     target = 0;
   }
 
+  tvMenuShowFiles = false;
   uiState = STATE_TV;
   tvLastRenderedSeq = 0;
   tvPacer = {};
@@ -13738,12 +13889,55 @@ void enterTvMode(int chIdx) {
   needFullRedraw = true;
 }
 
-void exitTvMode() {
+void enterLocalVideoMode(int fileIdx) {
+  if (localVideos.empty()) scanLocalVideos();
+  if (localVideos.empty()) {
+    showToast("Нет .ts файлов на SD/USB", false);
+    tvMenuShowFiles = true;
+    tvMenuCursor = 1;
+    uiState = STATE_TV_MENU;
+    needFullRedraw = true;
+    return;
+  }
+  prepareTvPsram();
+  int cnt = (int)localVideos.size();
+  localVideoIndex = ((fileIdx % cnt) + cnt) % cnt;
+  const LocalVideoItem& item = localVideos[localVideoIndex];
+
+  tvMenuShowFiles = true;
+  uiState = STATE_TV;
+  tvLastRenderedSeq = 0;
+  tvPacer = {};
+  tvOsdUntilMs = millis() + 4500UL;
+  drawTvScreen();
+
+  String tvAudioUrl;
+  if (iptvSource.startLocalFile(item.isUsb, item.path, item.name, tvAudioUrl)) {
+    tvAudioUrlPending = tvAudioUrl;
+    tvAudioConnected = false;
+    tvAudioForceReconnect = false;
+    tvAudioConnectAtMs = millis() + 180UL;
+    scheduleAmpOn(AMP_ON_DELAY_MS);
+  }
+  tvOsdUntilMs = millis() + 4500UL;
+  needFullRedraw = true;
+}
+
+void tvStepItem(int dir) {
+  if (iptvSource.localFileMode) {
+    if (!localVideos.empty()) enterLocalVideoMode(localVideoIndex + dir);
+  } else {
+    enterTvMode(iptvSource.currentIndex + dir);
+  }
+}
+
+void exitTvMode(bool resumePrev) {
+  autoNormResetPending = true;
   tvAudioUrlPending = "";
   tvAudioConnected = false;
   tvAudioForceReconnect = false;
-  iptvSource.stop();
   audio.stopSong();
+  iptvSource.stop();
   // Восстанавливаем освобождённые PSRAM-буферы обложек и заставки
   if (!coverJpgBuf) coverJpgBuf = (uint8_t*)ps_malloc(COVER_MAX_BYTES);
   if (!tft.isHeadless && !brandLogoBigSprite.getBuffer()) {
@@ -13754,12 +13948,25 @@ void exitTvMode() {
       brandLogoBigSprite.drawJpg(kBrandLogoJpg, kBrandLogoJpgLen, 0, 0);
     }
   }
-  switchMode(activeMode);
+  if (resumePrev) switchMode(activeMode);
 }
 
 void serviceTvAudio() {
   if (iptvSource.cleanupPending && !iptvSource.workers.load()) iptvSource.stop();
   if ((uiState != STATE_TV && uiState != STATE_TV_MENU) || !iptvSource.active) return;
+  if (iptvSource.localFileMode && iptvSource.localFinished) {
+    if (localVideos.size() > 1) {
+      enterLocalVideoMode(localVideoIndex + 1);
+    } else {
+      iptvSource.stop();
+      audio.stopSong();
+      tvMenuShowFiles = true;
+      tvMenuCursor = 2;
+      uiState = STATE_TV_MENU;
+      needFullRedraw = true;
+    }
+    return;
+  }
   const unsigned long now = millis();
   if (audioPaused) { tvAudioForceReconnect = false; return; }
 
@@ -13823,44 +14030,50 @@ void serviceTvAudio() {
   }
 }
 
-void drawTvOsd(bool toCanvas) {
+void drawTvOsd(bool toCanvas, bool volOnly) {
   int vPct = constrain((volume * 100 + 10) / 21, 0, 100);
-  String left = String(iptvSource.currentIndex + 1) + "/" + String((int)iptvSource.channels.size()) + " " + iptvSource.currentName();
-  String right = (iptvSource.videoW > 0 ? (String((int)iptvSource.currentFps) + "fps ") : "") + String(vPct) + "%";
-  int barW = constrain((volume * 44) / 21, 0, 44);
-
+  auto drawInto = [&](LovyanGFX& g) {
+    g.fillRect(0, 210, 320, 30, 0x0842);
+    g.drawFastHLine(0, 210, 320, 0x3F9F);
+    if (volOnly) {
+      setSkinFont(g, 14);
+      g.setTextDatum(ML_DATUM);
+      g.setTextColor(0xAD55);
+      g.drawString("Громкость", 14, 225);
+      int barW = constrain((volume * 136) / 21, 0, 136);
+      g.fillRoundRect(104, 221, 136, 8, 4, 0x2149);
+      if (barW > 0) g.fillRoundRect(104, 221, barW, 8, 4, 0x3F9F);
+      setSkinFont(g, 16);
+      g.setTextDatum(MR_DATUM);
+      g.setTextColor(0xFFFF);
+      g.drawString(String(vPct) + "%", 306, 225);
+    } else {
+      String left;
+      if (iptvSource.localFileMode) {
+        String tag = iptvSource.localIsUsb ? "USB " : "SD ";
+        int pct = (iptvSource.localFileSize > 0) ? (int)min(100UL, (unsigned long)((uint64_t)iptvSource.localBytesRead * 100ULL / iptvSource.localFileSize)) : 0;
+        left = tag + String(localVideoIndex + 1) + "/" + String((int)localVideos.size()) + "  " + iptvSource.currentName() + " (" + String(pct) + "%)";
+      } else {
+        left = String(iptvSource.currentIndex + 1) + "/" + String((int)iptvSource.channels.size()) + "  " + iptvSource.currentName();
+      }
+      String right = (iptvSource.videoW > 0 ? (String((int)iptvSource.currentFps) + " fps · ") : "") + String(vPct) + "%";
+      setSkinFont(g, 14);
+      g.setTextDatum(ML_DATUM);
+      g.setTextColor(0xFFFF);
+      g.drawString(PodcastSkin::trimToWidth(canvas, left, 226), 10, 225);
+      setSkinFont(g, 12);
+      g.setTextDatum(MR_DATUM);
+      g.setTextColor(0x7FE0);
+      g.drawString(right, 310, 225);
+    }
+    g.setTextDatum(TL_DATUM);
+  };
   if (toCanvas) {
-    canvas.fillRect(0, 206, 320, 34, 0x0842);
-    canvas.drawFastHLine(0, 206, 320, 0x3F9F);
-    setSkinFont(canvas, 14);
-    canvas.setTextDatum(ML_DATUM);
-    canvas.setTextColor(0xFFFF);
-    canvas.drawString(PodcastSkin::trimToWidth(canvas, left, 206), 8, 223);
-    // Мини-полоска громкости + FPS/процент
-    canvas.fillRoundRect(220, 219, 44, 7, 3, 0x2149);
-    if (barW > 0) canvas.fillRoundRect(220, 219, barW, 7, 3, 0x3F9F);
-    setSkinFont(canvas, 12);
-    canvas.setTextDatum(MR_DATUM);
-    canvas.setTextColor(0x7FE0);
-    canvas.drawString(right, 314, 223);
-    canvas.setTextDatum(TL_DATUM);
+    drawInto(canvas);
     return;
   }
-
   tft.startWrite();
-  tft.fillRect(0, 206, 320, 34, 0x0842);
-  tft.drawFastHLine(0, 206, 320, 0x3F9F);
-  setSkinFont(tft, 14);
-  tft.setTextDatum(ML_DATUM);
-  tft.setTextColor(0xFFFF);
-  tft.drawString(PodcastSkin::trimToWidth(canvas, left, 206), 8, 223);
-  tft.fillRoundRect(220, 219, 44, 7, 3, 0x2149);
-  if (barW > 0) tft.fillRoundRect(220, 219, barW, 7, 3, 0x3F9F);
-  setSkinFont(tft, 12);
-  tft.setTextDatum(MR_DATUM);
-  tft.setTextColor(0x7FE0);
-  tft.drawString(right, 314, 223);
-  tft.setTextDatum(TL_DATUM);
+  drawInto(tft);
   tft.endWrite();
 }
 
@@ -13880,26 +14093,36 @@ void drawTvScreen() {
     windowStart = millis();
     sumLag = 0; minLag = INT32_MAX; maxLag = INT32_MIN;
   }
-  const bool osdNow = ((long)(millis() - tvOsdUntilMs) < 0);
+  const unsigned long nowOsd = millis();
+  const bool fullOsdNow = ((long)(nowOsd - tvOsdUntilMs) < 0);
+  const bool volOsdNow  = !fullOsdNow && ((long)(nowOsd - tvVolOsdUntilMs) < 0);
+  const bool osdNow     = fullOsdNow || volOsdNow;
+  static bool tvPrevOsdActive = false;
+  static int  tvLastOsdKey = -1;
+  if (!tvLastRenderedSeq) tvLastOsdKey = -1;
   bool hasFrame = false;
   if (iptvSource.frontBuf && iptvSource.frameSeq > 0 && iptvSource.bufMutex) {
-    static bool tvPrevOsdActive = true;
-    const bool fullClear = (tvLastRenderedSeq == 0 || osdNow || tvPrevOsdActive);
+    const bool osdJustEnded = (tvPrevOsdActive && !osdNow);
+    const bool fullClear = (tvLastRenderedSeq == 0 || osdJustEnded);
     tvPrevOsdActive = osdNow;
     if (xSemaphoreTake(iptvSource.bufMutex, pdMS_TO_TICKS(40)) == pdTRUE) {
       const uint32_t pushStart = millis();
-      if (tvLastRenderedSeq != iptvSource.frameSeq && tvPacer.waitMs(pushStart)) {
+      if (!iptvSource.localFileMode && tvLastRenderedSeq != iptvSource.frameSeq && tvPacer.waitMs(pushStart)) {
         xSemaphoreGive(iptvSource.bufMutex);
         return;
       }
       int yOff = fullClear ? 0 : (int)iptvSource.videoOffY;
       int dstH = fullClear ? 240 : (int)iptvSource.videoDstH;
+      // Не затираем нижнюю полосу OSD (y=210..239) видеокадром -> нулевое мерцание!
+      if (osdNow && !tft.isLarge480 && yOff + dstH > 210) {
+        dstH = max(0, 210 - yOff);
+      }
       if (canvas.pushFrameDirect(iptvSource.frontBuf, yOff, dstH)) {
         hasFrame = true;
       } else if (tft.isLarge480) {
         // На 480x320 рисуем кадр + OSD в canvas 320x240 и масштабируем целиком в 480x320
         memcpy(canvas.getBuffer(), iptvSource.frontBuf, 320 * 240 * 2);
-        if (osdNow) drawTvOsd(true);
+        if (osdNow) drawTvOsd(true, volOsdNow);
         canvas.pushSprite(0, 0);
         hasFrame = true;
       }
@@ -13936,7 +14159,7 @@ void drawTvScreen() {
       xSemaphoreGive(iptvSource.bufMutex);
       const uint32_t now = millis();
       if (now - windowStart >= 6000UL) {
-        if (synced && synced * 4 >= shown * 3 && minLag > -600 && maxLag < 600) {
+        if (!iptvSource.localFileMode && synced && synced * 4 >= shown * 3 && minLag > -600 && maxLag < 600) {
           iptvSource.advanceMs.store(TvTime::adjustAdvance(iptvSource.advanceMs.load(),
               sumLag / (int32_t)synced, now - windowStart, shown));
         }
@@ -13950,7 +14173,16 @@ void drawTvScreen() {
   }
   if (hasFrame) {
     if (osdNow && !tft.isLarge480) {
-      drawTvOsd(false);
+      int fpsVal = volOsdNow ? 0 : (int)iptvSource.currentFps;
+      int pctVal = (!volOsdNow && iptvSource.localFileMode && iptvSource.localFileSize > 0)
+                   ? (int)((uint64_t)iptvSource.localBytesRead * 100ULL / iptvSource.localFileSize) : 0;
+      int key = (volOsdNow ? 1 : 2) * 1000000 + volume * 10000 + fpsVal * 100 + (pctVal % 100) + iptvSource.currentIndex * 7 + localVideoIndex * 13;
+      if (key != tvLastOsdKey) {
+        tvLastOsdKey = key;
+        drawTvOsd(false, volOsdNow);
+      }
+    } else {
+      tvLastOsdKey = -1;
     }
     return;
   }
@@ -13978,10 +14210,9 @@ void drawTvMenuScreen() {
   canvas.setTextDatum(ML_DATUM);
   setSkinFont(canvas, 16);
   canvas.setTextColor(0xF7BE);
-  canvas.drawString("ТВ каналы (IPTV)", 18, 14);
+  canvas.drawString(tvMenuShowFiles ? "Видео с SD / USB (.ts)" : "ТВ каналы (IPTV)", 18, 14);
   drawMiniWiFi(254, 7, false);
-  const int nCh = (int)iptvSource.channels.size();
-  const int total = nCh + 2; // 0 = Назад, 1..nCh = каналы, nCh+1 = Выйти из ТВ
+  const int total = tvMenuTotalItems();
   if (tvMenuCursor < 0) tvMenuCursor = 0;
   if (tvMenuCursor >= total) tvMenuCursor = total - 1;
   canvas.setTextDatum(MR_DATUM);
@@ -13997,7 +14228,6 @@ void drawTvMenuScreen() {
     int idx = startIdx + v;
     int y = 32 + v * rowH;
     bool sel = (idx == tvMenuCursor);
-    bool isPlaying = (idx >= 1 && idx <= nCh && (idx - 1) == iptvSource.currentIndex && iptvSource.active);
     uint16_t bg = sel ? 0x2230 : ((v & 1) ? 0x0883 : 0x0842);
     canvas.fillRoundRect(6, y, 308, rowH - 2, 6, bg);
     if (sel) canvas.drawRoundRect(6, y, 308, rowH - 2, 6, 0x3F9F);
@@ -14006,14 +14236,28 @@ void drawTvMenuScreen() {
     if (idx == 0) {
       canvas.setTextColor(sel ? TFT_WHITE : 0x7FE0);
       canvas.drawString("← Вернуться к просмотру", 14, y + rowH / 2 - 1);
-    } else if (idx == nCh + 1) {
+    } else if (idx == total - 1) {
       canvas.setTextColor(sel ? 0xFBE0 : 0xF9A6);
-      canvas.drawString("✕ Выйти из ТВ", 14, y + rowH / 2 - 1);
-    } else {
+      canvas.drawString(tvMenuShowFiles ? "✕ Выйти из Видео" : "✕ Выйти из ТВ", 14, y + rowH / 2 - 1);
+    } else if (!tvMenuShowFiles) {
       int ch = idx - 1;
+      bool isPlaying = (!iptvSource.localFileMode && ch == iptvSource.currentIndex && iptvSource.active);
       canvas.setTextColor(isPlaying ? 0x7FE0 : (sel ? TFT_WHITE : 0xD6BA));
       String label = (isPlaying ? "▶ " : (String(ch + 1) + ". ")) + iptvSource.channels[ch].name;
       canvas.drawString(PodcastSkin::trimToWidth(canvas, label, 290), 14, y + rowH / 2 - 1);
+    } else {
+      if (idx == 1) {
+        canvas.setTextColor(sel ? TFT_WHITE : 0xFFE0);
+        canvas.drawString("Обновить список SD / USB", 14, y + rowH / 2 - 1);
+      } else {
+        int fi = idx - 2;
+        bool isPlaying = (iptvSource.localFileMode && fi == localVideoIndex && iptvSource.active);
+        canvas.setTextColor(isPlaying ? 0x7FE0 : (sel ? TFT_WHITE : 0xD6BA));
+        String tag = localVideos[fi].isUsb ? "[USB] " : "[SD] ";
+        String label = (isPlaying ? "▶ " : tag) + localVideos[fi].name;
+        if (localVideos[fi].sizeMb > 0) label += " (" + String((unsigned long)localVideos[fi].sizeMb) + "М)";
+        canvas.drawString(PodcastSkin::trimToWidth(canvas, label, 290), 14, y + rowH / 2 - 1);
+      }
     }
   }
   canvas.setTextDatum(TL_DATUM);
@@ -14683,13 +14927,15 @@ void updateLiveElements() {
 if (tft.isHeadless) return;
 if (musicSaverActive) return;
 if (uiState != STATE_RADIO && uiState != STATE_YANDEX &&
-uiState != STATE_MAILRU && uiState != STATE_MP3 && uiState != STATE_STAROE && uiState != STATE_TORRENT && uiState != STATE_MDS && uiState != STATE_SOURCE_MENU &&
+uiState != STATE_MAILRU && uiState != STATE_MP3 && uiState != STATE_STAROE && uiState != STATE_TORRENT && uiState != STATE_MDS &&
+uiState != STATE_BOOK && uiState != STATE_LBOOK && uiState != STATE_PODCAST && uiState != STATE_SOURCE_MENU &&
 uiState != STATE_SETTINGS && uiState != STATE_EQUALIZER && uiState != STATE_AUTO_OFF && uiState != STATE_SOURCE_TOGGLE && uiState != STATE_IR_LEARN) return;
 if (toastUntilMs > 0 && millis() < toastUntilMs) return; // Не затираем всплывающее уведомление
 bool activeAudio = false;
 if (uiState == STATE_MP3) activeAudio = (localMounted() && !mp3Tracks.empty() && !audioPaused);
 else if (uiState == STATE_YANDEX) activeAudio = (WiFi.status() == WL_CONNECTED && !audioPaused && !ymBusy);
 else if (uiState == STATE_MAILRU) activeAudio = (WiFi.status() == WL_CONNECTED && !audioPaused && !mrBusy);
+else if (uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST) activeAudio = (!audioPaused && audio.isRunning());
 else activeAudio = (WiFi.status() == WL_CONNECTED);
 const bool spectrumFresh = screensaverSpectrumLastEventMs > 0 &&
   (millis() - screensaverSpectrumLastEventMs < 350UL);
@@ -14734,7 +14980,7 @@ bufPercent = 0;
 if ((activeSourceSkin() != SOURCE_SKIN_CURRENT &&
     (uiState == STATE_RADIO || uiState == STATE_YANDEX ||
      uiState == STATE_MAILRU || uiState == STATE_MP3)) ||
-    ((uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST) && activeSourceSkin() == 27) ||
+    ((uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST) && activeSourceSkin() != SOURCE_SKIN_CURRENT && activeSpokenSkinStyle(activeMode) < 0) ||
     uiState == STATE_STAROE || uiState == STATE_TORRENT || uiState == STATE_MDS) {
 struct tm timeinfo;
 char hmBuf[10] = "--:--";
@@ -14878,40 +15124,55 @@ void serviceVolumeSave() {
 // При переключении потока стартует с -6 дБ (защита от резкого скачка громкости),
 // замеряет реальный уровень (игнорируя паузы тишины) и плавно выравнивает к норме.
 void audio_process_raw_samples(int32_t* outBuff, int16_t validSamples) {
-  if (!equalizerAutoNorm || !outBuff || validSamples <= 0) return;
-  static float agcRms  = 0.0f;
-  static float agcGain = 0.50f;
-  if (autoNormResetPending) {
-    autoNormResetPending = false;
-    agcRms  = 0.0f;
-    agcGain = 0.50f; // -6 дБ мягкий старт при смене потока
-  }
-  uint32_t acc = 0;
-  int cnt = 0;
-  for (int i = 0; i < validSamples; i += 4) {
-    int32_t s = outBuff[i] >> 16;
-    acc += (uint32_t)(s < 0 ? -s : s);
-    ++cnt;
-  }
-  if (cnt > 0) {
-    float avg = (float)acc / (float)cnt;
-    // Игнорируем тишину/паузы ниже ~-39 dBFS, чтобы не задирать фоновый шум
-    if (avg > 350.0f) {
-      if (agcRms < 100.0f) agcRms = avg;
-      else agcRms += (avg - agcRms) * 0.015f;
-      constexpr float kTarget = 5200.0f; // комфортный целевой уровень (~-16 dBFS)
-      float wantGain = constrain(kTarget / max(agcRms, 600.0f), 0.35f, 2.0f); // -9 .. +6 дБ
-      // Приглушаем быстрее (0.04), поднимаем от тихого к нормальному очень плавно (0.008)
-      float alpha = (wantGain < agcGain) ? 0.04f : 0.008f;
-      agcGain += (wantGain - agcGain) * alpha;
+  if (!outBuff || validSamples <= 0) return;
+  const bool inTvOrVideo = (uiState == STATE_TV || uiState == STATE_TV_MENU || iptvSource.active);
+  if (!equalizerAutoNorm && !inTvOrVideo) return;
+
+  int32_t qGain = 1024;
+  if (equalizerAutoNorm) {
+    static float agcRms  = 0.0f;
+    static float agcGain = 0.55f;
+    if (autoNormResetPending) {
+      autoNormResetPending = false;
+      agcRms  = 0.0f;
+      agcGain = inTvOrVideo ? 1.40f : 0.55f; // мягкий старт на радио (-5 дБ), сразу подтяжка на ТВ (+3 дБ)
     }
+    uint32_t acc = 0;
+    int cnt = 0;
+    for (int i = 0; i < validSamples; i += 4) {
+      int32_t s = outBuff[i] >> 16;
+      acc += (uint32_t)(s < 0 ? -s : s);
+      ++cnt;
+    }
+    if (cnt > 0) {
+      float avg = (float)acc / (float)cnt;
+      // Игнорируем тишину/паузы ниже ~-40 dBFS, чтобы не задирать фоновый шум
+      if (avg > 300.0f) {
+        if (agcRms < 100.0f) agcRms = avg;
+        else agcRms += (avg - agcRms) * 0.025f;
+        constexpr float kTarget = 5400.0f; // комфортный целевой уровень (~-15.5 dBFS)
+        float wantGain = constrain(kTarget / max(agcRms, 550.0f), 0.35f, 2.8f); // -9 .. +9 дБ
+        float alpha = (wantGain < agcGain) ? 0.06f : 0.020f;
+        agcGain += (wantGain - agcGain) * alpha;
+      }
+    }
+    qGain = (int32_t)(agcGain * 1024.0f);
+  } else if (inTvOrVideo) {
+    // ТВ/Видео (стандарт -23 LUFS) тише радио (-12 LUFS) на 6..9 дБ -> компенсируем +5.5 дБ
+    qGain = 1920; // ~1.875x (+5.5 дБ)
   }
-  const int32_t qGain = (int32_t)(agcGain * 1024.0f);
+
   if (qGain == 1024) return;
+  constexpr int64_t kKnee = 1610612736LL; // 0.75 * INT32_MAX (мягкий лимитер)
   for (int i = 0; i < validSamples; ++i) {
     int64_t v = ((int64_t)outBuff[i] * (int64_t)qGain) >> 10;
-    if (v > INT32_MAX) v = INT32_MAX;
-    else if (v < INT32_MIN) v = INT32_MIN;
+    if (v > kKnee) {
+      v = kKnee + ((v - kKnee) >> 2);
+      if (v > INT32_MAX) v = INT32_MAX;
+    } else if (v < -kKnee) {
+      v = -kKnee + ((v + kKnee) >> 2);
+      if (v < INT32_MIN) v = INT32_MIN;
+    }
     outBuff[i] = (int32_t)v;
   }
 }
@@ -14942,7 +15203,9 @@ static void syncAudioDspSettings() {
                      (ss == SCREEN_DIM_RANDOM && randomScreensaverSkin == SKIN_SPECTRUM);
     } else if (uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST) {
       AppMode curM = (uiState == STATE_LBOOK) ? MODE_LBOOK : ((uiState == STATE_PODCAST) ? MODE_PODCAST : MODE_BOOK);
-      needSpectrum = (activeSpokenSkinStyle(curM) >= 0) || (activeSourceSkin() == 27);
+      const uint8_t sk = activeSourceSkin();
+      needSpectrum = (activeSpokenSkinStyle(curM) >= 0) || (sk == 1 || sk == 11 || sk == 12 || sk == 27) ||
+                     (sk >= 100 && sk < 100 + CustomSkin::MAX_SLOTS && CustomSkin::needsSpectrum());
     } else if (uiState == STATE_RADIO || uiState == STATE_YANDEX ||
                uiState == STATE_MAILRU || uiState == STATE_MP3 || uiState == STATE_STAROE || uiState == STATE_TORRENT || uiState == STATE_MDS) {
       const uint8_t sk = activeSourceSkin();
@@ -15432,9 +15695,9 @@ void serviceTouchInput() {
 
   if (uiState == STATE_TV) {
     if (ev.type == TOUCH_EV_SWIPE_LEFT) {
-      enterTvMode(iptvSource.currentIndex + 1);
+      tvStepItem(+1);
     } else if (ev.type == TOUCH_EV_SWIPE_RIGHT) {
-      enterTvMode(iptvSource.currentIndex - 1);
+      tvStepItem(-1);
     } else if (ev.type == TOUCH_EV_SWIPE_UP) {
       volume = constrain(volume + 2, 0, 21);
       audio.setVolume(volume); applyEqualizerSettings();
@@ -15450,7 +15713,8 @@ void serviceTouchInput() {
       else tvOsdUntilMs = millis() + 4000UL;
       needFullRedraw = true;
     } else if (ev.type == TOUCH_EV_DOUBLE_TAP) {
-      tvMenuCursor = 1 + max(0, iptvSource.currentIndex);
+      tvMenuShowFiles = iptvSource.localFileMode;
+      tvMenuCursor = tvMenuShowFiles ? (2 + max(0, localVideoIndex)) : (1 + max(0, iptvSource.currentIndex));
       uiState = STATE_TV_MENU;
       menuLastActivity = millis();
       needFullRedraw = true;
@@ -16252,6 +16516,7 @@ sourceScreensaverMode[7] = prefs.getUChar("ssStaroe", legacyScreensaverMode);
 sourceScreensaverMode[8] = prefs.getUChar("ssTorrent", legacyScreensaverMode);
 sourceScreensaverMode[9] = prefs.getUChar("ssMds", legacyScreensaverMode);
 sdAutoAdvanceFolder = prefs.getBool("advFolder", false);
+ghCheckEnabled = prefs.getBool("ghChk", true);
 ghAutoUpdate = prefs.getBool("autoOta", false);
 sourceMenuStyle = prefs.getUChar("menuStyle", 0);
 if (sourceMenuStyle > 3) sourceMenuStyle = 0;
@@ -16308,6 +16573,7 @@ prefs.putUChar("ssStaroe", sourceScreensaverMode[7]);
 prefs.putUChar("ssTorrent", sourceScreensaverMode[8]);
 prefs.putUChar("ssMds", sourceScreensaverMode[9]);
 prefs.putBool("advFolder", sdAutoAdvanceFolder);
+prefs.putBool("ghChk", ghCheckEnabled);
 prefs.putBool("autoOta", ghAutoUpdate);
 prefs.putUChar("menuStyle", sourceMenuStyle);
 prefs.putBool("tftRot180", tftRotate180);
@@ -16601,6 +16867,18 @@ static void drawSourceTileIcon(int idx, int cx, int cy, bool sel, uint16_t bgOve
       canvas.fillCircle(cx + 8, cy + 6, 1, c);
       break;
     }
+    case 12: { // Видео с SD / USB
+      uint16_t c = sel ? TFT_WHITE : 0xFFE0;
+      canvas.drawRoundRect(cx - 12, cy - 9, 24, 18, 3, c);
+      canvas.fillRect(cx - 11, cy - 7, 3, 3, c);
+      canvas.fillRect(cx - 11, cy - 1, 3, 3, c);
+      canvas.fillRect(cx - 11, cy + 5, 3, 3, c);
+      canvas.fillRect(cx + 8, cy - 7, 3, 3, c);
+      canvas.fillRect(cx + 8, cy - 1, 3, 3, c);
+      canvas.fillRect(cx + 8, cy + 5, 3, 3, c);
+      canvas.fillTriangle(cx - 4, cy - 5, cx - 4, cy + 5, cx + 5, cy, sel ? 0xFFE0 : 0x7FE0);
+      break;
+    }
   }
 }
 void drawSourceMenuScreen() {
@@ -16613,9 +16891,10 @@ void drawSourceMenuScreen() {
   canvas.setTextColor(0xF7BE);
   canvas.drawString("Выбор источника", 18, 14);
 
-  int visible[12], n = 0;
+  int visible[13], n = 0;
   for (int i = 0; i < 10; ++i) if (sourceEnabled[i]) visible[n++] = i;
   visible[n++] = 11; // пункт «ТВ (IPTV)»
+  visible[n++] = 12; // пункт «Видео (SD/USB)»
   visible[n++] = 10; // пункт «Настройки»
   if (sourceMenuCursor >= n) sourceMenuCursor = max(0, n - 1);
 
@@ -16626,7 +16905,7 @@ void drawSourceMenuScreen() {
   canvas.drawString(String(sourceMenuCursor + 1) + "/" + String(n), 312, 14);
   canvas.setTextDatum(TL_DATUM);
 
-  static const uint16_t tileAccent[12] = {
+  static const uint16_t tileAccent[13] = {
     0x2E7B, // 0 Радио
     0xFE60, // 1 Яндекс
     0x3C9F, // 2 Mail.ru
@@ -16638,9 +16917,10 @@ void drawSourceMenuScreen() {
     0x3F9F, // 8 Торрент (TorrServer)
     0x92DF, // 9 МДС (Модель для сборки)
     0x7BEF, // 10 Настройки
-    0x07FF  // 11 ТВ (IPTV)
+    0x07FF, // 11 ТВ (IPTV)
+    0xFFE0  // 12 Видео (SD/USB)
   };
-  static const uint16_t tileDark[12] = {
+  static const uint16_t tileDark[13] = {
     0x09AD, // 0 Радио
     0x39E2, // 1 Яндекс
     0x09AE, // 2 Mail.ru
@@ -16652,10 +16932,11 @@ void drawSourceMenuScreen() {
     0x09CE, // 8 Торрент (TorrServer)
     0x1865, // 9 МДС (Модель для сборки)
     0x18E4, // 10 Настройки
-    0x02B1  // 11 ТВ (IPTV)
+    0x02B1, // 11 ТВ (IPTV)
+    0x3180  // 12 Видео (SD/USB)
   };
-  static const char* shortLabels[12] = {
-    "Радио", "Яндекс", "Облако", "SD / USB", "Подкасты", "Кн. в ухе", "Аудиокниги", "Старое рад.", "Торрент", "МДС", "Настройки", "ТВ"
+  static const char* shortLabels[13] = {
+    "Радио", "Яндекс", "Облако", "SD / USB", "Подкасты", "Кн. в ухе", "Аудиокниги", "Старое рад.", "Торрент", "МДС", "Настройки", "ТВ", "Видео"
   };
 
   auto getSub = [&](int mode) -> String {
@@ -16671,6 +16952,7 @@ void drawSourceMenuScreen() {
       case 8: return torrSource.isConfigured() ? (torrSource.activeTitle.length() ? torrSource.activeTitle : "TorrServer готов") : "Укажите TorrServer";
       case 9: return String((int)mdsSource.shelf.size()) + " на полке · каталог + эфир";
       case 11: return String((int)iptvSource.channels.size()) + " каналов · H.264 IPTV";
+      case 12: return localVideos.empty() ? "microSD / USB · .ts видео" : (String((int)localVideos.size()) + " видео · SD / USB");
       default: return "Wi-Fi, звук, ИК, пины";
     }
   };
@@ -16693,7 +16975,7 @@ void drawSourceMenuScreen() {
   };
 
   int selectedMode = visible[sourceMenuCursor];
-  const char* selectedName = (selectedMode == 10) ? "Настройки устройства" : (selectedMode == 11 ? "ТВ (IPTV)" : sourceNames[selectedMode]);
+  const char* selectedName = (selectedMode == 10) ? "Настройки устройства" : (selectedMode == 11 ? "ТВ (IPTV)" : (selectedMode == 12 ? "Видео (SD / USB)" : sourceNames[selectedMode]));
   uint16_t selAcc = tileAccent[selectedMode];
   uint16_t selDark = tileDark[selectedMode];
 
@@ -16906,9 +17188,11 @@ void drawSourceMenuScreen() {
 
   // --- СТИЛЬ 0: Классический (старый) ---
   const int cols = 3, tileW = 96, tileH = 52, gapX = 7, gapY = 6, startX = 9, startY = 34;
-  for (int idx = 0; idx < n && idx < 9; ++idx) {
-    int x = startX + (idx % cols) * (tileW + gapX);
-    int y = startY + (idx / cols) * (tileH + gapY);
+  const int pageStart0 = (sourceMenuCursor / 9) * 9;
+  for (int slot = 0; slot < 9 && (pageStart0 + slot) < n; ++slot) {
+    int idx = pageStart0 + slot;
+    int x = startX + (slot % cols) * (tileW + gapX);
+    int y = startY + (slot / cols) * (tileH + gapY);
     int mode = visible[idx];
     bool sel = (idx == sourceMenuCursor);
     bool isCur = (!startupSourceMenuActive && mode < 7 && mode == (int)activeMode);
@@ -16929,10 +17213,11 @@ void drawSourceMenuScreen() {
 
   setSkinFont(canvas, 12);
   canvas.setTextDatum(MC_DATUM);
-  for (int idx = 0; idx < n && idx < 9; ++idx) {
+  for (int slot = 0; slot < 9 && (pageStart0 + slot) < n; ++slot) {
+    int idx = pageStart0 + slot;
     int mode = visible[idx];
-    int x = startX + (idx % cols) * (tileW + gapX);
-    int y = startY + (idx / cols) * (tileH + gapY);
+    int x = startX + (slot % cols) * (tileW + gapX);
+    int y = startY + (slot / cols) * (tileH + gapY);
     bool sel = (idx == sourceMenuCursor);
 
     canvas.setTextColor(sel ? TFT_WHITE : 0xCE79);
@@ -17433,7 +17718,7 @@ volume = constrain(volume + step, 0, 21);
 audio.setVolume(volume);
 applyEqualizerSettings();
 if (volume > 0) irMuteSavedVol = volume;
-if (uiState == STATE_TV) tvOsdUntilMs = millis() + 3500UL;
+if (uiState == STATE_TV) { tvOsdUntilMs = 0; tvVolOsdUntilMs = millis() + 2500UL; }
 needFullRedraw = true;
 break;
 case IR_VOL_DOWN:
@@ -17441,7 +17726,7 @@ volume = constrain(volume - step, 0, 21);
 audio.setVolume(volume);
 applyEqualizerSettings();
 if (volume > 0) irMuteSavedVol = volume;
-if (uiState == STATE_TV) tvOsdUntilMs = millis() + 3500UL;
+if (uiState == STATE_TV) { tvOsdUntilMs = 0; tvVolOsdUntilMs = millis() + 2500UL; }
 needFullRedraw = true;
 break;
 default: break;
@@ -17593,9 +17878,27 @@ showToast("Недоступно для радио", false);
 }
 needFullRedraw = true;
 }
+void staroeStepItem(int dir) {
+  int total = StaroeRadioSource::kLiveCount + (int)staroeSource.shelf.size();
+  if (total <= 0) return;
+  int cur = 0;
+  if (!staroeSource.playingArchive) {
+    cur = constrain(staroeSource.liveIndex, 0, StaroeRadioSource::kLiveCount - 1);
+  } else {
+    int idx = staroeSource.findIndexById(staroeSource.activeArchId);
+    cur = (idx >= 0) ? (StaroeRadioSource::kLiveCount + idx) : 0;
+  }
+  int next = ((cur + dir) % total + total) % total;
+  if (next < StaroeRadioSource::kLiveCount) {
+    staroePlayLive(next);
+  } else {
+    staroePlayArchive(staroeSource.shelf[next - StaroeRadioSource::kLiveCount].id, 0);
+  }
+}
 void irDoSkip(int dir) {
 if (uiState == STATE_STANDBY) { exitStandby(); return; }
-if (uiState == STATE_TV) { enterTvMode(iptvSource.currentIndex + dir); return; }
+if (uiState == STATE_TV) { tvStepItem(dir); return; }
+if (activeMode == MODE_STAROE) { staroeStepItem(dir); needFullRedraw = true; return; }
 if (activeMode == MODE_RADIO) {
 playStation(currentStation + dir);
 } else if ((activeMode == MODE_MP3) && !mp3Tracks.empty()) {
@@ -18336,7 +18639,7 @@ if (ghOtaRestartPending) {
   delay(800);
   ESP.restart();
 }
-if (ghAutoUpdate && ghUpdateAvail && !ghOtaRunning && !ghOtaStartPending &&
+if (ghCheckEnabled && ghAutoUpdate && ghUpdateAvail && !ghOtaRunning && !ghOtaStartPending &&
     uiState == STATE_STANDBY && WiFi.status() == WL_CONNECTED &&
     ghLatestUrl.length() > 10 && standbyEnteredMs > 0 && (millis() - standbyEnteredMs) >= 30000UL) {
   ghOtaStartPending = true;
@@ -18676,7 +18979,7 @@ if (uiState != STATE_STANDBY && encDelta != 0) {
 static unsigned long lastEncMenuMs = 0;
 unsigned long nowEnc = millis();
 if (uiState == STATE_SOURCE_MENU) {
-int total=2; for(int i=0;i<10;i++) if(sourceEnabled[i]) total++;
+int total=3; for(int i=0;i<10;i++) if(sourceEnabled[i]) total++;
 sourceMenuCursor=((sourceMenuCursor+encDelta)%total+total)%total;
 needFullRedraw=true;
 } else if (uiState == STATE_SETTINGS) {
@@ -18766,7 +19069,7 @@ if (bCount > 0) {
     needFullRedraw = true;
   }
 } else if (uiState == STATE_STAROE_SHELF) {
-  int srCount = (int)staroeSource.shelf.size() + 1;
+  int srCount = 1 + StaroeRadioSource::kLiveCount + (int)staroeSource.shelf.size();
   if (srCount > 0) {
     staroeMenuCursor = ((staroeMenuCursor + encDelta) % srCount + srCount) % srCount;
     menuLastActivity = nowEnc;
@@ -18792,7 +19095,7 @@ if (bCount > 0) {
   menuLastActivity = nowEnc;
   needFullRedraw = true;
 } else if (uiState == STATE_TV_MENU) {
-  int tCnt = (int)iptvSource.channels.size() + 2;
+  int tCnt = tvMenuTotalItems();
   if (tCnt > 0) {
     tvMenuCursor = ((tvMenuCursor + encDelta) % tCnt + tCnt) % tCnt;
     menuLastActivity = nowEnc;
@@ -18805,7 +19108,8 @@ if (bCount > 0) {
     audio.setVolume(volume);
     applyEqualizerSettings();
   }
-  tvOsdUntilMs = millis() + 3500UL;
+  tvOsdUntilMs = 0;
+  tvVolOsdUntilMs = millis() + 2500UL;
   needFullRedraw = true;
 } else if (uiState == STATE_RADIO || uiState == STATE_MP3 ||
 uiState == STATE_YANDEX || uiState == STATE_MAILRU || uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST || uiState == STATE_STAROE || uiState == STATE_TORRENT || uiState == STATE_MDS) {
@@ -18966,8 +19270,8 @@ if (upEv != BTN_NONE || irUpSteps > 0) noteUserActivity();
 if ((upEv == BTN_SHORT || upEv == BTN_LONG || irUpSteps > 0) && !screensaverWakeGuardActive()) {
 if (uiState == STATE_RADIO) playStation(currentStation + 1);
 else if (uiState == STATE_STAROE) {
-  if (staroeSource.playingArchive) spokenProgressiveSeek(+1);
-  else if (!staroeSource.shelf.empty()) staroePlayArchive(staroeSource.shelf[0].id, 0);
+  if (staroeSource.playingArchive && upEv == BTN_SHORT) spokenProgressiveSeek(+1);
+  else staroeStepItem(+1);
 }
 else if (uiState == STATE_TORRENT && !torrSource.tracks.empty()) {
   torrPlayTrack(torrSource.activeTrackIdx + 1);
@@ -18977,7 +19281,7 @@ else if (uiState == STATE_MDS) {
   else mdsStepTrack(+1);
 }
 else if (uiState == STATE_TV) {
-  enterTvMode(iptvSource.currentIndex + 1);
+  tvStepItem(+1);
 }
 else if ((uiState == STATE_MP3) && !mp3Tracks.empty()) playNextMp3Track();
 else if (uiState == STATE_YANDEX && ym.hasToken() && !ymBusy) { audio.stopSong(); cancelCoverArt(); queueYandexCmd(YM_CMD_NEXT,0,true); }
@@ -18989,8 +19293,8 @@ if (dnEv != BTN_NONE || irDownSteps > 0) noteUserActivity();
 if ((dnEv == BTN_SHORT || dnEv == BTN_LONG || irDownSteps > 0) && !screensaverWakeGuardActive()) {
 if (uiState == STATE_RADIO) playStation(currentStation - 1);
 else if (uiState == STATE_STAROE) {
-  if (staroeSource.playingArchive) spokenProgressiveSeek(-1);
-  else if (!staroeSource.shelf.empty()) staroePlayArchive(staroeSource.shelf.back().id, 0);
+  if (staroeSource.playingArchive && dnEv == BTN_SHORT) spokenProgressiveSeek(-1);
+  else staroeStepItem(-1);
 }
 else if (uiState == STATE_TORRENT && !torrSource.tracks.empty()) {
   torrPlayTrack(torrSource.activeTrackIdx - 1);
@@ -19000,7 +19304,7 @@ else if (uiState == STATE_MDS) {
   else mdsStepTrack(-1);
 }
 else if (uiState == STATE_TV) {
-  enterTvMode(iptvSource.currentIndex - 1);
+  tvStepItem(-1);
 }
 else if ((uiState == STATE_MP3) && !mp3Tracks.empty()) playPrevMp3Track();
 else if (uiState == STATE_YANDEX && ym.hasToken() && !ymBusy) { audio.stopSong(); cancelCoverArt(); queueYandexCmd(YM_CMD_PREV); }
@@ -19065,8 +19369,10 @@ menuCursor = (menuCursor - (upStep % n) + n) % n;
 menuLastActivity = millis();
 needFullRedraw = true;
 } else if (uiState == STATE_STAROE_SHELF) {
-int n = (int)staroeSource.shelf.size() + 1;
+int n = 1 + StaroeRadioSource::kLiveCount + (int)staroeSource.shelf.size();
 staroeMenuCursor = (staroeMenuCursor - (upStep % n) + n) % n;
+menuLastActivity = millis();
+needFullRedraw = true;
 } else if (uiState == STATE_TORRENT_LIST) {
 int n = (int)torrSource.tracks.size() + 1;
 torrTrackMenuCursor = (torrTrackMenuCursor - (upStep % n) + n) % n;
@@ -19083,7 +19389,7 @@ mdsActionCursor = (mdsActionCursor - (upStep % n) + n) % n;
 menuLastActivity = millis();
 needFullRedraw = true;
 } else if (uiState == STATE_TV_MENU) {
-int n = (int)iptvSource.channels.size() + 2;
+int n = tvMenuTotalItems();
 tvMenuCursor = (tvMenuCursor - (upStep % n) + n) % n;
 menuLastActivity = millis();
 needFullRedraw = true;
@@ -19125,8 +19431,10 @@ menuCursor = (menuCursor + dnStep) % n;
 menuLastActivity = millis();
 needFullRedraw = true;
 } else if (uiState == STATE_STAROE_SHELF) {
-int n = (int)staroeSource.shelf.size() + 1;
+int n = 1 + StaroeRadioSource::kLiveCount + (int)staroeSource.shelf.size();
 staroeMenuCursor = (staroeMenuCursor + dnStep) % n;
+menuLastActivity = millis();
+needFullRedraw = true;
 } else if (uiState == STATE_TORRENT_LIST) {
 int n = (int)torrSource.tracks.size() + 1;
 torrTrackMenuCursor = (torrTrackMenuCursor + dnStep) % n;
@@ -19143,7 +19451,7 @@ mdsActionCursor = (mdsActionCursor + dnStep) % n;
 menuLastActivity = millis();
 needFullRedraw = true;
 } else if (uiState == STATE_TV_MENU) {
-int n = (int)iptvSource.channels.size() + 2;
+int n = tvMenuTotalItems();
 tvMenuCursor = (tvMenuCursor + dnStep) % n;
 menuLastActivity = millis();
 needFullRedraw = true;
@@ -19178,14 +19486,13 @@ if (okEv == BTN_DOUBLE) {
   }
 } else if (okEv == BTN_LONG) {
 if (uiState == STATE_TV) {
-exitTvMode();
+exitTvMode(false);
 uiState=STATE_SOURCE_MENU;
 sourceMenuCursor=0;
 needFullRedraw=true;
 } else if (uiState == STATE_TV_MENU) {
-uiState = STATE_TV;
-tvLastRenderedSeq = 0;
-tvOsdUntilMs = millis() + 3500UL;
+if (!iptvSource.active) { exitTvMode(false); uiState = STATE_SOURCE_MENU; sourceMenuCursor = 0; }
+else { uiState = STATE_TV; tvLastRenderedSeq = 0; tvOsdUntilMs = millis() + 3500UL; }
 needFullRedraw = true;
 } else if (isPlaybackScreen) {
 uiState=STATE_SOURCE_MENU;
@@ -19405,12 +19712,22 @@ cycleNextMode();
 }
 } else if (okEv == BTN_SHORT) {
 if (uiState == STATE_SOURCE_MENU) {
-int visible[12], n=0; for(int i=0;i<10;i++) if(sourceEnabled[i]) visible[n++]=i;
+int visible[13], n=0; for(int i=0;i<10;i++) if(sourceEnabled[i]) visible[n++]=i;
 visible[n++]=11; // ТВ (IPTV)
+visible[n++]=12; // Видео (SD/USB)
 if(sourceMenuCursor==n) { uiState=STATE_SETTINGS; settingsCursor=0; settingsScrollOffset=0; brightnessEditing=false; }
 else if(sourceMenuCursor < n && visible[sourceMenuCursor] == 11) {
   startupSourceMenuActive = false;
   enterTvMode(-1);
+}
+else if(sourceMenuCursor < n && visible[sourceMenuCursor] == 12) {
+  startupSourceMenuActive = false;
+  scanLocalVideos();
+  tvMenuShowFiles = true;
+  tvMenuCursor = localVideos.empty() ? 0 : 2;
+  uiState = STATE_TV_MENU;
+  menuLastActivity = millis();
+  needFullRedraw = true;
 }
 else if(n>0) {
   AppMode target = (AppMode)visible[sourceMenuCursor];
@@ -19715,16 +20032,23 @@ needFullRedraw = true;
   menuLastActivity = millis();
   needFullRedraw = true;
 } else if (uiState == STATE_STAROE) {
-  int curIdx = staroeSource.findIndexById(staroeSource.activeArchId);
-  staroeMenuCursor = (curIdx >= 0) ? (curIdx + 1) : (staroeSource.shelf.empty() ? 0 : 1);
+  if (!staroeSource.playingArchive) {
+    staroeMenuCursor = 1 + constrain(staroeSource.liveIndex, 0, StaroeRadioSource::kLiveCount - 1);
+  } else {
+    int curIdx = staroeSource.findIndexById(staroeSource.activeArchId);
+    staroeMenuCursor = (curIdx >= 0) ? (1 + StaroeRadioSource::kLiveCount + curIdx) : 1;
+  }
   uiState = STATE_STAROE_SHELF;
   menuLastActivity = millis();
   needFullRedraw = true;
 } else if (uiState == STATE_STAROE_SHELF) {
   if (staroeMenuCursor == 0) {
     uiState = STATE_STAROE;
+  } else if (staroeMenuCursor >= 1 && staroeMenuCursor <= StaroeRadioSource::kLiveCount) {
+    staroePlayLive(staroeMenuCursor - 1);
+    uiState = STATE_STAROE;
   } else {
-    int sIdx = staroeMenuCursor - 1;
+    int sIdx = staroeMenuCursor - 1 - StaroeRadioSource::kLiveCount;
     if (sIdx >= 0 && sIdx < (int)staroeSource.shelf.size()) {
       staroePlayArchive(staroeSource.shelf[sIdx].id, 0);
     } else {
@@ -19752,21 +20076,37 @@ needFullRedraw = true;
   menuLastActivity = millis();
   needFullRedraw = true;
 } else if (uiState == STATE_TV) {
-  tvMenuCursor = 1 + max(0, iptvSource.currentIndex);
+  tvMenuShowFiles = iptvSource.localFileMode;
+  tvMenuCursor = tvMenuShowFiles ? (2 + max(0, localVideoIndex)) : (1 + max(0, iptvSource.currentIndex));
   uiState = STATE_TV_MENU;
   menuLastActivity = millis();
   needFullRedraw = true;
 } else if (uiState == STATE_TV_MENU) {
-  int nCh = (int)iptvSource.channels.size();
+  int total = tvMenuTotalItems();
   if (tvMenuCursor == 0) {
-    uiState = STATE_TV;
-    tvLastRenderedSeq = 0;
-    tvOsdUntilMs = millis() + 3500UL;
-    needFullRedraw = true;
-  } else if (tvMenuCursor == nCh + 1) {
+    if (!iptvSource.active) {
+      exitTvMode();
+    } else {
+      uiState = STATE_TV;
+      tvLastRenderedSeq = 0;
+      tvOsdUntilMs = millis() + 3500UL;
+      needFullRedraw = true;
+    }
+  } else if (tvMenuCursor == total - 1) {
     exitTvMode();
-  } else if (tvMenuCursor >= 1 && tvMenuCursor <= nCh) {
-    enterTvMode(tvMenuCursor - 1);
+  } else if (!tvMenuShowFiles) {
+    if (tvMenuCursor >= 1 && tvMenuCursor < total - 1) {
+      enterTvMode(tvMenuCursor - 1);
+    }
+  } else {
+    if (tvMenuCursor == 1) {
+      scanLocalVideos();
+      tvMenuCursor = localVideos.empty() ? 1 : 2;
+      menuLastActivity = millis();
+      needFullRedraw = true;
+    } else if (tvMenuCursor >= 2 && tvMenuCursor < total - 1) {
+      enterLocalVideoMode(tvMenuCursor - 2);
+    }
   }
 } else if (uiState == STATE_MDS) {
   mdsMenuInCatalog = false;
@@ -20262,13 +20602,13 @@ updateBookLiveBar(deckDue);
 if (audio.isRunning() && uiState != STATE_STANDBY) audio.loop();
 }
 } else if ((uiState == STATE_RADIO || uiState == STATE_YANDEX ||
-uiState == STATE_MAILRU || uiState == STATE_MP3 || uiState == STATE_STAROE || uiState == STATE_TORRENT || uiState == STATE_MDS || ((uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST) && activeSourceSkin() == 27)) &&
+uiState == STATE_MAILRU || uiState == STATE_MP3 || uiState == STATE_STAROE || uiState == STATE_TORRENT || uiState == STATE_MDS || ((uiState == STATE_BOOK || uiState == STATE_LBOOK || uiState == STATE_PODCAST) && activeSourceSkin() != SOURCE_SKIN_CURRENT && activeSpokenSkinStyle(activeMode) < 0)) &&
 (millis() - lastVuMs >= (audioPaused ? 500UL : ((uiState == STATE_RADIO && (activeSourceSkin() == 21 || activeSourceSkin() == 22)) ? 5000UL : (tft.isLarge480 ? 105UL : 85UL))))) {
 lastVuMs = millis();
 updateLiveElements();
 if (audio.isRunning() && uiState != STATE_STANDBY) audio.loop();
 } else if (uiState == STATE_TV) {
-  if ((iptvSource.frameSeq != tvLastRenderedSeq && !tvPacer.waitMs(millis())) ||
+  if ((iptvSource.frameSeq != tvLastRenderedSeq && (iptvSource.localFileMode || !tvPacer.waitMs(millis()))) ||
       millis() - lastVuMs >= 500UL) {
     lastVuMs = millis();
     drawTvScreen();

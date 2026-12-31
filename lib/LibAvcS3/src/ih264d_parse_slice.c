@@ -271,7 +271,12 @@ WORD32 ih264d_start_of_pic(dec_struct_t *ps_dec,
         if(degrade_pic)
         {
             if(ps_dec->i4_degrade_type & 0x2)
+                {
                 ps_dec->u4_app_disable_deblk_frm = 1;
+                /* Reuse the reconstructed row where no in-loop filter can change it. */
+                if (!ps_dec->u1_separate_parse && ps_seq->u1_frame_mbs_only_flag)
+                    ps_dec->u4_use_intrapred_line_copy = 0;
+            }
 
             /* MC degrading is done only for non-ref pictures */
             if(0 == ps_cur_slice->u1_nal_ref_idc)

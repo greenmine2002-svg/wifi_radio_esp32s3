@@ -17,12 +17,12 @@ static constexpr int Y_VU         = 174;
 static constexpr int Y_FOOTER     = 207;
 static constexpr uint32_t TYPE_DELAY_MS = 110;
 
-// Обложка справа в зоне текста (на месте звёздочки избранного)
-static constexpr int COV_SIZE     = 66;
-static constexpr int COV_X        = 248;
-static constexpr int COV_Y        = 100;
+// Обложка справа в зоне текста (98×98: между TOP_H=72 и Y_VU=174 с зазором по 2px)
+static constexpr int COV_SIZE     = 98;
+static constexpr int COV_X        = 216;
+static constexpr int COV_Y        = 74;
 static constexpr int TEXT_X       = 8;
-static constexpr int TEXT_MAX_W   = 234; // 8..242, зазор 6px до обложки
+static constexpr int TEXT_MAX_W   = 202; // 8..210, зазор 6px до обложки
 
 // Палитра «Матрица» (RGB565)
 static constexpr uint16_t COL_BG          = 0x0000;
@@ -32,7 +32,7 @@ static constexpr uint16_t COL_SEG_MID     = 0x0669; // #00cc4c
 static constexpr uint16_t COL_SEG_HI      = 0x37EE; // #33ff77
 static constexpr uint16_t COL_SEG_EDGE    = 0xBFFA; // #b8ffd2
 static constexpr uint16_t COL_SEG_PEAK    = 0xEFFE; // #e8fff0
-static constexpr uint16_t COL_TXT_STATION = 0xE7FD; // #e2ffea
+static constexpr uint16_t COL_TXT_STATION = 0x8FF5; // #88ffaa (светло-зелёный фосфор)
 static constexpr uint16_t COL_TXT_TITLE   = 0x27EC; // #22ff66
 static constexpr uint16_t COL_TXT_ARTIST  = 0x15CA; // #16bb50
 static constexpr uint16_t COL_CURSOR      = 0x27EC; // #22ff66
@@ -78,16 +78,30 @@ struct State {
   uint32_t lastTypeMs;
   uint32_t doneMs;
 
-  // Печатная машинка для часов при смене минуты
+  // Печатная машинка для часов и даты (последовательно после трека: Дата -> Время, а также при смене минуты/дня)
   String lastClockStr;
   uint8_t clockCharsShown;
   uint32_t clockTypeMs;
+  String lastDateStr;
+  size_t dateBytePos;
+  uint32_t dateTypeMs;
+  bool retypeDateTime;
+  uint8_t dtStage;     // 0 = idle, 1 = печатаем дату, 2 = печатаем время
 
   // Состояние прокрутки длинных строк после окончания печати
   int scrollOff[3];
   uint32_t lastFrameMs;
   uint32_t rng;
   bool initialized;
+
+  // Эффект «Матричный дождь» при смене обложки (14 колонок × 7px = 98px)
+  static constexpr int COV_RAIN_COLS = 14;
+  static constexpr uint32_t COV_RAIN_DUR_MS = 1250;
+  bool covRainActive;
+  uint32_t covRainStartMs;
+  uint32_t lastCovHash;
+  uint8_t covColDelay[COV_RAIN_COLS]; // 0..34 (в сотых долях прогресса)
+  uint8_t covColSpeed[COV_RAIN_COLS]; // 85..140 (в сотых долях скорости)
 };
 
 static State g_st = {};
@@ -105,6 +119,33 @@ static inline uint32_t nextRand() {
 static inline char randGlyph() {
   static const char kGlyphs[] = "0123456789ABCDEFGHKMNPRSTWXYZ@#%$*+=/?:;";
   return kGlyphs[nextRand() % (sizeof(kGlyphs) - 1)];
+}
+
+static inline char hashGlyph(int x, int y, uint32_t tick) {
+  static const char kGlyphs[] = "0123456789ABCDEFGHKMNPRSTWXYZ@#%$*+=/?:;";
+  uint32_t n = (uint32_t)(x * 73856093) ^ (uint32_t)(y * 19349663) ^ (tick * 83492791UL);
+  return kGlyphs[n % (sizeof(kGlyphs) - 1)];
+}
+
+static inline uint32_t calcCoverHash(const PlayerState &st) {
+  if (!st.cover565 || st.coverW <= 0 || st.coverH <= 0) return 0;
+  uint32_t h = 2166136261UL ^ (uint32_t)st.coverW ^ ((uint32_t)st.coverH << 16);
+  const int total = st.coverW * st.coverH;
+  const int step = (total > 24) ? (total / 24) : 1;
+  for (int i = 0; i < total; i += step) {
+    h ^= (uint32_t)st.cover565[i];
+    h *= 16777619UL;
+  }
+  return h ? h : 1UL;
+}
+
+static inline void startCoverRain(uint32_t now) {
+  g_st.covRainActive = true;
+  g_st.covRainStartMs = now;
+  for (int c = 0; c < State::COV_RAIN_COLS; ++c) {
+    g_st.covColDelay[c] = (uint8_t)(nextRand() % 31);         // 0.00..0.30
+    g_st.covColSpeed[c] = (uint8_t)(100 + (nextRand() % 51)); // 1.00..1.50 (гарантированно дойдёт до 1.0 при t=1.0)
+  }
 }
 
 // Безопасный шаг на 1 UTF-8 символ (не рвёт кириллицу)
@@ -138,11 +179,20 @@ static inline void resetTyper(bool fullReset, const String &l0, const String &l1
   }
   g_st.lastTypeMs = now;
   g_st.doneMs = 0;
+  // После окончания печати трека/исполнителя последовательно перепечатаем Дату -> Время
+  g_st.retypeDateTime = true;
+  g_st.dtStage = 0;
   // Пропускаем пустые строки сразу
   while (g_st.stage < 3 && g_st.fullLines[g_st.stage].length() == 0) {
     g_st.stage++;
   }
-  if (g_st.stage >= 3) g_st.doneMs = now;
+  if (g_st.stage >= 3) {
+    g_st.doneMs = now;
+    g_st.retypeDateTime = false;
+    g_st.dtStage = 1;
+    g_st.dateBytePos = 0;
+    g_st.dateTypeMs = now;
+  }
 }
 
 static inline void updateTyper(uint32_t now) {
@@ -166,6 +216,12 @@ static inline void updateTyper(uint32_t now) {
       }
       if (g_st.stage >= 3) {
         g_st.doneMs = now;
+        if (g_st.retypeDateTime) {
+          g_st.retypeDateTime = false;
+          g_st.dtStage = 1;
+          g_st.dateBytePos = 0;
+          g_st.dateTypeMs = now;
+        }
         break;
       }
     }
@@ -301,7 +357,7 @@ static inline void drawTopEqAndDrops(LovyanGFX &gfx) {
       int ty = (int)roundf(p.y) - k * 9;
       if (ty < 1 || ty > Y_FOOTER - 9) continue;
       // Не рисуем поверх обложки справа
-      if (bx >= COV_X - 4 && ty >= COV_Y - 8 && ty <= COV_Y + COV_SIZE + 2) continue;
+      if (bx >= COV_X - 7 && ty >= COV_Y - 8 && ty <= COV_Y + COV_SIZE + 2) continue;
       chBuf[0] = p.trail[k % 7];
       gfx.setTextColor(trailColor(k, p.trailLen, ty >= TOP_H));
       gfx.drawString(chBuf, bx, ty);
@@ -310,7 +366,7 @@ static inline void drawTopEqAndDrops(LovyanGFX &gfx) {
     // Яркая голова падающего пика
     int hy = (int)roundf(p.y);
     if (hy >= 1 && hy <= Y_FOOTER - 9) {
-      if (!(bx >= COV_X - 4 && hy >= COV_Y - 8 && hy <= COV_Y + COV_SIZE + 2)) {
+      if (!(bx >= COV_X - 7 && hy >= COV_Y - 8 && hy <= COV_Y + COV_SIZE + 2)) {
         chBuf[0] = p.headCh;
         gfx.setTextColor(hy < TOP_H ? COL_SEG_PEAK : 0x57EA);
         gfx.drawString(chBuf, bx, hy);
@@ -341,7 +397,7 @@ static inline void drawTopEqAndDrops(LovyanGFX &gfx) {
       } else if (s == pk && g_st.specPeak[b] > 0.14f) {
         col = COL_SEG_PEAK;
       } else {
-        col = COL_SEG_OFF;
+        continue; // неактивные сегменты полностью скрыты
       }
       gfx.fillRect(bx, sy, colW, segH, col);
     }
@@ -383,8 +439,9 @@ static inline void drawTypedLine(LovyanGFX &gfx, int slot, int y, uint8_t fontSi
     }
   } else {
     int drawX = TEXT_X;
-    // Если строка шире окна во время печати — сдвигаем влево, чтобы курсор был виден
-    if (textW + curW + 2 > TEXT_MAX_W) {
+    // Во время активной печати этой строки сдвигаем влево, чтобы курсор был виден;
+    // после завершения печати строки — показываем с TEXT_X, чтобы не обрезать первую букву!
+    if (!finishedAll && g_st.stage == slot && (textW + curW + 2 > TEXT_MAX_W)) {
       drawX = TEXT_X - (textW + curW + 2 - TEXT_MAX_W);
     }
     if (shown.length() > 0) {
@@ -400,11 +457,64 @@ static inline void drawTypedLine(LovyanGFX &gfx, int slot, int y, uint8_t fontSi
   gfx.clearClipRect();
 }
 
-static inline void drawCoverArt(LovyanGFX &gfx, const PlayerState &st) {
+static inline void drawCoverArt(LovyanGFX &gfx, const PlayerState &st, uint32_t now) {
   // Тёмная подложка + обложка (или фирменный логотип Wинегрет) в зелёной матричной рамке
   drawAlbumCover(gfx, st, COV_X, COV_Y, COV_SIZE, 0x0546, 0x0040, COL_SEG_HI);
 
-  // Светящиеся угловые скобки терминала Матрицы
+  // Эффект «Матричный дождь»: 14 колонок по 7px сверху вниз открывают обложку
+  if (g_st.covRainActive) {
+    const uint32_t elapsed = now - g_st.covRainStartMs;
+    if (elapsed >= State::COV_RAIN_DUR_MS) {
+      g_st.covRainActive = false;
+    } else {
+    const float t = (float)elapsed / (float)State::COV_RAIN_DUR_MS;
+    const uint32_t tick = now / 65UL;
+    const int colW = COV_SIZE / State::COV_RAIN_COLS; // 7px
+    bool allDone = true;
+
+    gfx.setClipRect(COV_X + 1, COV_Y + 1, COV_SIZE - 2, COV_SIZE - 2);
+    gfx.setFont(&fonts::Font0);
+    gfx.setTextSize(1);
+    gfx.setTextDatum(lgfx::top_left);
+    char chBuf[2] = {0, 0};
+
+    for (int c = 0; c < State::COV_RAIN_COLS; ++c) {
+      const float delay = (float)g_st.covColDelay[c] * 0.01f;
+      const float speed = (float)g_st.covColSpeed[c] * 0.01f;
+      float localT = (t - delay) * speed / 0.70f;
+      if (localT < 0.0f) localT = 0.0f;
+      if (localT > 1.0f) localT = 1.0f;
+      if (localT < 1.0f) allDone = false;
+
+      const int revealH = (int)roundf((float)COV_SIZE * localT);
+      const int cx = COV_X + c * colW;
+      if (revealH < COV_SIZE) {
+        // Закрываем ещё не проявленную часть колонки тёмным фоном
+        gfx.fillRect(cx, COV_Y + revealH, colW, COV_SIZE - revealH, 0x0020);
+        if (localT > 0.0f) {
+          // Яркая голова матричного дождя на границе проявления
+          if (revealH <= COV_SIZE - 8) {
+            chBuf[0] = hashGlyph(c, revealH, tick);
+            gfx.setTextColor(COL_SEG_PEAK);
+            gfx.drawString(chBuf, cx + 1, COV_Y + revealH);
+          }
+          if (revealH + 9 <= COV_SIZE - 8) {
+            chBuf[0] = hashGlyph(c + 3, revealH + 9, tick);
+            gfx.setTextColor(COL_TXT_TITLE);
+            gfx.drawString(chBuf, cx + 1, COV_Y + revealH + 9);
+          }
+        }
+      }
+    }
+    gfx.clearClipRect();
+    if (allDone) {
+      g_st.covRainActive = false;
+    }
+    }
+  }
+
+  // Рамка и светящиеся угловые скобки терминала Матрицы
+  gfx.drawRect(COV_X, COV_Y, COV_SIZE, COV_SIZE, 0x0546);
   const int x2 = COV_X + COV_SIZE - 1;
   const int y2 = COV_Y + COV_SIZE - 1;
   gfx.drawFastHLine(COV_X, COV_Y, 6, COL_SEG_HI);
@@ -500,10 +610,34 @@ static inline void drawFooter(LovyanGFX &gfx, const PlayerState &st, uint32_t no
   }
 
   String dateStr = formatDateRu();
+  if (dateStr != g_st.lastDateStr) {
+    g_st.lastDateStr = dateStr;
+    if (g_st.dtStage == 0) {
+      g_st.dateBytePos = 0;
+      g_st.dateTypeMs = now;
+    }
+  }
+  if (g_st.dateBytePos < dateStr.length() && (now - g_st.dateTypeMs) >= TYPE_DELAY_MS) {
+    g_st.dateBytePos = utf8NextChar(dateStr, g_st.dateBytePos);
+    g_st.dateTypeMs = now;
+    if (g_st.dtStage == 1 && g_st.dateBytePos >= dateStr.length()) {
+      g_st.dtStage = 2;
+      g_st.clockCharsShown = 0;
+      g_st.clockTypeMs = now;
+    }
+  }
   setSkinFont(gfx, 12);
   gfx.setTextDatum(lgfx::top_left);
   gfx.setTextColor(COL_DATE);
-  gfx.drawString(dateStr, 8, 223);
+  if (g_st.dateBytePos < dateStr.length()) {
+    String dPart = dateStr.substring(0, g_st.dateBytePos);
+    if (dPart.length() > 0) gfx.drawString(dPart, 8, 223);
+    int dCurX = 8 + gfx.textWidth(dPart) + 2;
+    if (dCurX + 6 > 122) dCurX = 116;
+    gfx.fillRect(dCurX, 224, 6, 11, COL_CURSOR);
+  } else {
+    gfx.drawString(dateStr, 8, 223);
+  }
 
   // --- ЦЕНТР: кодек + битрейт и полоска громкости ---
   String info;
@@ -534,16 +668,21 @@ static inline void drawFooter(LovyanGFX &gfx, const PlayerState &st, uint32_t no
   gfx.setTextColor(COL_DIM_GREEN);
   gfx.drawString(String(volPct), barX + barW + 4, 225);
 
-  // --- СПРАВА: Часы с эффектом печатной машинки при смене минуты ---
+  // --- СПРАВА: Часы с эффектом печатной машинки (после даты при смене трека или при смене минуты) ---
   String rawClk = st.timeStr.length() >= 4 ? st.timeStr : String("--:--");
   if (rawClk != g_st.lastClockStr) {
     g_st.lastClockStr = rawClk;
-    g_st.clockCharsShown = 0;
-    g_st.clockTypeMs = now;
+    if (g_st.dtStage == 0) {
+      g_st.clockCharsShown = 0;
+      g_st.clockTypeMs = now;
+    }
   }
-  if (g_st.clockCharsShown < rawClk.length() && (now - g_st.clockTypeMs) >= TYPE_DELAY_MS) {
+  if (g_st.dtStage != 1 && g_st.clockCharsShown < rawClk.length() && (now - g_st.clockTypeMs) >= TYPE_DELAY_MS) {
     g_st.clockCharsShown++;
     g_st.clockTypeMs = now;
+    if (g_st.dtStage == 2 && g_st.clockCharsShown >= rawClk.length()) {
+      g_st.dtStage = 0;
+    }
   }
   setSkinFont(gfx, 20);
   const int fullClkW = gfx.textWidth(rawClk);
@@ -589,11 +728,20 @@ static inline void renderMatrix(LovyanGFX &gfx, const PlayerState &st) {
   }
   if (l2 == l0) l2 = "";
 
-  // Проверяем смену станции или трека → запускаем печатную машинку
+  // Проверяем смену станции или трека → запускаем печатную машинку и матричный дождь на обложке
   if (l0 != g_st.fullLines[0]) {
     resetTyper(true, l0, l1, l2, now);
+    startCoverRain(now);
   } else if (l1 != g_st.fullLines[1] || l2 != g_st.fullLines[2]) {
     resetTyper(false, l0, l1, l2, now);
+    startCoverRain(now);
+  }
+
+  // Также запускаем матричный дождь, когда асинхронно догрузилась новая обложка трека
+  const uint32_t covHash = calcCoverHash(st);
+  if (covHash != g_st.lastCovHash) {
+    g_st.lastCovHash = covHash;
+    if (covHash != 0) startCoverRain(now);
   }
 
   updateTyper(now);
@@ -605,8 +753,8 @@ static inline void renderMatrix(LovyanGFX &gfx, const PlayerState &st) {
   // 1. Свисающий 26-полосный EQ + падающие символы-пики на весь экран
   drawTopEqAndDrops(gfx);
 
-  // 2. Обложка справа (на месте звёздочки)
-  drawCoverArt(gfx, st);
+  // 2. Обложка справа (с эффектом «Матричный дождь» при смене трека/обложки)
+  drawCoverArt(gfx, st, now);
 
   // 3. Терминальный блок текста с печатной машинкой и мигающим курсором на последней строке
   int lastNonEmpty = 2;
@@ -616,11 +764,11 @@ static inline void renderMatrix(LovyanGFX &gfx, const PlayerState &st) {
   const bool blinkOn = (g_st.stage < 3) ? true : (((now / 480UL) & 1) == 0);
 
   drawTypedLine(gfx, 0, Y_STATION, 20, COL_TXT_STATION,
-                (g_st.stage == 0) || (g_st.stage >= 3 && lastNonEmpty == 0), blinkOn, now, dtSec);
+                (g_st.stage == 0) || (g_st.stage >= 3 && g_st.dtStage == 0 && lastNonEmpty == 0), blinkOn, now, dtSec);
   drawTypedLine(gfx, 1, Y_TITLE,   16, COL_TXT_TITLE,
-                (g_st.stage == 1) || (g_st.stage >= 3 && lastNonEmpty == 1), blinkOn, now, dtSec);
+                (g_st.stage == 1) || (g_st.stage >= 3 && g_st.dtStage == 0 && lastNonEmpty == 1), blinkOn, now, dtSec);
   drawTypedLine(gfx, 2, Y_ARTIST,  12, COL_TXT_ARTIST,
-                (g_st.stage == 2) || (g_st.stage >= 3 && lastNonEmpty == 2), blinkOn, now, dtSec);
+                (g_st.stage == 2) || (g_st.stage >= 3 && g_st.dtStage == 0 && lastNonEmpty == 2), blinkOn, now, dtSec);
 
   // 4. Нижний L/R VU-метр «Фосфор-блоки» (Y_VU = 174)
   drawVuPhosphorBlocks(gfx, st);

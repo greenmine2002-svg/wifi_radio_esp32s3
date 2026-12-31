@@ -32,6 +32,7 @@
  * \author  NS
  **************************************************************************
  */
+#include "esp_attr.h"
 #include "ih264_typedefs.h"
 #include "ih264_macros.h"
 #include "ih264_platform_macros.h"
@@ -330,7 +331,7 @@ WORD32 ih264d_mv_pred_ref_tfr_nby2_pmb(dec_struct_t * ps_dec,
 }
 
 
-WORD32 ih264d_decode_recon_tfr_nmb(dec_struct_t * ps_dec,
+WORD32 IRAM_ATTR ih264d_decode_recon_tfr_nmb(dec_struct_t * ps_dec,
                                    UWORD32 u4_mb_idx,
                                    UWORD32 u4_num_mbs,
                                    UWORD32 u4_num_mbs_next,
@@ -446,7 +447,7 @@ WORD32 ih264d_decode_recon_tfr_nmb(dec_struct_t * ps_dec,
     }
 
     /*N MB deblocking*/
-    if(ps_dec->u4_nmb_deblk == 1)
+    if(ps_dec->u4_nmb_deblk == 1 && !ps_dec->u4_app_disable_deblk_frm)
     {
 
         UWORD32 u4_cur_mb, u4_right_mb;
@@ -565,7 +566,7 @@ static void ih264d_s3_unpack_inter_dc(dec_struct_t *dec, dec_mb_info_t *mb)
  *    0 on Success and Error code otherwise
  **************************************************************************
  */
-WORD32 ih264d_process_inter_mb(dec_struct_t * ps_dec,
+WORD32 IRAM_ATTR ih264d_process_inter_mb(dec_struct_t * ps_dec,
                                dec_mb_info_t * ps_cur_mb_info,
                                UWORD32 u4_mb_num)
 {

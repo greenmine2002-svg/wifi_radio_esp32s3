@@ -31,10 +31,10 @@
  ***************************************************************************
  */
 
+#include "esp_attr.h"
 #include "ih264_typedefs.h"
 #include "ih264_macros.h"
 #include "ih264_platform_macros.h"
-#include "esp_attr.h"
 #include "ih264d_defs.h"
 #include "ih264d_structs.h"
 
@@ -1159,7 +1159,7 @@ UWORD32 ih264d_cabac_parse_8x8block(WORD16 *pi2_coeff_block,
  **************************************************************************
  */
 
-WORD32 ih264d_parse_residual4x4_cabac(dec_struct_t * ps_dec,
+WORD32 IRAM_ATTR ih264d_parse_residual4x4_cabac(dec_struct_t * ps_dec,
                                       dec_mb_info_t *ps_cur_mb_info,
                                       UWORD8 u1_offset)
 {

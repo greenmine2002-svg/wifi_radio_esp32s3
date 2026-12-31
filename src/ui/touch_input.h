@@ -15,7 +15,9 @@ enum TouchType : uint8_t {
   TOUCH_TYPE_XPT2046 = 1, // Резистивный SPI (общий SCLK/MOSI с TFT + T_CS, T_MISO, T_IRQ)
   TOUCH_TYPE_FT6336  = 2, // Ёмкостный I2C (0x38)
   TOUCH_TYPE_CST816  = 3, // Ёмкостный I2C (0x15)
-  TOUCH_TYPE_GT911   = 4  // Ёмкостный I2C (0x5D / 0x14)
+  TOUCH_TYPE_GT911   = 4, // Ёмкостный I2C (0x5D / 0x14)
+  TOUCH_TYPE_CST328  = 5, // Ёмкостный I2C (0x1A, Waveshare 2.8" v1)
+  TOUCH_TYPE_CST3530 = 6  // Ёмкостный I2C (0x58, Waveshare 2.8" v2)
 };
 
 enum TouchEventType : uint8_t {
@@ -80,6 +82,15 @@ public:
       if (type == TOUCH_TYPE_GT911) {
         Wire.beginTransmission(0x5D);
         gtAddr_ = (Wire.endTransmission() == 0) ? 0x5D : 0x14;
+      } else if (type == TOUCH_TYPE_CST328) {
+        // Переводим CST328 (0x1A) в обычный режим отчётов (0xD109)
+        Wire.beginTransmission(0x1A);
+        Wire.write(0xD1); Wire.write(0x09);
+        Wire.endTransmission();
+        delay(10);
+      } else if (type == TOUCH_TYPE_CST3530) {
+        cst3530Inited_ = false;
+        cst3530EnsureInit_();
       }
       inited_ = true;
     }
@@ -116,6 +127,8 @@ public:
     if (type == TOUCH_TYPE_FT6336)  return readFt6336_(rx, ry);
     if (type == TOUCH_TYPE_CST816)  return readCst816_(rx, ry);
     if (type == TOUCH_TYPE_GT911)   return readGt911_(rx, ry);
+    if (type == TOUCH_TYPE_CST328)  return readCst328_(rx, ry);
+    if (type == TOUCH_TYPE_CST3530) return readCst3530_(rx, ry);
     return false;
   }
 
@@ -287,6 +300,7 @@ private:
   int8_t cs_ = -1, sclk_ = -1, mosi_ = -1, miso_ = -1, irq_ = -1;
   int8_t sda_ = -1, scl_ = -1, rst_ = -1;
   uint8_t gtAddr_ = 0x5D;
+  bool cst3530Inited_ = false;
   RawReadFn xptRawFn_ = nullptr;
 
   bool down_ = false;
@@ -352,6 +366,91 @@ private:
     Wire.beginTransmission(gtAddr_);
     Wire.write(0x81); Wire.write(0x4E); Wire.write(0x00);
     Wire.endTransmission();
+    return ok;
+  }
+
+  bool readCst328_(int16_t& rx, int16_t& ry) {
+    // CST328 (0x1A): 16-битные регистры 0xD005 (счётчик) и 0xD000..0xD006 (точка 0)
+    Wire.beginTransmission(0x1A);
+    Wire.write(0xD0); Wire.write(0x05);
+    if (Wire.endTransmission(false) != 0) return false;
+    if (Wire.requestFrom((uint8_t)0x1A, (uint8_t)1) != 1) return false;
+    uint8_t cnt = Wire.read() & 0x0F;
+    bool ok = false;
+    if (cnt > 0 && cnt <= 5) {
+      Wire.beginTransmission(0x1A);
+      Wire.write(0xD0); Wire.write(0x00);
+      if (Wire.endTransmission(false) == 0 && Wire.requestFrom((uint8_t)0x1A, (uint8_t)7) == 7) {
+        uint8_t b[7];
+        for (int i = 0; i < 7; ++i) b[i] = Wire.read();
+        if ((b[0] & 0x0F) == 0x06) {
+          rx = (int16_t)(((uint16_t)b[1] << 4) | ((b[3] >> 4) & 0x0F));
+          ry = (int16_t)(((uint16_t)b[2] << 4) | (b[3] & 0x0F));
+          ok = true;
+        }
+      }
+    }
+    // Подтверждение чтения (сброс буфера касания)
+    Wire.beginTransmission(0x1A);
+    Wire.write(0xD0); Wire.write(0x00); Wire.write(0xAB);
+    Wire.endTransmission();
+    return ok;
+  }
+
+  bool cst3530Write32_(uint32_t reg) {
+    Wire.beginTransmission(0x58);
+    Wire.write((uint8_t)(reg >> 24));
+    Wire.write((uint8_t)(reg >> 16));
+    Wire.write((uint8_t)(reg >> 8));
+    Wire.write((uint8_t)(reg));
+    return (Wire.endTransmission() == 0);
+  }
+
+  bool cst3530EnsureInit_() {
+    if (cst3530Inited_) return true;
+    bool ok = cst3530Write32_(0xD0000400UL);
+    delay(20);
+    ok = cst3530Write32_(0xD0000400UL) && ok;
+    delay(20);
+    ok = cst3530Write32_(0xD0000000UL) && ok;
+    ok = cst3530Write32_(0xD0000C00UL) && ok;
+    ok = cst3530Write32_(0xD0000100UL) && ok;
+    cst3530Inited_ = ok;
+    return ok;
+  }
+
+  bool readCst3530_(int16_t& rx, int16_t& ry) {
+    // CST3530 (0x58): 32-битные команды (совместимо с Waveshare 2.8" v2)
+    if (!cst3530EnsureInit_()) return false;
+    Wire.beginTransmission(0x58);
+    Wire.write(0xD0); Wire.write(0x07); Wire.write(0x00); Wire.write(0x00);
+    if (Wire.endTransmission(false) != 0) return false;
+    uint8_t d[9] = {0};
+    if (Wire.requestFrom((uint8_t)0x58, (uint8_t)9) != 9) return false;
+    for (int i = 0; i < 9; ++i) d[i] = Wire.read();
+
+    uint8_t fingerNum = d[3] & 0x0F;
+    uint8_t keyNum = (d[3] >> 4) & 0x0F;
+    bool ok = false;
+    if (fingerNum > 0 && (d[8] >> 4) != 0) {
+      if (keyNum == 0) {
+        rx = (int16_t)(d[4] | ((uint16_t)(d[7] & 0x0F) << 8));
+        ry = (int16_t)(d[5] | ((uint16_t)(d[7] & 0xF0) << 4));
+        ok = true;
+      } else {
+        // Если перед точками касания идут сенсорные клавиши, дочитываем блок
+        uint8_t extra = (uint8_t)min((int)(keyNum * 5), 25);
+        uint8_t ex[25] = {0};
+        if (Wire.requestFrom((uint8_t)0x58, extra) == extra) {
+          for (uint8_t i = 0; i < extra; ++i) ex[i] = Wire.read();
+          uint8_t off = (uint8_t)((keyNum - 1) * 5);
+          rx = (int16_t)(ex[off + 0] | ((uint16_t)(ex[off + 3] & 0x0F) << 8));
+          ry = (int16_t)(ex[off + 1] | ((uint16_t)(ex[off + 3] & 0xF0) << 4));
+          ok = true;
+        }
+      }
+    }
+    cst3530Write32_(0xD00002ABUL);
     return ok;
   }
 };

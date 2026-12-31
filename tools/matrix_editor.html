@@ -1,0 +1,938 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Конструктор скина «Матрица» — Wинегрет v39.24</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; background:#060c08; color:#d1fae5; font-family:system-ui,-apple-system,Segoe UI,sans-serif; padding:16px; }
+  header { text-align:center; margin-bottom:14px; }
+  h1 { margin:0 0 4px; font-size:1.25rem; color:#4ade80; letter-spacing:0.4px; }
+  .sub { font-size:0.82rem; color:#6ee7b7; opacity:0.85; }
+  .wrap { display:flex; gap:16px; justify-content:center; align-items:flex-start; flex-wrap:nowrap; max-width:1180px; margin:0 auto; }
+  .stage { display:flex; flex-direction:column; align-items:center; flex:1 1 auto; min-width:340px; position:sticky; top:12px; }
+  .bezel { width:100%; max-width:668px; padding:12px; border-radius:16px; background:linear-gradient(145deg,#111c16,#060b08); border:1px solid #164e2e; box-shadow:0 16px 40px rgba(0,0,0,0.7), 0 0 28px rgba(34,255,102,0.12); }
+  canvas { display:block; width:100%; max-width:640px; height:auto; aspect-ratio:4/3; image-rendering:pixelated; background:#000; border:1px solid #0f3d22; border-radius:4px; cursor:grab; touch-action:none; }
+  canvas.dragging { cursor:grabbing; }
+  .bar { display:flex; gap:6px; flex-wrap:wrap; margin-top:10px; justify-content:center; }
+  .panel { width:395px; flex:0 0 395px; max-height:calc(100vh - 76px); overflow-y:auto; background:#0a1510; border:1px solid #164e2e; border-radius:14px; padding:12px; display:flex; flex-direction:column; gap:9px; }
+  @media (max-width: 820px) {
+    .wrap { flex-wrap:wrap; }
+    .stage { position:static; width:100%; }
+    .panel { width:100%; flex:1 1 100%; max-height:none; }
+  }
+  .grp { background:#07100c; border:1px solid #123822; border-radius:10px; padding:10px 11px; display:flex; flex-direction:column; gap:8px; }
+  .grp-title { font-size:0.78rem; text-transform:uppercase; letter-spacing:0.8px; color:#4ade80; font-weight:700; display:flex; justify-content:space-between; align-items:center; }
+  .row { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:0.83rem; }
+  .row label { color:#a7f3d0; }
+  select, input[type="text"], input[type="number"] { background:#0c2216; color:#e2f8ec; border:1px solid #166534; border-radius:6px; padding:5px 7px; font-size:0.82rem; }
+  input[type="number"] { width:62px; text-align:center; }
+  input[type="range"] { accent-color:#22c55e; width:135px; }
+  input[type="color"] { width:34px; height:25px; border:1px solid #166534; border-radius:5px; background:none; padding:0; cursor:pointer; }
+  input[type="checkbox"] { accent-color:#22c55e; width:16px; height:16px; cursor:pointer; }
+  button { background:#0c2918; color:#86efac; border:1px solid #15803d; border-radius:8px; padding:6px 11px; cursor:pointer; font-weight:600; font-size:0.81rem; }
+  button:hover { background:#144026; border-color:#22c55e; color:#fff; }
+  button.primary { background:#15803d; color:#fff; border-color:#4ade80; }
+  button.primary:hover { background:#16a34a; }
+  .presets { display:flex; gap:5px; flex-wrap:wrap; }
+  .presets button { padding:4px 8px; font-size:0.76rem; }
+  .colors-grid { display:grid; grid-template-columns:1fr 1fr; gap:6px 12px; }
+  .citem { display:flex; align-items:center; justify-content:space-between; font-size:0.79rem; color:#a7f3d0; }
+  .dpad { display:grid; grid-template-columns:34px 34px 34px; gap:4px; align-items:center; justify-items:center; }
+  .dpad button { width:34px; height:28px; padding:0; font-size:0.9rem; }
+  .status { font-family:Consolas,monospace; font-size:0.78rem; color:#34d399; text-align:center; min-height:18px; }
+  .val { font-family:Consolas,monospace; font-size:0.78rem; color:#4ade80; min-width:30px; text-align:right; }
+  .hint { font-size:0.75rem; color:#6ee7b7; opacity:0.8; text-align:center; margin-top:5px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🟩 Конструктор скина «Матрица» (Wинегрет v39.24)</h1>
+  <div class="sub">Перетаскивай любые элементы прямо мышкой по экрану 320×240 или двигай стрелками с точностью до пикселя</div>
+</header>
+
+<div class="wrap">
+  <div class="stage">
+    <div class="bezel"><canvas id="cv" width="320" height="240"></canvas></div>
+    <div class="hint">🖱 Кликни и тяни любой элемент на экране (обложку, строки, VU, дату, часы, Wi-Fi). Клавиши ← ↑ → ↓ двигают выбранный элемент (с Shift — по 4 px).</div>
+    <div class="bar">
+      <button onclick="changeTrack()">🎵 Сменить трек</button>
+      <button onclick="changeStation()">📻 Сменить станцию</button>
+      <button onclick="replayCover()">🖼 Тест обложки</button>
+      <button onclick="triggerDissolveNow()">💫 Распад даты</button>
+      <button onclick="togglePause()">⏯ Пауза</button>
+      <label style="display:flex;align-items:center;gap:5px;font-size:0.8rem;color:#86efac;cursor:pointer;">
+        <input type="checkbox" id="showGuides" checked> Рамки
+      </label>
+    </div>
+    <div class="status" id="phaseTxt" style="margin-top:6px;"></div>
+  </div>
+
+  <div class="panel">
+    <div class="grp">
+      <div class="grp-title">
+        <span>🎯 Позиция элементов (Drag &amp; Drop)</span>
+        <button onclick="autoLayout()" style="padding:3px 8px;font-size:0.74rem;">🧲 Автовыравнивание</button>
+      </div>
+      <div class="row">
+        <label>Элемент</label>
+        <select id="selElem" onchange="onSelectElem()" style="flex:1;">
+          <option value="cover">🖼 Обложка трека</option>
+          <option value="station">📻 Строка: Станция</option>
+          <option value="title">🎵 Строка: Трек</option>
+          <option value="artist">🎤 Строка: Исполнитель</option>
+          <option value="vu">🎚 VU-метр (L/R)</option>
+          <option value="date">📅 Дата</option>
+          <option value="clock">🕒 Часы</option>
+          <option value="wifi">📶 Индикатор Wi-Fi</option>
+          <option value="info">🔊 Кодек + Громкость</option>
+        </select>
+      </div>
+      <div class="row" style="align-items:center;">
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span style="width:16px;color:#6ee7b7;">X:</span>
+            <input type="number" id="posX" min="0" max="319" oninput="onPosInput()">
+            <span style="width:16px;color:#6ee7b7;margin-left:4px;">Y:</span>
+            <input type="number" id="posY" min="0" max="239" oninput="onPosInput()">
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;" id="widthRow">
+            <span style="width:16px;color:#6ee7b7;">W:</span>
+            <input type="number" id="posW" min="40" max="312" oninput="onPosInput()">
+            <span style="font-size:0.74rem;color:#6ee7b7;">ширина окна строки</span>
+          </div>
+        </div>
+        <div class="dpad">
+          <div></div><button onclick="nudge(0,-2)" title="Вверх">▲</button><div></div>
+          <button onclick="nudge(-2,0)" title="Влево">◀</button><button onclick="nudge(0,0,true)" title="Центр X" style="font-size:0.72rem;">•</button><button onclick="nudge(2,0)" title="Вправо">▶</button>
+          <div></div><button onclick="nudge(0,2)" title="Вниз">▼</button><div></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="grp">
+      <div class="grp-title">🎨 Палитра и цвета</div>
+      <div class="presets">
+        <button onclick="applyPalette('matrix')">🟩 Матрица</button>
+        <button onclick="applyPalette('amber')">🟧 Fallout</button>
+        <button onclick="applyPalette('cyan')">🟦 Кибер-циан</button>
+        <button onclick="applyPalette('red')">🟥 Терминатор</button>
+        <button onclick="applyPalette('synth')">🟪 Synthwave</button>
+      </div>
+      <div class="colors-grid">
+        <div class="citem"><span>EQ / Акцент</span><input type="color" id="cAccent" oninput="syncCfg()"></div>
+        <div class="citem"><span>Станция</span><input type="color" id="cStation" oninput="syncCfg()"></div>
+        <div class="citem"><span>Трек</span><input type="color" id="cTitle" oninput="syncCfg()"></div>
+        <div class="citem"><span>Артист</span><input type="color" id="cArtist" oninput="syncCfg()"></div>
+        <div class="citem"><span>Дата / Часы</span><input type="color" id="cClock" oninput="syncCfg()"></div>
+        <div class="citem"><span>Фон</span><input type="color" id="cBg" oninput="syncCfg()"></div>
+      </div>
+    </div>
+
+    <div class="grp">
+      <div class="grp-title">📐 Размеры и видимость</div>
+      <div class="row">
+        <label>Верхний EQ (высота)</label>
+        <select id="eqH" onchange="syncCfg()">
+          <option value="0">Выкл (0 px)</option>
+          <option value="44" selected>Компакт (44 px)</option>
+          <option value="58">Средний (58 px)</option>
+          <option value="72">Классика (72 px)</option>
+        </select>
+      </div>
+      <div class="row">
+        <label for="eqHideOff">Скрыть неактивные сегменты EQ</label>
+        <input type="checkbox" id="eqHideOff" checked onchange="syncCfg()">
+      </div>
+      <div class="row">
+        <label>Размер обложки</label>
+        <select id="covSize" onchange="syncCfg()">
+          <option value="0">Выкл</option>
+          <option value="66">66×66</option>
+          <option value="82">82×82</option>
+          <option value="98">98×98</option>
+          <option value="124" selected>124×124</option>
+        </select>
+      </div>
+      <div class="row">
+        <label>Шрифты (Станц / Трек / Артист)</label>
+        <div style="display:flex;gap:4px;">
+          <select id="fSt" onchange="syncCfg()"><option value="12">12</option><option value="16">16</option><option value="20" selected>20</option></select>
+          <select id="fTr" onchange="syncCfg()"><option value="12">12</option><option value="16" selected>16</option><option value="20">20</option></select>
+          <select id="fAr" onchange="syncCfg()"><option value="12" selected>12</option><option value="16">16</option><option value="20">20</option></select>
+        </div>
+      </div>
+      <div class="row">
+        <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="showVu" checked onchange="syncCfg()"> VU-метр</label>
+        <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="showInfo" checked onchange="syncCfg()"> Кодек/Громк.</label>
+        <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="showWifi" checked onchange="syncCfg()"> Wi-Fi</label>
+      </div>
+    </div>
+
+    <div class="grp">
+      <div class="grp-title">✨ Анимации</div>
+      <div class="row">
+        <label>Смена обложки</label>
+        <select id="covAnim" onchange="syncCfg(); replayCover();">
+          <option value="none">Без анимации</option>
+          <option value="scan">📡 Сканер сверху вниз</option>
+          <option value="printer">🖨 Матричный принтер</option>
+          <option value="rain" selected>🌧 Матричный дождь</option>
+        </select>
+      </div>
+      <div class="row">
+        <label>Дата и часы</label>
+        <select id="dtMode" onchange="syncCfg(); resetDateMode();">
+          <option value="static">Обычные</option>
+          <option value="type">⌨ Печатная машинка после трека</option>
+          <option value="rain" selected>🌧 Сборка и распад из дождя</option>
+        </select>
+      </div>
+      <div class="row">
+        <label>Удержание дождя / Скорость</label>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <select id="rainHold" onchange="syncCfg()">
+            <option value="5">5 с</option><option value="10" selected>10 с</option><option value="15">15 с</option>
+          </select>
+          <input type="range" id="typeMs" min="45" max="180" step="5" value="100" oninput="syncCfg()" style="width:95px;" title="Скорость печатной машинки">
+          <span class="val" id="typeMsVal">100</span>
+        </div>
+      </div>
+      <div class="row">
+        <label>Падающие символы</label>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <input type="range" id="dropsCnt" min="0" max="28" step="2" value="22" oninput="syncCfg()">
+          <span class="val" id="dropsCntVal">22</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="grp">
+      <div class="grp-title">📡 Сохранение и отправка на радио</div>
+      <div class="row">
+        <input type="text" id="radioIp" value="192.168.1.100" placeholder="IP радио" style="flex:1;">
+        <button class="primary" onclick="sendToRadio()">📡 На радио</button>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button onclick="exportJson()" style="flex:1;">💾 Экспорт .json</button>
+        <button onclick="document.getElementById('impFile').click()" style="flex:1;">📂 Импорт .json</button>
+        <button onclick="resetDefaults()">↺ Сброс</button>
+        <input type="file" id="impFile" accept=".json" style="display:none" onchange="importJson(event)">
+      </div>
+      <div class="status" id="ioStatus"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const W = 320, H = 240;
+const EQ_BANDS = 26;
+const GLYPHS = "0123456789ABCDEFGHKMNPRSTWXYZ@#%$*+=/?:;";
+
+const PALETTES = {
+  matrix: { cAccent:'#33ff77', cStation:'#88ffaa', cTitle:'#22ff66', cArtist:'#16bb50', cClock:'#33ff77', cBg:'#000000' },
+  amber:  { cAccent:'#ffb000', cStation:'#ffd97d', cTitle:'#ffae00', cArtist:'#cc7a00', cClock:'#ffc845', cBg:'#090500' },
+  cyan:   { cAccent:'#00e5ff', cStation:'#a5f3fc', cTitle:'#22d3ee', cArtist:'#0891b2', cClock:'#38bdf8', cBg:'#020810' },
+  red:    { cAccent:'#ff3b3b', cStation:'#fca5a5', cTitle:'#ff4444', cArtist:'#b91c1c', cClock:'#f87171', cBg:'#0a0202' },
+  synth:  { cAccent:'#e879f9', cStation:'#67e8f9', cTitle:'#f472b6', cArtist:'#a78bfa', cClock:'#38bdf8', cBg:'#080312' },
+};
+
+function makeDefaultLayout(eqH = 44, covSize = 124) {
+  const covX = W - 6 - covSize;
+  const covY = eqH + 4;
+  const textW = covSize > 0 ? Math.max(80, covX - 14) : (W - 16);
+  return {
+    cover:   { x: covX, y: covY },
+    station: { x: 8, y: eqH + 14, w: textW },
+    title:   { x: 8, y: eqH + 44, w: textW },
+    artist:  { x: 8, y: eqH + 72, w: textW },
+    info:    { x: 8, y: eqH + 102 },
+    vu:      { x: 10, y: 178 },
+    wifi:    { x: 10, y: 215 },
+    date:    { x: 30, y: 217 },
+    clock:   { x: 252, y: 211 },
+  };
+}
+
+const DEFAULT_CFG = {
+  ...PALETTES.matrix,
+  eqH: 44, eqHideOff: true, covSize: 124,
+  fSt: 20, fTr: 16, fAr: 12,
+  showVu: true, showInfo: true, showWifi: true,
+  covAnim: 'rain', dtMode: 'rain', rainHold: 10, typeMs: 100, dropsCnt: 22,
+  pos: makeDefaultLayout(44, 124),
+};
+
+let cfg = JSON.parse(JSON.stringify(DEFAULT_CFG));
+let selectedElem = 'cover';
+
+function hexToRgb(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+function scaleRgb(hex, k, alpha = 1) {
+  const [r, g, b] = hexToRgb(hex);
+  return `rgba(${Math.min(255, Math.round(r*k))},${Math.min(255, Math.round(g*k))},${Math.min(255, Math.round(b*k))},${alpha})`;
+}
+
+// Габаритный прямоугольник каждого перетаскиваемого элемента
+function getElemBox(id) {
+  const p = cfg.pos[id];
+  if (!p) return { x:0, y:0, w:0, h:0, visible:false };
+  switch (id) {
+    case 'cover':   return { x:p.x, y:p.y, w:cfg.covSize, h:cfg.covSize, visible: cfg.covSize > 0 };
+    case 'station': return { x:p.x, y:p.y, w:p.w || 176, h:cfg.fSt + 4, visible:true };
+    case 'title':   return { x:p.x, y:p.y, w:p.w || 176, h:cfg.fTr + 4, visible:true };
+    case 'artist':  return { x:p.x, y:p.y, w:p.w || 176, h:cfg.fAr + 4, visible:true };
+    case 'vu':      return { x:p.x, y:p.y, w:296, h:20, visible: cfg.showVu };
+    case 'date':    return { x:p.x, y:p.y, w:108, h:15, visible:true };
+    case 'clock':   return { x:p.x, y:p.y, w:60,  h:22, visible:true };
+    case 'wifi':    return { x:p.x, y:p.y, w:18,  h:12, visible: cfg.showWifi };
+    case 'info':    return { x:p.x, y:p.y, w:162, h:12, visible: cfg.showInfo };
+  }
+  return { x:0, y:0, w:0, h:0, visible:false };
+}
+const ELEM_IDS = ['cover','station','title','artist','info','vu','wifi','date','clock'];
+
+function updatePosInputs() {
+  const p = cfg.pos[selectedElem];
+  document.getElementById('selElem').value = selectedElem;
+  document.getElementById('posX').value = Math.round(p.x);
+  document.getElementById('posY').value = Math.round(p.y);
+  const hasW = (selectedElem === 'station' || selectedElem === 'title' || selectedElem === 'artist');
+  document.getElementById('widthRow').style.display = hasW ? 'flex' : 'none';
+  if (hasW) document.getElementById('posW').value = Math.round(p.w || 176);
+}
+function onSelectElem() {
+  selectedElem = document.getElementById('selElem').value;
+  updatePosInputs();
+}
+function clampElem(id) {
+  const p = cfg.pos[id];
+  const b = getElemBox(id);
+  p.x = Math.max(0, Math.min(W - Math.max(8, Math.min(W, b.w)), Math.round(p.x)));
+  p.y = Math.max(0, Math.min(H - Math.max(8, Math.min(H, b.h)), Math.round(p.y)));
+  if (p.w !== undefined) p.w = Math.max(40, Math.min(W - p.x, Math.round(p.w)));
+}
+function onPosInput() {
+  const p = cfg.pos[selectedElem];
+  p.x = parseInt(document.getElementById('posX').value, 10) || 0;
+  p.y = parseInt(document.getElementById('posY').value, 10) || 0;
+  if (p.w !== undefined) p.w = parseInt(document.getElementById('posW').value, 10) || 160;
+  clampElem(selectedElem);
+  if (selectedElem === 'date' || selectedElem === 'clock') resetDateMode();
+}
+function nudge(dx, dy, centerX = false) {
+  const p = cfg.pos[selectedElem];
+  const b = getElemBox(selectedElem);
+  if (centerX) p.x = Math.round((W - b.w) / 2);
+  else { p.x += dx; p.y += dy; }
+  clampElem(selectedElem);
+  updatePosInputs();
+  if (selectedElem === 'date' || selectedElem === 'clock') resetDateMode();
+}
+function autoLayout() {
+  cfg.pos = makeDefaultLayout(cfg.eqH, cfg.covSize);
+  updatePosInputs();
+  resetDateMode();
+}
+
+// Drag & Drop на канвасе (мышь + тач)
+let dragState = null;
+function canvasPt(ev) {
+  const rect = cv.getBoundingClientRect();
+  const cx = ev.touches ? ev.touches[0].clientX : ev.clientX;
+  const cy = ev.touches ? ev.touches[0].clientY : ev.clientY;
+  return {
+    x: (cx - rect.left) * (W / rect.width),
+    y: (cy - rect.top) * (H / rect.height)
+  };
+}
+function hitTest(px, py) {
+  // Проверяем сверху вниз (маленькие и текстовые элементы в приоритете)
+  for (let i = ELEM_IDS.length - 1; i >= 0; i--) {
+    const id = ELEM_IDS[i];
+    const b = getElemBox(id);
+    if (!b.visible) continue;
+    if (px >= b.x - 3 && px <= b.x + b.w + 3 && py >= b.y - 3 && py <= b.y + b.h + 3) return id;
+  }
+  return null;
+}
+function onPointerDown(ev) {
+  const pt = canvasPt(ev);
+  const hit = hitTest(pt.x, pt.y);
+  if (!hit) return;
+  ev.preventDefault();
+  selectedElem = hit;
+  updatePosInputs();
+  dragState = { id: hit, offX: pt.x - cfg.pos[hit].x, offY: pt.y - cfg.pos[hit].y };
+  cv.classList.add('dragging');
+}
+function onPointerMove(ev) {
+  if (!dragState) return;
+  ev.preventDefault();
+  const pt = canvasPt(ev);
+  cfg.pos[dragState.id].x = Math.round(pt.x - dragState.offX);
+  cfg.pos[dragState.id].y = Math.round(pt.y - dragState.offY);
+  clampElem(dragState.id);
+  updatePosInputs();
+  if (dragState.id === 'date' || dragState.id === 'clock') syncRainTargets();
+}
+function onPointerUp() {
+  if (!dragState) return;
+  dragState = null;
+  cv.classList.remove('dragging');
+}
+cv.addEventListener('mousedown', onPointerDown);
+window.addEventListener('mousemove', onPointerMove);
+window.addEventListener('mouseup', onPointerUp);
+cv.addEventListener('touchstart', onPointerDown, { passive: false });
+window.addEventListener('touchmove', onPointerMove, { passive: false });
+window.addEventListener('touchend', onPointerUp);
+
+window.addEventListener('keydown', (e) => {
+  if (['INPUT','SELECT','TEXTAREA'].includes(document.activeElement.tagName)) return;
+  const step = e.shiftKey ? 4 : 1;
+  if (e.key === 'ArrowLeft')  { e.preventDefault(); nudge(-step, 0); }
+  if (e.key === 'ArrowRight') { e.preventDefault(); nudge(step, 0); }
+  if (e.key === 'ArrowUp')    { e.preventDefault(); nudge(0, -step); }
+  if (e.key === 'ArrowDown')  { e.preventDefault(); nudge(0, step); }
+});
+
+function loadCfgToUi() {
+  for (const k of ['cAccent','cStation','cTitle','cArtist','cClock','cBg','eqH','covSize','fSt','fTr','fAr','covAnim','dtMode','rainHold','typeMs','dropsCnt']) {
+    document.getElementById(k).value = cfg[k];
+  }
+  document.getElementById('eqHideOff').checked = cfg.eqHideOff;
+  document.getElementById('showVu').checked = cfg.showVu;
+  document.getElementById('showInfo').checked = cfg.showInfo;
+  document.getElementById('showWifi').checked = cfg.showWifi;
+  document.getElementById('typeMsVal').textContent = cfg.typeMs;
+  document.getElementById('dropsCntVal').textContent = cfg.dropsCnt;
+  updatePosInputs();
+}
+
+function syncCfg() {
+  cfg.cAccent  = document.getElementById('cAccent').value;
+  cfg.cStation = document.getElementById('cStation').value;
+  cfg.cTitle   = document.getElementById('cTitle').value;
+  cfg.cArtist  = document.getElementById('cArtist').value;
+  cfg.cClock   = document.getElementById('cClock').value;
+  cfg.cBg      = document.getElementById('cBg').value;
+  cfg.eqH      = parseInt(document.getElementById('eqH').value, 10);
+  cfg.eqHideOff= document.getElementById('eqHideOff').checked;
+  cfg.covSize  = parseInt(document.getElementById('covSize').value, 10);
+  cfg.fSt      = parseInt(document.getElementById('fSt').value, 10);
+  cfg.fTr      = parseInt(document.getElementById('fTr').value, 10);
+  cfg.fAr      = parseInt(document.getElementById('fAr').value, 10);
+  cfg.showVu   = document.getElementById('showVu').checked;
+  cfg.showInfo = document.getElementById('showInfo').checked;
+  cfg.showWifi = document.getElementById('showWifi').checked;
+  cfg.covAnim  = document.getElementById('covAnim').value;
+  cfg.dtMode   = document.getElementById('dtMode').value;
+  cfg.rainHold = parseInt(document.getElementById('rainHold').value, 10);
+  cfg.typeMs   = parseInt(document.getElementById('typeMs').value, 10);
+  cfg.dropsCnt = parseInt(document.getElementById('dropsCnt').value, 10);
+  document.getElementById('typeMsVal').textContent = cfg.typeMs;
+  document.getElementById('dropsCntVal').textContent = cfg.dropsCnt;
+  clampElem('cover');
+  updatePosInputs();
+}
+
+function applyPalette(name) { Object.assign(cfg, PALETTES[name]); loadCfgToUi(); }
+function resetDefaults() {
+  cfg = JSON.parse(JSON.stringify(DEFAULT_CFG));
+  loadCfgToUi(); resetDateMode(); replayCover();
+}
+function exportJson() {
+  const blob = new Blob([JSON.stringify(cfg, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'matrix_skin_cfg.json'; a.click();
+  document.getElementById('ioStatus').textContent = 'Сохранено в matrix_skin_cfg.json';
+}
+function importJson(ev) {
+  const f = ev.target.files[0]; if (!f) return;
+  const r = new FileReader();
+  r.onload = () => {
+    try {
+      const obj = JSON.parse(r.result);
+      cfg = { ...JSON.parse(JSON.stringify(DEFAULT_CFG)), ...obj, pos: { ...makeDefaultLayout(), ...(obj.pos || {}) } };
+      loadCfgToUi(); resetDateMode(); replayCover();
+      document.getElementById('ioStatus').textContent = 'Пресет загружен: ' + f.name;
+    } catch (e) { document.getElementById('ioStatus').textContent = 'Ошибка JSON: ' + e.message; }
+  };
+  r.readAsText(f);
+}
+async function sendToRadio() {
+  const ip = document.getElementById('radioIp').value.trim().replace(/^https?:\/\//, '');
+  const stEl = document.getElementById('ioStatus');
+  if (!ip) { stEl.textContent = 'Укажите IP-адрес радио'; return; }
+  stEl.textContent = `Отправка на http://${ip}/api/matrix_cfg ...`;
+  try {
+    const res = await fetch(`http://${ip}/api/matrix_cfg`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(cfg) });
+    stEl.textContent = res.ok ? '✅ Применено на радио!' : `⚠️ Ответ радио: HTTP ${res.status} (поддержка появится в v39.24)`;
+  } catch { stEl.textContent = '⚠️ Нет связи с ' + ip + ' (эндпоинт /api/matrix_cfg будет в v39.24)'; }
+}
+
+// ============================================================================
+// ЭМУЛЯТОР 320×240
+// ============================================================================
+const STATIONS = [
+  { st: "Дорога FM", tr: "The Road to Hell", ar: "Chris Rea" },
+  { st: "Пионер ФМ", tr: "Pretty Fly", ar: "The Offspring" },
+  { st: "Радио Рекорд", tr: "Sandstorm Mix", ar: "Darude" },
+  { st: "Наше Радио", tr: "Группа крови", ar: "Кино" },
+];
+let curIdx = 0, playing = true;
+
+const covCv = document.createElement('canvas'); covCv.width = 128; covCv.height = 128;
+function renderDemoCover(seed) {
+  const cctx = covCv.getContext('2d');
+  const g = cctx.createLinearGradient(0, 0, 128, 128);
+  const pals = [
+    ['#052e16', '#0f766e', '#22c55e'], ['#1e1b4b', '#9a3412', '#f59e0b'],
+    ['#0f172a', '#1d4ed8', '#38bdf8'], ['#27111a', '#991b1b', '#f87171'],
+  ][seed % 4];
+  g.addColorStop(0, pals[0]); g.addColorStop(0.55, pals[1]); g.addColorStop(1, pals[2]);
+  cctx.fillStyle = g; cctx.fillRect(0, 0, 128, 128);
+  cctx.strokeStyle = 'rgba(255,255,255,0.34)'; cctx.lineWidth = 2;
+  cctx.beginPath(); cctx.arc(64, 64, 44, 0, Math.PI*2); cctx.stroke();
+  cctx.beginPath(); cctx.arc(64, 64, 26, 0, Math.PI*2); cctx.stroke();
+  cctx.beginPath(); cctx.arc(64, 64, 12, 0, Math.PI*2); cctx.fillStyle = '#050b07'; cctx.fill();
+  cctx.fillStyle = 'rgba(255,255,255,0.9)'; cctx.font = 'bold 13px Consolas, monospace';
+  cctx.textAlign = 'center'; cctx.fillText('TRACK #' + (seed + 1), 64, 18); cctx.textAlign = 'left';
+}
+renderDemoCover(0);
+
+const RAIN_COLS = 16;
+const covAnimSt = { active:false, startMs:0, durMs:1150, colDelay:new Float32Array(RAIN_COLS), colSpeed:new Float32Array(RAIN_COLS) };
+function replayCover() {
+  if (cfg.covAnim === 'none' || cfg.covSize === 0) { covAnimSt.active = false; return; }
+  covAnimSt.active = true; covAnimSt.startMs = performance.now();
+  covAnimSt.durMs = cfg.covAnim === 'printer' ? 1300 : 1150;
+  for (let i = 0; i < RAIN_COLS; i++) { covAnimSt.colDelay[i] = Math.random()*0.34; covAnimSt.colSpeed[i] = 0.85 + Math.random()*0.55; }
+}
+
+const st = {
+  spec: new Float32Array(EQ_BANDS), specPeak: new Float32Array(EQ_BANDS),
+  peakHold: new Float64Array(EQ_BANDS), lastSpawn: new Float64Array(EQ_BANDS),
+  drops: Array.from({length: 28}, () => ({ active:false, band:0, y:0, speed:0, head:'0', len:4, trail:[] })),
+  peakL: 0, peakR: 0, vuL: 0, vuR: 0,
+  fullLines: ['','',''], charPos: [0,0,0], stage: 0, lastTypeMs: 0, doneMs: 0, scrollOff: [0,0,0],
+  retypeDT: false, dtStage: 0, datePos: 0, dateTypeMs: 0, clkPos: 0, clkTypeMs: 0,
+};
+
+function fmtDateTime() {
+  const days = ['вс','пн','вт','ср','чт','пт','сб'];
+  const d = new Date();
+  return {
+    dateStr: `${String(d.getDate()).padStart(2,'0')}.${String(d.getMonth()+1).padStart(2,'0')}.${d.getFullYear()} ${days[d.getDay()]}`,
+    timeStr: `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`
+  };
+}
+
+const rainRow = { phase:'assembling', phaseStartMs:0, chars:[] };
+function buildRainRow(now) {
+  const { dateStr, timeStr } = fmtDateTime();
+  const items = [];
+  ctx.font = 'bold 12px Consolas, monospace';
+  let x = cfg.pos.date.x;
+  for (let i = 0; i < dateStr.length; i++) {
+    const ch = dateStr[i], w = ctx.measureText(ch).width;
+    if (ch !== ' ') items.push({ ch, dx: x - cfg.pos.date.x, font:'bold 12px Consolas, monospace', isClock:false });
+    x += w;
+  }
+  ctx.font = 'bold 20px Consolas, monospace';
+  x = cfg.pos.clock.x;
+  for (let i = 0; i < timeStr.length; i++) {
+    const ch = timeStr[i], w = ctx.measureText(ch).width;
+    items.push({ ch, dx: x - cfg.pos.clock.x, font:'bold 20px Consolas, monospace', isClock:true });
+    x += w;
+  }
+  const order = items.map((_, i) => i).sort(() => Math.random() - 0.5);
+  rainRow.chars = items.map((it, idx) => {
+    const base = it.isClock ? cfg.pos.clock : cfg.pos.date;
+    return {
+      ...it, x: base.x + it.dx, targetY: base.y,
+      state:'wait_in', startMs: now + order.indexOf(idx)*75 + Math.random()*120,
+      y: base.y - 34 - Math.random()*24, vy: 70 + Math.random()*55, flashMs:0, alpha:0,
+      curGlyph: GLYPHS[(Math.random()*GLYPHS.length)|0]
+    };
+  });
+  rainRow.phase = 'assembling'; rainRow.phaseStartMs = now;
+}
+function syncRainTargets() {
+  for (const c of rainRow.chars) {
+    const base = c.isClock ? cfg.pos.clock : cfg.pos.date;
+    c.x = base.x + c.dx;
+    c.targetY = base.y;
+    if (c.state === 'locked' || c.state === 'wait_out') c.y = base.y;
+  }
+}
+function triggerDissolveNow() {
+  if (cfg.dtMode !== 'rain') return;
+  const now = performance.now();
+  rainRow.phase = 'dissolving'; rainRow.phaseStartMs = now;
+  const order = rainRow.chars.map((_, i) => i).sort(() => Math.random() - 0.5);
+  rainRow.chars.forEach((c, idx) => {
+    c.state = 'wait_out'; c.startMs = now + order.indexOf(idx)*100 + Math.random()*120;
+    c.y = c.targetY; c.vy = 28 + Math.random()*35; c.alpha = 1;
+  });
+}
+function resetDateMode() {
+  const now = performance.now();
+  const { dateStr, timeStr } = fmtDateTime();
+  st.datePos = dateStr.length; st.clkPos = timeStr.length; st.dtStage = 0;
+  if (cfg.dtMode === 'rain') buildRainRow(now);
+}
+function resetTyper(fullReset, l0, l1, l2, now) {
+  st.fullLines = [l0, l1, l2];
+  if (fullReset) { st.charPos = [0,0,0]; st.stage = 0; st.scrollOff = [0,0,0]; }
+  else { st.charPos = [l0.length,0,0]; st.stage = 1; st.scrollOff[1] = 0; st.scrollOff[2] = 0; }
+  st.lastTypeMs = now; st.doneMs = 0; st.retypeDT = (cfg.dtMode === 'type'); st.dtStage = 0;
+  while (st.stage < 3 && !st.fullLines[st.stage].length) st.stage++;
+  if (st.stage >= 3) st.doneMs = now;
+}
+function changeStation() {
+  const now = performance.now(); curIdx = (curIdx + 1) % STATIONS.length;
+  renderDemoCover(curIdx); replayCover();
+  const s = STATIONS[curIdx]; resetTyper(true, s.st, s.tr, s.ar, now);
+}
+function changeTrack() {
+  const now = performance.now(); curIdx = (curIdx + 1) % STATIONS.length;
+  renderDemoCover(curIdx); replayCover();
+  const s = STATIONS[curIdx]; resetTyper(false, st.fullLines[0] || s.st, s.tr, s.ar, now);
+}
+function togglePause() { playing = !playing; }
+function randGlyph() { return GLYPHS[(Math.random()*GLYPHS.length)|0]; }
+function hashGlyph(x, y, tick) { return GLYPHS[Math.abs((x*73856093)^(y*19349663)^(tick*83492791)) % GLYPHS.length]; }
+function spawnDrop(b, y, now) {
+  if (cfg.dropsCnt <= 0 || now - st.lastSpawn[b] < 240) return;
+  let activeCnt = 0, slot = null;
+  for (const d of st.drops) { if (d.active) activeCnt++; else if (!slot) slot = d; }
+  if (activeCnt >= cfg.dropsCnt || !slot) return;
+  st.lastSpawn[b] = now;
+  slot.active = true; slot.band = b; slot.y = y; slot.speed = 40 + Math.random()*44;
+  slot.head = randGlyph(); slot.len = 3 + ((Math.random()*4)|0);
+  slot.trail = Array.from({length:7}, randGlyph);
+}
+
+loadCfgToUi();
+const t0 = performance.now();
+resetTyper(true, STATIONS[0].st, STATIONS[0].tr, STATIONS[0].ar, t0);
+resetDateMode();
+replayCover();
+
+let prevT = t0;
+function frame(now) {
+  const dt = Math.min(0.1, (now - prevT) / 1000);
+  prevT = now;
+  const tick = Math.floor(now / 65);
+  const topH = cfg.eqH;
+
+  if (st.stage < 3 && now - st.lastTypeMs >= cfg.typeMs) {
+    st.lastTypeMs = now;
+    const s = st.stage;
+    if (st.charPos[s] < st.fullLines[s].length) st.charPos[s]++;
+    if (st.charPos[s] >= st.fullLines[s].length) {
+      st.stage++;
+      while (st.stage < 3 && !st.fullLines[st.stage].length) st.stage++;
+      if (st.stage >= 3) {
+        st.doneMs = now;
+        if (st.retypeDT && cfg.dtMode === 'type') { st.retypeDT = false; st.dtStage = 1; st.datePos = 0; st.dateTypeMs = now; }
+      }
+    }
+  }
+
+  const tSec = now * 0.001;
+  for (let b = 0; b < EQ_BANDS; b++) {
+    const tgt = playing ? Math.max(0.05, Math.min(1, 0.35 + 0.35*Math.sin(tSec*(3.1+b*0.22)+b) + 0.26*Math.random())) : 0;
+    st.spec[b] = tgt >= st.spec[b] ? st.spec[b] + (tgt - st.spec[b])*0.45 : Math.max(0, st.spec[b] - dt*1.9);
+    if (st.spec[b] >= st.specPeak[b]) { st.specPeak[b] = st.spec[b]; st.peakHold[b] = now + 170; }
+    else if (now > st.peakHold[b]) {
+      if (st.specPeak[b] > 0.30 && Math.random() < 0.08) spawnDrop(b, topH > 0 ? (2 + st.specPeak[b]*(topH-6)) : 4, now);
+      st.specPeak[b] = Math.max(0, st.specPeak[b] - dt*0.85);
+    }
+  }
+  for (const d of st.drops) {
+    if (!d.active) continue;
+    d.y += d.speed * dt;
+    if (Math.random() < 0.12) d.head = randGlyph();
+    if (d.y - d.len*9 > H - 4) d.active = false;
+  }
+  st.vuL = playing ? Math.min(1, Math.max(0.1, 0.48 + 0.32*Math.sin(tSec*5.1) + 0.15*Math.random())) : Math.max(0, st.vuL - dt*2);
+  st.vuR = playing ? Math.min(1, Math.max(0.1, 0.45 + 0.34*Math.cos(tSec*4.7) + 0.15*Math.random())) : Math.max(0, st.vuR - dt*2);
+  st.peakL = st.vuL >= st.peakL ? st.vuL : Math.max(0, st.peakL - dt*0.45);
+  st.peakR = st.vuR >= st.peakR ? st.vuR : Math.max(0, st.peakR - dt*0.45);
+
+  ctx.fillStyle = cfg.cBg; ctx.fillRect(0, 0, W, H);
+
+  // Падающие символы
+  const covBox = getElemBox('cover');
+  ctx.font = '8px Consolas, monospace'; ctx.textBaseline = 'top';
+  for (const d of st.drops) {
+    if (!d.active) continue;
+    const bx = 5 + d.band * 12 + 2;
+    const inCov = (y) => covBox.visible && bx >= covBox.x - 4 && bx <= covBox.x + covBox.w + 2 && y >= covBox.y - 8 && y <= covBox.y + covBox.h + 2;
+    for (let k = 1; k <= d.len; k++) {
+      const ty = Math.round(d.y) - k * 9;
+      if (ty < 1 || ty > H - 9 || inCov(ty)) continue;
+      ctx.fillStyle = scaleRgb(cfg.cAccent, (1 - k/(d.len+1)) * (ty >= topH ? 0.45 : 0.9));
+      ctx.fillText(d.trail[k % 7], bx, ty);
+    }
+    const hy = Math.round(d.y);
+    if (hy >= 1 && hy <= H - 9 && !inCov(hy)) {
+      ctx.fillStyle = hy < topH ? '#ffffff' : cfg.cAccent;
+      ctx.fillText(d.head, bx, hy);
+    }
+  }
+
+  // Верхний EQ
+  if (topH > 0) {
+    const maxSegs = Math.max(2, Math.floor((topH - 2) / 6));
+    for (let b = 0; b < EQ_BANDS; b++) {
+      const bx = 5 + b * 12;
+      const lit = Math.min(maxSegs, Math.round(st.spec[b] * maxSegs));
+      const pk = Math.min(maxSegs - 1, Math.round(st.specPeak[b] * maxSegs));
+      for (let s = 0; s < maxSegs; s++) {
+        const sy = 2 + s * 6;
+        let col = null;
+        if (s < lit) col = (s === lit - 1 && lit > 2) ? '#e8fff0' : scaleRgb(cfg.cAccent, 0.42 + 0.58 * (s / maxSegs));
+        else if (s === pk && st.specPeak[b] > 0.14) col = '#ffffff';
+        else if (!cfg.eqHideOff) col = scaleRgb(cfg.cAccent, 0.14);
+        if (col) { ctx.fillStyle = col; ctx.fillRect(bx, sy, 10, 4); }
+      }
+    }
+  }
+
+  // Обложка
+  if (covBox.visible) {
+    const { x: covX, y: covY, w: covSz } = covBox;
+    ctx.drawImage(covCv, covX, covY, covSz, covSz);
+    if (covAnimSt.active) {
+      const t = Math.min(1, (now - covAnimSt.startMs) / covAnimSt.durMs);
+      if (cfg.covAnim === 'scan') {
+        const rh = Math.round(covSz * t);
+        if (rh < covSz) {
+          ctx.fillStyle = cfg.cBg; ctx.fillRect(covX, covY + rh, covSz, covSz - rh);
+          ctx.fillStyle = '#ffffff'; ctx.fillRect(covX, covY + rh, covSz, 2);
+          ctx.fillStyle = scaleRgb(cfg.cAccent, 0.4); ctx.fillRect(covX, covY + Math.max(0, rh - 2), covSz, 4);
+        }
+        if (t >= 1) covAnimSt.active = false;
+      } else if (cfg.covAnim === 'printer') {
+        const g = 7, total = g*g, tSz = covSz / g, idx = Math.floor(t*total), r = Math.floor(idx/g), c = idx%g;
+        ctx.fillStyle = cfg.cBg;
+        if (r + 1 < g) ctx.fillRect(covX, covY + (r+1)*tSz, covSz, covSz - (r+1)*tSz);
+        if (r < g) ctx.fillRect(covX + c*tSz, covY + r*tSz, covSz - c*tSz, Math.ceil(tSz));
+        if (idx < total) {
+          ctx.fillStyle = scaleRgb(cfg.cAccent, 0.45); ctx.fillRect(covX + c*tSz, covY + r*tSz, tSz, tSz);
+          ctx.strokeStyle = '#ffffff'; ctx.strokeRect(covX + c*tSz + 0.5, covY + r*tSz + 0.5, tSz - 1, tSz - 1);
+        }
+        if (t >= 1) covAnimSt.active = false;
+      } else if (cfg.covAnim === 'rain') {
+        const colW = covSz / RAIN_COLS; let done = true;
+        ctx.font = '8px Consolas, monospace'; ctx.textBaseline = 'top';
+        for (let c = 0; c < RAIN_COLS; c++) {
+          const lt = Math.max(0, Math.min(1, (t - covAnimSt.colDelay[c]) * covAnimSt.colSpeed[c] / 0.66));
+          if (lt < 1) done = false;
+          const rh = Math.round(covSz * lt), cx = covX + c * colW;
+          if (rh < covSz) {
+            ctx.fillStyle = cfg.cBg; ctx.fillRect(cx, covY + rh, Math.ceil(colW), covSz - rh);
+            if (lt > 0 && rh <= covSz - 8) {
+              ctx.fillStyle = '#ffffff'; ctx.fillText(hashGlyph(c, rh, tick), cx, covY + rh);
+              if (rh + 9 <= covSz - 8) { ctx.fillStyle = cfg.cAccent; ctx.fillText(hashGlyph(c+3, rh+9, tick), cx, covY + rh + 9); }
+            }
+          }
+        }
+        if (done && t >= 1) covAnimSt.active = false;
+      }
+    }
+    ctx.strokeStyle = scaleRgb(cfg.cAccent, 0.38); ctx.strokeRect(covX + 0.5, covY + 0.5, covSz - 1, covSz - 1);
+    ctx.fillStyle = cfg.cAccent;
+    const x2 = covX + covSz - 1, y2 = covY + covSz - 1;
+    ctx.fillRect(covX, covY, 6, 1); ctx.fillRect(covX, covY, 1, 6);
+    ctx.fillRect(x2-5, covY, 6, 1); ctx.fillRect(x2, covY, 1, 6);
+    ctx.fillRect(covX, y2, 6, 1); ctx.fillRect(covX, y2-5, 1, 6);
+    ctx.fillRect(x2-5, y2, 6, 1); ctx.fillRect(x2, y2-5, 1, 6);
+  }
+
+  // Строки текста (станция / трек / артист) — каждая со своими X, Y, W
+  const blinkOn = (st.stage < 3) ? true : (Math.floor(now / 480) % 2 === 0);
+  const lastNE = st.fullLines[2].length ? 2 : (st.fullLines[1].length ? 1 : 0);
+  const textRows = [
+    { id:'station', slot:0, fs:cfg.fSt, col:cfg.cStation },
+    { id:'title',   slot:1, fs:cfg.fTr, col:cfg.cTitle },
+    { id:'artist',  slot:2, fs:cfg.fAr, col:cfg.cArtist },
+  ];
+  for (const r of textRows) {
+    const p = cfg.pos[r.id];
+    const maxW = p.w || 176;
+    const lh = r.fs + 4, cw = Math.round(r.fs * 0.48);
+    const shown = st.fullLines[r.slot].slice(0, st.charPos[r.slot]);
+    const showCur = (st.stage === r.slot) || (st.stage >= 3 && st.dtStage === 0 && lastNE === r.slot);
+    ctx.save();
+    ctx.beginPath(); ctx.rect(p.x, p.y - 2, maxW, lh + 4); ctx.clip();
+    ctx.font = `bold ${r.fs}px Consolas, monospace`; ctx.fillStyle = r.col; ctx.textBaseline = 'top';
+    const tw = ctx.measureText(shown).width;
+    if (st.stage >= 3 && tw > maxW && (now - st.doneMs > 1200)) {
+      const cycle = tw + 38;
+      st.scrollOff[r.slot] = (st.scrollOff[r.slot] + dt * 36) % cycle;
+      const dx = p.x - st.scrollOff[r.slot];
+      ctx.fillText(shown, dx, p.y);
+      if (dx + cycle < p.x + maxW) ctx.fillText(shown, dx + cycle, p.y);
+    } else {
+      let dx = p.x;
+      if (tw + cw + 2 > maxW) dx = p.x - (tw + cw + 2 - maxW);
+      if (shown) ctx.fillText(shown, dx, p.y);
+      if (showCur && blinkOn) {
+        const cx = Math.min(p.x + maxW - cw, dx + tw + 2);
+        ctx.fillStyle = cfg.cAccent; ctx.fillRect(cx, p.y + 2, cw, lh - 5);
+      }
+    }
+    ctx.restore();
+  }
+
+  // Кодек + громкость
+  if (cfg.showInfo) {
+    const p = cfg.pos.info;
+    ctx.font = '9px Consolas, monospace'; ctx.textBaseline = 'top';
+    ctx.fillStyle = scaleRgb(cfg.cAccent, 0.85); ctx.fillText('MP3 320k', p.x, p.y);
+    ctx.fillStyle = scaleRgb(cfg.cAccent, 0.16); ctx.fillRect(p.x + 56, p.y + 2, 84, 6);
+    ctx.fillStyle = scaleRgb(cfg.cAccent, 0.80); ctx.fillRect(p.x + 56, p.y + 2, 62, 6);
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(p.x + 116, p.y + 2, 2, 6);
+    ctx.fillStyle = cfg.cStation; ctx.fillText('74', p.x + 144, p.y);
+  }
+
+  // VU-метр
+  if (cfg.showVu) {
+    const vp = cfg.pos.vu;
+    [['L', st.vuL, st.peakL, vp.y], ['R', st.vuR, st.peakR, vp.y + 10]].forEach(([lbl, v, pk, ry]) => {
+      ctx.font = '8px Consolas, monospace'; ctx.textBaseline = 'top';
+      ctx.fillStyle = scaleRgb(cfg.cAccent, 0.8); ctx.fillText(lbl, vp.x, ry);
+      const act = Math.round(v * 28), pki = Math.min(27, Math.round(pk * 28));
+      for (let i = 0; i < 28; i++) {
+        const sx = vp.x + 14 + i * 10;
+        let col = scaleRgb(cfg.cAccent, 0.14);
+        if (i < act) col = i >= 24 ? '#ffffff' : (i >= 19 ? cfg.cAccent : scaleRgb(cfg.cAccent, 0.72));
+        else if (i === pki && pk > 0.05) col = cfg.cStation;
+        ctx.fillStyle = col; ctx.fillRect(sx, ry, 8, 7);
+      }
+    });
+  }
+
+  // Wi-Fi
+  if (cfg.showWifi) {
+    const wp = cfg.pos.wifi;
+    for (let i = 0; i < 4; i++) {
+      const bh = 3 + i * 2;
+      ctx.fillStyle = cfg.cAccent; ctx.fillRect(wp.x + i * 4, wp.y + (9 - bh), 2, bh);
+    }
+  }
+
+  // Дата и часы
+  const { dateStr, timeStr } = fmtDateTime();
+  if (cfg.dtMode === 'rain') {
+    if (rainRow.phase === 'assembling') {
+      let locked = true;
+      for (const c of rainRow.chars) {
+        if (c.state === 'wait_in') { locked = false; if (now >= c.startMs) { c.state = 'falling_in'; c.alpha = 1; } }
+        else if (c.state === 'falling_in') {
+          locked = false; c.y += c.vy * dt;
+          if (Math.random() < 0.35) c.curGlyph = randGlyph();
+          if (c.y >= c.targetY) { c.y = c.targetY; c.state = 'locked'; c.flashMs = now + 200; }
+        }
+      }
+      if (locked) { rainRow.phase = 'holding'; rainRow.phaseStartMs = now; }
+    } else if (rainRow.phase === 'holding') {
+      if (now - rainRow.phaseStartMs >= cfg.rainHold * 1000) triggerDissolveNow();
+    } else if (rainRow.phase === 'dissolving') {
+      let gone = true;
+      for (const c of rainRow.chars) {
+        if (c.state === 'wait_out') { gone = false; if (now >= c.startMs) c.state = 'falling_out'; }
+        else if (c.state === 'falling_out') {
+          gone = false; c.vy += 55*dt; c.y += c.vy*dt;
+          if (Math.random() < 0.25) c.curGlyph = randGlyph();
+          c.alpha = Math.max(0, 1 - (c.y - c.targetY) / 26);
+          if (c.alpha <= 0.02 || c.y > H + 4) c.state = 'gone';
+        }
+      }
+      if (gone) { rainRow.phase = 'pause'; rainRow.phaseStartMs = now; }
+    } else if (rainRow.phase === 'pause' && now - rainRow.phaseStartMs >= 650) {
+      buildRainRow(now);
+    }
+    ctx.textBaseline = 'top';
+    const colonBlink = Math.floor(now / 500) % 2 === 1;
+    for (const c of rainRow.chars) {
+      if (c.state === 'wait_in' || c.state === 'gone') continue;
+      ctx.font = c.font;
+      if (c.state === 'falling_in') {
+        ctx.fillStyle = scaleRgb(cfg.cClock, 0.35); ctx.fillText(GLYPHS[(Math.round(c.x) + tick)%GLYPHS.length], c.x, c.y - 11);
+        ctx.fillStyle = '#ffffff'; ctx.fillText(c.curGlyph, c.x, c.y);
+      } else if (c.state === 'locked' || c.state === 'wait_out') {
+        if (c.isClock && c.ch === ':' && colonBlink && rainRow.phase === 'holding') continue;
+        ctx.fillStyle = (now < c.flashMs) ? '#ffffff' : cfg.cClock;
+        ctx.fillText(c.ch, c.x, c.y);
+      } else if (c.state === 'falling_out') {
+        ctx.fillStyle = scaleRgb(cfg.cClock, 0.9, c.alpha);
+        ctx.fillText(c.alpha > 0.6 ? c.ch : c.curGlyph, c.x, c.y);
+      }
+    }
+  } else {
+    if (cfg.dtMode === 'type') {
+      if (st.dtStage === 1 && now - st.dateTypeMs >= cfg.typeMs) {
+        st.dateTypeMs = now;
+        if (st.datePos < dateStr.length) st.datePos++;
+        else { st.dtStage = 2; st.clkPos = 0; st.clkTypeMs = now; }
+      } else if (st.dtStage === 2 && now - st.clkTypeMs >= cfg.typeMs) {
+        st.clkTypeMs = now;
+        if (st.clkPos < timeStr.length) st.clkPos++;
+        else st.dtStage = 0;
+      }
+    } else { st.datePos = dateStr.length; st.clkPos = timeStr.length; }
+    ctx.textBaseline = 'top';
+    ctx.font = 'bold 12px Consolas, monospace'; ctx.fillStyle = cfg.cClock;
+    const dPart = dateStr.slice(0, st.datePos);
+    ctx.fillText(dPart, cfg.pos.date.x, cfg.pos.date.y);
+    if (st.datePos < dateStr.length) {
+      ctx.fillStyle = cfg.cAccent; ctx.fillRect(cfg.pos.date.x + ctx.measureText(dPart).width + 2, cfg.pos.date.y, 6, 11);
+    }
+    ctx.font = 'bold 20px Consolas, monospace';
+    const cPart = timeStr.slice(0, st.clkPos);
+    ctx.fillStyle = cfg.cClock; ctx.fillText(cPart, cfg.pos.clock.x, cfg.pos.clock.y);
+    if (st.clkPos < timeStr.length) {
+      ctx.fillStyle = cfg.cAccent; ctx.fillRect(cfg.pos.clock.x + ctx.measureText(cPart).width + 2, cfg.pos.clock.y + 1, 8, 17);
+    }
+  }
+
+  // Пунктирная рамка выбранного элемента (для точного позиционирования)
+  if (document.getElementById('showGuides').checked) {
+    const sb = getElemBox(selectedElem);
+    if (sb.visible) {
+      ctx.save();
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 2]);
+      ctx.strokeRect(sb.x - 1.5, sb.y - 1.5, sb.w + 3, sb.h + 3);
+      ctx.setLineDash([]);
+      ctx.font = '8px Consolas, monospace';
+      ctx.fillStyle = '#facc15';
+      ctx.textBaseline = 'top';
+      const lbl = `${selectedElem} (${sb.x},${sb.y})`;
+      const ly = sb.y > 11 ? sb.y - 10 : sb.y + sb.h + 3;
+      ctx.fillText(lbl, Math.min(W - 88, Math.max(2, sb.x)), ly);
+      ctx.restore();
+    }
+  }
+
+  const sp = cfg.pos[selectedElem];
+  document.getElementById('phaseTxt').textContent =
+    `Выбран: ${selectedElem} [X=${sp.x}, Y=${sp.y}${sp.w ? ', W='+sp.w : ''}] · EQ:${cfg.eqH}px · Обложка:${cfg.covSize}px`;
+
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

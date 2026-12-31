@@ -120,6 +120,7 @@ const WORD32 ih264_g_six_tap[3] =
 *
 *******************************************************************************
 */
+#include "tv_pie.h"
 void IRAM_ATTR ih264_inter_pred_luma_copy(UWORD8 *pu1_src,
                                 UWORD8 *pu1_dst,
                                 WORD32 src_strd,
@@ -133,6 +134,7 @@ void IRAM_ATTR ih264_inter_pred_luma_copy(UWORD8 *pu1_src,
 
     UNUSED(pu1_tmp);
     UNUSED(dydx);
+    if (tv_copy(pu1_src,pu1_dst,src_strd,dst_strd,ht,wd)) return;
     for(row = 0; row < ht; row++)
     {
         memcpy(pu1_dst, pu1_src, wd);
@@ -1143,6 +1145,7 @@ void IRAM_ATTR ih264_inter_pred_chroma(UWORD8 *pu1_src,
 
     /* Integer motion vectors need no interpolation. The UV plane is
      * interleaved, hence two bytes per chroma sample. */
+    if(dx == 0 && dy == 0 && tv_copy(pu1_src,pu1_dst,src_strd,dst_strd,ht,2*wd)) return;
     if(dx == 0 && dy == 0)
     {
         for(row = 0; row < ht; ++row)

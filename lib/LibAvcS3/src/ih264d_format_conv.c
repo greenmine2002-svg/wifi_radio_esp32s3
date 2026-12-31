@@ -756,6 +756,26 @@ void ih264d_format_convert(dec_struct_t *ps_dec,
 
         if(pv_disp_op->e_output_format == IV_YUV_420SP_UV)
         {
+            /* Mirror the renderer's 16.16 vertical stepping. Only the
+             * exported NV12 buffer is sparse. Partial conversions and
+             * other display sizes keep the normal copy. */
+            if((ps_dec->i4_degrade_type & IH264D_S3_SPARSE_216) &&
+               u4_start_y == 0 && u4_num_rows_y == 216 &&
+               ps_op_frm->u4_y_wd == 384 && ps_op_frm->u4_y_ht == 216 &&
+               ps_dec->u2_disp_width == 384 && ps_dec->u2_disp_height == 216)
+            {
+                const UWORD32 step = (216U << 16) / 180U;
+                for(UWORD32 dy = 0; dy < 180; dy += 2)
+                {
+                    const UWORD32 y = (dy * step) >> 16;
+                    const UWORD32 uv = y >> 1;
+                    memcpy(pu1_y_dst + y * pv_disp_op->s_disp_frm_buf.u4_y_strd,
+                           pu1_y_src + y * ps_op_frm->u4_y_strd, 384);
+                    memcpy(pu1_uv_dst + uv * pv_disp_op->s_disp_frm_buf.u4_u_strd,
+                           pu1_uv_src + uv * ps_op_frm->u4_u_strd, 384);
+                }
+                return;
+            }
             ih264d_fmt_conv_420sp_to_420sp(pu1_y_src,
                                            pu1_uv_src,
                                            pu1_y_dst,

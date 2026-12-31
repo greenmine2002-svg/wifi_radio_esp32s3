@@ -30,6 +30,7 @@
  * \author  NS
  ***************************************************************************
  */
+#include "esp_attr.h"
 #include <string.h>
 #include "ih264d_structs.h"
 #include "ih264d_bitstrm.h"

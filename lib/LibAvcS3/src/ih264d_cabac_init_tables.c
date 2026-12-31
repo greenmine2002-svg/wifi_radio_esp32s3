@@ -59,6 +59,11 @@
 
  */
 
+/* The arithmetic decoder reads this table on every regular CABAC bin. */
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+DRAM_ATTR
+#endif
 const UWORD32 gau4_ih264d_cabac_table[128][4] =
     {
         { 2097536, 2097584, 2097616, 2097648 },

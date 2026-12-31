@@ -33,6 +33,7 @@
  **************************************************************************
  */
 
+#include "esp_attr.h"
 #include <string.h>
 #include "ih264d_defs.h"
 #include "ih264d_mvpred.h"
@@ -1072,7 +1073,7 @@ void ih264d_motion_compensate_bp(dec_struct_t * ps_dec, dec_mb_info_t *ps_cur_mb
  **************************************************************************
  */
 
-void ih264d_motion_compensate_mp(dec_struct_t * ps_dec, dec_mb_info_t *ps_cur_mb_info)
+void IRAM_ATTR ih264d_motion_compensate_mp(dec_struct_t * ps_dec, dec_mb_info_t *ps_cur_mb_info)
 {
     pred_info_t *ps_pred ;
     pred_info_t *ps_pred_y_forw, *ps_pred_y_back, *ps_pred_cr_forw;

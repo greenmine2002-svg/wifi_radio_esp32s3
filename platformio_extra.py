@@ -253,6 +253,11 @@ if os.path.isfile(audio_cpp):
                 uint32_t pending = SamplesBuff.bufferFilled() / 2 + settings.DMA_DESC_NUM * settings.DMA_FRAME_NUM;
                 tv_audio_clock(m_audioDataReadPtr, pending, m_i2s_items.sampleRate);
             }''')
+    # Смягчаем агрессивный headroom эквалайзера (-12 дБ -> -6 дБ макс), чтобы +НЧ/+ВЧ ощущались как подъём, а не провал громкости
+    old_pg = 'm_audio_items.pre_gain = powf(10.0, -total_boost_db / 20);'
+    new_pg = 'm_audio_items.pre_gain = powf(10.0f, -total_boost_db / 40.0f); /*eq_soft_headroom*/'
+    if old_pg in apatched:
+        apatched = apatched.replace(old_pg, new_pg, 1)
     if apatched != asrc:
         with open(audio_cpp, "w", encoding="utf-8") as f:
             f.write(apatched)

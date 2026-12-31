@@ -30,6 +30,7 @@
  * \author  AI
  **************************************************************************
  */
+#include "esp_attr.h"
 #include <string.h>
 #include <stdlib.h>
 #include "ih264_defs.h"
